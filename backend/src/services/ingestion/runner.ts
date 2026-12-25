@@ -87,15 +87,36 @@ const ATS_TYPES = new Set<SupportedAtsType>([
   'teamtailor',
 ]);
 
-async function withRetry<T>(fn: () => Promise<T>, retries = 2, baseDelayMs = 400): Promise<T> {
+function isRetryableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === 'TimeoutError' ||
+    err.name === 'AbortError' ||
+    err.message === 'fetch failed' ||
+    /HTTP (408|429|500|502|503|504)\b/i.test(err.message)
+  );
+}
+
+async function withRetry<T>(
+  fn: () => Promise<T>,
+  retries = 2,
+  baseDelayMs = 500,
+  onRetry?: (attempt: number, delayMs: number, reason: string) => void,
+): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, baseDelayMs * (attempt + 1)));
+      if (attempt < retries && isRetryableError(err)) {
+        const jitter = Math.floor(Math.random() * 250);
+        const delayMs = baseDelayMs * 2 ** attempt + jitter;
+        const reason = err instanceof Error ? err.message.slice(0, 80) : 'transient error';
+        onRetry?.(attempt + 1, delayMs, reason);
+        await new Promise((r) => setTimeout(r, delayMs));
+      } else {
+        throw err;
       }
     }
   }

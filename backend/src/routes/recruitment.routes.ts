@@ -30,23 +30,35 @@ function mapJobCard(row: Record<string, unknown>) {
   };
 }
 
+let overviewCache: { value: Record<string, unknown>; expiresAt: number } | null = null;
+const OVERVIEW_TTL_MS = 30_000;
+
 recruitmentRouter.get('/overview', async (_req, res) => {
   if (!env.hasSupabasePublic) {
     res.json({ totalJobs: 0, totalCompanies: 0, totalSources: 0, lastScanAt: null, configured: false });
     return;
   }
+  if (overviewCache && overviewCache.expiresAt > Date.now()) {
+    res.setHeader('X-Cache', 'HIT');
+    res.json(overviewCache.value);
+    return;
+  }
   const supabase = getSupabasePublicClient();
-  const [jobsRes, companiesRes] = await Promise.all([
+  const [jobsRes, companiesRes, sourcesRes] = await Promise.all([
     supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
     supabase.from('companies').select('id', { count: 'exact', head: true }),
+    supabase.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
   ]);
 
-  res.json({
+  const payload = {
     totalJobs: jobsRes.count ?? 0,
     totalCompanies: companiesRes.count ?? 0,
-    totalSources: 9,
+    totalSources: sourcesRes.count ?? 18,
     lastScanAt: null,
-  });
+  };
+  overviewCache = { value: payload, expiresAt: Date.now() + OVERVIEW_TTL_MS };
+  res.setHeader('X-Cache', 'MISS');
+  res.json(payload);
 });
 
 recruitmentRouter.get('/jobs', async (req, res) => {
