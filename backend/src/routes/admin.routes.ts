@@ -16,6 +16,7 @@ import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
+import { runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
@@ -467,6 +468,17 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       blocker: sourceBlocker('hiredoor'),
       note: 'Public /latest-jobs leads are only published when resolved to a verified official employer/ATS apply URL via leadResolver.ts (confidence >= 75).',
     });
+  });
+
+  router.post('/hiredoor/discover', async (_req, res) => {
+    try {
+      const result = await runHireDoorPublicDiscovery(100);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'HireDoor public discovery failed.',
+      });
+    }
   });
 
   router.get('/scans/logs', (req, res) => {

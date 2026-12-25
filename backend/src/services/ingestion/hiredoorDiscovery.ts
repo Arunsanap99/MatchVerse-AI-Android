@@ -1,0 +1,286 @@
+import { chromium } from 'playwright';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+import {
+  classifyJobMetadata,
+  normalizeCompanyName,
+  parseRelativePostedAt,
+  resolveLeadWithEvidence,
+  type VerifiedCatalogJob,
+} from './leadResolver.js';
+import { emitScanLog } from './logStream.js';
+
+export interface HireDoorDiscoveryResult {
+  checkedAt: string;
+  httpStatus: number | null;
+  robotsAllowed: boolean;
+  blocked: boolean;
+  blockerReason: string | null;
+  discovered: number;
+  matched: number;
+  unresolved: number;
+  rejected: number;
+  matchedJobs: Array<{
+    companyName: string;
+    title: string;
+    experienceLevel: string;
+    workMode: string;
+    employmentType: string;
+    confidence: number;
+    officialApplyUrl: string;
+    matchedSourceId: string | null;
+  }>;
+  unresolvedSample: Array<{
+    companyName: string;
+    title: string;
+    experienceLevel: string;
+    postedAt: string | null;
+    reason: string;
+  }>;
+}
+
+const SOURCE_ID = 'hiredoor';
+const SOURCE_NAME = 'HireDoor (Public Discovery)';
+const PUBLIC_URL = 'https://hiredoor.in/latest-jobs';
+const MAX_SCROLL_STEPS = 4;
+
+async function checkHireDoorRobots(): Promise<boolean> {
+  try {
+    const res = await fetch('https://hiredoor.in/robots.txt', {
+      headers: { 'User-Agent': 'MatchVerse-Bot/0.1' },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return false;
+    const text = await res.text();
+    const lines = text.split(/\r?\n/);
+    let inWildcard = false;
+    for (const raw of lines) {
+      const line = raw.split('#')[0].trim();
+      if (/^user-agent:/i.test(line)) {
+        inWildcard = line.slice(line.indexOf(':') + 1).trim() === '*';
+        continue;
+      }
+      if (inWildcard && /^disallow:\s*\/(latest-jobs)?$/i.test(line)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Permitted public-only HireDoor discovery runner.
+ * - Checks robots.txt first.
+ * - Uses headless Chromium with no login, no cookies, no credentials.
+ * - Aborts on CAPTCHA, authwall, or anti-bot challenges.
+ * - Resolves discovered leads ONLY to verified official employer/ATS URLs
+ *   already present in MatchVerse's Supabase catalog (confidence >= 75).
+ * - Never publishes unverified aggregator URLs.
+ */
+export async function runHireDoorPublicDiscovery(maxLeads = 100): Promise<HireDoorDiscoveryResult> {
+  const checkedAt = new Date().toISOString();
+  emitScanLog({ sourceId: SOURCE_ID, sourceName: SOURCE_NAME, message: 'Public discovery started (no login)' });
+
+  const robotsAllowed = await checkHireDoorRobots();
+  if (!robotsAllowed) {
+    emitScanLog({
+      sourceId: SOURCE_ID,
+      sourceName: SOURCE_NAME,
+      level: 'warn',
+      message: 'Aborted: robots.txt could not be verified or disallows public access.',
+    });
+    return {
+      checkedAt,
+      httpStatus: null,
+      robotsAllowed: false,
+      blocked: true,
+      blockerReason: 'robots_disallowed_or_unreachable',
+      discovered: 0,
+      matched: 0,
+      unresolved: 0,
+      rejected: 0,
+      matchedJobs: [],
+      unresolvedSample: [],
+    };
+  }
+
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let httpStatus: number | null = null;
+  let rawCards: Array<{ href: string; lines: string[] }> = [];
+
+  try {
+    browser = await chromium.launch({ headless: true });
+    const ctx = await browser.newContext({ userAgent: 'MatchVerse-Bot/0.1' });
+    await ctx.route('**/*', (route) => {
+      const type = route.request().resourceType();
+      if (['image', 'font', 'media', 'stylesheet'].includes(type)) return route.abort();
+      return route.continue();
+    });
+    const page = await ctx.newPage();
+    const res = await page.goto(PUBLIC_URL, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    httpStatus = res?.status() ?? null;
+
+    if (!res?.ok() || /\/login|\/auth/i.test(new URL(page.url()).pathname)) {
+      emitScanLog({
+        sourceId: SOURCE_ID,
+        sourceName: SOURCE_NAME,
+        level: 'warn',
+        message: `Blocked: HTTP ${httpStatus ?? 'error'} or redirected to login.`,
+      });
+      return {
+        checkedAt,
+        httpStatus,
+        robotsAllowed: true,
+        blocked: true,
+        blockerReason: `http_${httpStatus ?? 'unavailable'}_or_login_redirect`,
+        discovered: 0,
+        matched: 0,
+        unresolved: 0,
+        rejected: 0,
+        matchedJobs: [],
+        unresolvedSample: [],
+      };
+    }
+
+    const gated = await page.evaluate(() =>
+      /captcha|turnstile|recaptcha|hcaptcha|verify you are human/i.test(document.body?.innerText || ''),
+    );
+    if (gated) {
+      emitScanLog({
+        sourceId: SOURCE_ID,
+        sourceName: SOURCE_NAME,
+        level: 'warn',
+        message: 'CAPTCHA / anti-bot gate detected — aborted safely (never bypassed).',
+      });
+      return {
+        checkedAt,
+        httpStatus,
+        robotsAllowed: true,
+        blocked: true,
+        blockerReason: 'captcha_or_anti_bot_gate',
+        discovered: 0,
+        matched: 0,
+        unresolved: 0,
+        rejected: 0,
+        matchedJobs: [],
+        unresolvedSample: [],
+      };
+    }
+
+    await page
+      .waitForFunction(() => document.querySelectorAll('a[href^="/jobs/"]').length > 0, null, {
+        timeout: 10_000,
+      })
+      .catch(() => {});
+
+    const seen = new Set<string>();
+    for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
+      const batch = await page.evaluate(() => {
+        const out: Array<{ href: string; lines: string[] }> = [];
+        for (const a of document.querySelectorAll('a[href^="/jobs/"]')) {
+          const href = a.getAttribute('href') || '';
+          const slug = href.replace(/^\/jobs\//, '').split(/[?#]/)[0];
+          if (!slug || slug.includes('/') || slug.length < 14) continue;
+          const lines = Array.from(a.querySelectorAll('*'))
+            .filter((el) => !el.childElementCount && (el.textContent || '').trim())
+            .map((el) => (el.textContent || '').trim());
+          if (lines.length >= 3) out.push({ href, lines: lines.slice(0, 8) });
+        }
+        return out;
+      });
+      let added = 0;
+      for (const item of batch) {
+        if (!seen.has(item.href) && rawCards.length < maxLeads) {
+          seen.add(item.href);
+          rawCards.push(item);
+          added += 1;
+        }
+      }
+      if (added === 0 || rawCards.length >= maxLeads) break;
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await page.waitForTimeout(700);
+    }
+  } finally {
+    await browser?.close().catch(() => {});
+  }
+
+  // Load verified official ATS jobs from MatchVerse Supabase
+  const db = getSupabaseAdminClient();
+  let catalogJobs: VerifiedCatalogJob[] = [];
+  if (db) {
+    const { data } = await db
+      .from('jobs')
+      .select('company_name,title,location,apply_url,source_id,posted_at')
+      .eq('status', 'published')
+      .in('source_id', ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'recruitee'])
+      .limit(4000);
+    catalogJobs = (data ?? []).map((r) => ({
+      companyName: r.company_name,
+      title: r.title,
+      location: r.location,
+      applyUrl: r.apply_url,
+      sourceId: r.source_id,
+      postedAt: r.posted_at,
+    }));
+  }
+
+  const matchedJobs: HireDoorDiscoveryResult['matchedJobs'] = [];
+  const unresolvedSample: HireDoorDiscoveryResult['unresolvedSample'] = [];
+  let unresolved = 0;
+  let rejected = 0;
+
+  for (const card of rawCards) {
+    const companyName = card.lines[0];
+    const postedRaw = card.lines[1];
+    const title = card.lines[2];
+    if (!companyName || !title || /sign in|log in|create your account/i.test(title) || !normalizeCompanyName(companyName)) {
+      rejected += 1;
+      continue;
+    }
+    const postedAt = parseRelativePostedAt(postedRaw);
+    const meta = classifyJobMetadata({ title, location: 'India' });
+    const ev = resolveLeadWithEvidence({ companyName, title, location: 'India', postedAt }, catalogJobs);
+    if (ev.matched) {
+      matchedJobs.push({
+        companyName,
+        title,
+        experienceLevel: meta.experienceLevel,
+        workMode: meta.workMode,
+        employmentType: meta.employmentType,
+        confidence: ev.confidence,
+        officialApplyUrl: ev.applyUrl,
+        matchedSourceId: ev.matchedSourceId ?? null,
+      });
+    } else {
+      unresolved += 1;
+      if (unresolvedSample.length < 15) {
+        unresolvedSample.push({
+          companyName,
+          title,
+          experienceLevel: meta.experienceLevel,
+          postedAt,
+          reason: ev.reason,
+        });
+      }
+    }
+  }
+
+  emitScanLog({
+    sourceId: SOURCE_ID,
+    sourceName: SOURCE_NAME,
+    message: `Discovered: ${rawCards.length} | Matched official ATS: ${matchedJobs.length} | Unresolved: ${unresolved} | Rejected: ${rejected}`,
+  });
+
+  return {
+    checkedAt,
+    httpStatus,
+    robotsAllowed: true,
+    blocked: false,
+    blockerReason: null,
+    discovered: rawCards.length,
+    matched: matchedJobs.length,
+    unresolved,
+    rejected,
+    matchedJobs,
+    unresolvedSample,
+  };
+}
