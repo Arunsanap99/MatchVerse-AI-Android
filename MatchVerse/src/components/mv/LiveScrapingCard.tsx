@@ -50,6 +50,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
   const [logQuery, setLogQuery] = useState('');
   const [clearedAfterId, setClearedAfterId] = useState(0);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalFull, setTerminalFull] = useState(false);
   const [noticeDialog, setNoticeDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null);
   const logScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -135,7 +136,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
   async function runAction(key: string, label: string, path: string, method = 'POST', body?: Data) {
     setActionBusy(key);
-    if (['all', 'retry', 'hiredoor'].includes(key)) setTerminalFull(true);
+    if (['all', 'retry', 'hiredoor'].includes(key)) setTerminalOpen(true);
     try {
       const res = await request(path, method, body);
       if (path === 'scans/revalidate' && res.summary) {
@@ -277,22 +278,11 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           <Pressable
             disabled={!!actionBusy || isRunning}
             style={[st.actionBtn, st.ghostBtn]}
-            onPress={() => void runAction('expire', 'Expiry sweep', 'scans/expire')}
-          >
-            <AlertTriangle size={13} color="#e2e8f0" />
-            <Text style={[st.actionTxt, { fontSize: 12 }]}>Expiry Sweep</Text>
-          </Pressable>
-          <Pressable
-            disabled={!!actionBusy || isRunning}
-            style={[st.actionBtn, st.ghostBtn]}
             onPress={() => void runAction('verify', 'Verify official links', 'scans/revalidate')}
           >
             <CheckCircle2 size={13} color="#14b8a6" />
             <Text style={[st.actionTxt, { fontSize: 12 }]}>Verify Links</Text>
           </Pressable>
-        </View>
-
-        <View style={st.btnRow}>
           <Pressable
             disabled={!!actionBusy}
             style={[st.actionBtn, st.ghostBtn]}
@@ -302,20 +292,6 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           >
             <Text style={[st.actionTxt, { fontSize: 12, color: '#99f6e4' }]}>
               {actionBusy === 'hiredoor' ? 'Scanning…' : 'HireDoor Public'}
-            </Text>
-          </Pressable>
-          <Pressable
-            disabled={!!actionBusy}
-            style={[st.actionBtn, st.ghostBtn]}
-            onPress={() =>
-              void runAction('linkedin', 'LinkedIn discovery check', 'linkedin/discover', 'POST', {
-                keywords: 'Software Engineer',
-                location: 'India',
-              })
-            }
-          >
-            <Text style={[st.actionTxt, { fontSize: 12, color: '#fcd34d' }]}>
-              {actionBusy === 'linkedin' ? 'Checking…' : 'LinkedIn Status'}
             </Text>
           </Pressable>
         </View>
@@ -328,30 +304,14 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         </View>
       )}
 
-      {/* Registry KPI Grid (clean 2x2) */}
-      <View style={st.kpiGrid}>
-        <Kpi label="Registered" value={sourceStats.total} color={COLORS.navy} />
-        <Kpi label="Enabled" value={sourceStats.enabled} color={COLORS.greenText} />
-        <Kpi label="Disabled" value={sourceStats.disabled} color={COLORS.slateText} />
-        <Kpi label="Auth / Blocked" value={sourceStats.blocked} color={COLORS.amberText} />
-      </View>
-
-      {/* Latest Run Totals (clean 2-row balanced grid) */}
-      <View style={st.kpiGrid}>
-        <Kpi label="Fetched" value={totFetched} color={COLORS.blue} />
-        <Kpi label="Inserted" value={totInserted} color={COLORS.teal} />
-        <Kpi label="Updated" value={totUpdated} color={COLORS.navy} />
-      </View>
-      <View style={st.kpiGrid}>
-        <Kpi label="Duplicates" value={totDupes} color={COLORS.slateText} />
-        <Kpi label="Rejected" value={totRejected} color={totRejected > 0 ? COLORS.redText : COLORS.greenText} />
-      </View>
-
-      {/* Live Terminal Console */}
+      {/* Compact Live Terminal (180-220dp) — auto-opens when scanning starts, never auto-fullscreen */}
+      {(terminalOpen || isRunning || logs.length > 0) && (
       <View style={st.termCard}>
         <View style={st.termHeader}>
           <Terminal size={15} color="#14b8a6" />
-          <Text style={st.termTitle}>Live Terminal ({logs.filter((e) => e.id > clearedAfterId).length})</Text>
+          <Text style={st.termTitle}>
+            Live Terminal ({logs.filter((e) => e.id > clearedAfterId).length})
+          </Text>
           {busy && <ActivityIndicator size="small" color="#14b8a6" />}
           <Pressable
             accessibilityLabel="Open full-screen terminal"
@@ -373,6 +333,13 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             onPress={() => setClearedAfterId(logs[logs.length - 1]?.id ?? clearedAfterId)}
           >
             <Text style={st.termChipTxt}>Clear</Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Minimize terminal"
+            style={st.termChip}
+            onPress={() => setTerminalOpen(false)}
+          >
+            <Minimize2 size={12} color="#cbd5e1" />
           </Pressable>
         </View>
         <View style={st.termControls}>
@@ -445,6 +412,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           })()}
         </ScrollView>
       </View>
+      )}
 
       {/* Full-Screen Live Terminal Modal */}
       <Modal visible={terminalFull} animationType="slide" onRequestClose={() => setTerminalFull(false)}>
@@ -693,7 +661,7 @@ const st = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
-  termBody: { maxHeight: 220, padding: 10 },
+  termBody: { height: 200, padding: 10 },
   termMuted: { color: '#94a3b8', fontSize: 11.5, lineHeight: 18 },
   termLine: {
     fontFamily: 'monospace',

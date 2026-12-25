@@ -405,7 +405,7 @@ function Panel({ section }: { section?: Section }) {
         refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void refresh()} colors={['#2563eb']} />}
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
-            {common}
+            {section !== 'live' && section !== 'automation' && common}
             {(section === 'live' || section === 'automation') && (
               <LiveScrapingCard onChanged={() => void refresh(true)} />
             )}

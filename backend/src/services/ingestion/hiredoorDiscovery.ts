@@ -357,6 +357,13 @@ export async function runHireDoorPublicDiscovery(maxLeads = 2000): Promise<HireD
     sourceName: SOURCE_NAME,
     message: `Discovered: ${rawCards.length} | Catalog checked: ${catalogJobs.length} | Matched official ATS: ${matchedJobs.length} | Unresolved: ${unresolved} | Rejected: ${rejected}`,
   });
+  for (const m of matchedJobs.slice(0, 5)) {
+    emitScanLog({
+      sourceId: SOURCE_ID,
+      sourceName: SOURCE_NAME,
+      message: `Matched: ${m.companyName} — ${m.title} (${m.matchedSourceId ?? 'ats'}, ${m.confidence}%)`,
+    });
+  }
 
   // Persist ALL unresolved leads separately so they can be auto-resolved as ATS coverage grows
   try {

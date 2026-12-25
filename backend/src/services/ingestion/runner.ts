@@ -690,6 +690,18 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
     jobsInserted = persisted.inserted;
     jobsUpdated += persisted.updated;
     errors.push(...persisted.errors);
+    if (jobsInserted > 0) {
+      const sample = deduped
+        .slice(0, 3)
+        .map((j) => `${j.companyName} — ${j.title}`)
+        .join(' | ');
+      emitScanLog({
+        sourceId,
+        sourceName,
+        scanRunId,
+        message: `New jobs (+${jobsInserted}): ${sample}`,
+      });
+    }
     jobsExpired = await runExpirySweep(sourceId);
 
     if (errors.length > 0) status = 'failed';

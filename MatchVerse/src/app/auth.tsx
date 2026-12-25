@@ -1,4 +1,3 @@
-import {Contact} from '@/components/mv/Contact';
 import { authMessage, digits, validCode } from '@/lib/authMessages';
 import * as WebBrowser from 'expo-web-browser';
 import { getSupabaseClient } from '@/lib/supabase';
@@ -465,7 +464,6 @@ export default function AuthScreen() {
             </>
           )}
         </View>
-        <Contact topic="auth" />
       </ScrollView>
     </SafeAreaView>
   );
