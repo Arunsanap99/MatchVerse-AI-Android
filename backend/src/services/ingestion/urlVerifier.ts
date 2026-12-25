@@ -36,6 +36,15 @@ export const boards = [
   ['ashby', 'linear', 'Linear'],
   ['ashby', 'aiprise', 'AiPrise'],
   ['recruitee', 'bunq', 'bunq'],
+  ['greenhouse', 'grafanalabs', 'Grafana Labs'],
+  ['greenhouse', 'vercel', 'Vercel'],
+  ['ashby', 'supabase', 'Supabase'],
+  ['ashby', 'ramp', 'Ramp'],
+  ['ashby', 'cohere', 'Cohere'],
+  ['ashby', 'modal', 'Modal'],
+  ['ashby', 'vanta', 'Vanta'],
+  ['ashby', 'resend', 'Resend'],
+  ['lever', 'hevo', 'Hevo Data'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
