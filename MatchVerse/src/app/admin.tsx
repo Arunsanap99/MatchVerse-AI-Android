@@ -17,7 +17,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
-import { Contact } from '@/components/mv/Contact';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
 import { useAuth } from '@/providers/AuthProvider';
 import { isVerifiedAdmin } from '@/lib/adminAccess';
@@ -115,7 +114,8 @@ function Panel({ section }: { section?: Section }) {
     [overview, setOverview] = useState<Record<string, any> | null>(null),
     [rtLive, setRtLive] = useState(false),
     [error, fail] = useState(''),
-    [busy, wait] = useState(true);
+    [busy, wait] = useState(true),
+    [pulling, setPulling] = useState(false);
   const [action, edit] = useState<Action>(),
     [values, form] = useState<Record<string, string>>({}),
     [pendingConfirm, setPendingConfirm] = useState<{ a: Action; subject: string; v: Record<string, string> } | null>(null),
@@ -314,7 +314,7 @@ function Panel({ section }: { section?: Section }) {
           {error}
         </Text>
       )}
-      {busy && <ActivityIndicator color="#2563eb" />}
+      {busy && !pulling && section !== 'live' && section !== 'automation' && <ActivityIndicator color="#2563eb" />}
     </>
   );
   if (!section)
@@ -392,7 +392,6 @@ function Panel({ section }: { section?: Section }) {
               </View>
             ) : null;
           })}
-        <Contact topic="Admin support" />
       </ScrollView>
     );
   return (
@@ -402,7 +401,16 @@ function Panel({ section }: { section?: Section }) {
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         keyExtractor={(r, i) => r.title + i}
-        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void refresh()} colors={['#2563eb']} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={pulling}
+            onRefresh={() => {
+              setPulling(true);
+              void refresh(true).finally(() => setPulling(false));
+            }}
+            colors={['#2563eb']}
+          />
+        }
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
             {section !== 'live' && section !== 'automation' && common}
@@ -438,7 +446,6 @@ function Panel({ section }: { section?: Section }) {
                   )}
               </View>
             )}
-            {['settings', 'tickets', 'payments'].includes(section) && <Contact topic={section} />}
           </View>
         }
         ListEmptyComponent={!busy && !error ? <Text style={s.note}>No matching records.</Text> : undefined}

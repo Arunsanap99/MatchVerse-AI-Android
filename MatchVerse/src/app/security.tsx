@@ -1,4 +1,3 @@
-import {Contact} from '@/components/mv/Contact';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { Eye, EyeOff, Smartphone } from 'lucide-react-native';
 import React, { useState } from 'react';
@@ -152,7 +151,6 @@ export default function PasswordSecurityScreen() {
           variant="outline"
           onPress={handleSignOutOthers}
         />
-        <Contact topic="security" />
       </ScrollView>
     </SafeAreaView>
   );

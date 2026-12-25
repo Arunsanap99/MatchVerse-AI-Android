@@ -1,4 +1,3 @@
-import {Contact} from '@/components/mv/Contact';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -350,7 +349,6 @@ export default function ForgotPasswordScreen() {
             <Text style={styles.link}>Sign In</Text>
           </Pressable>
         </View>
-        <Contact topic="forgot-password" />
       </ScrollView>
     </SafeAreaView>
   );

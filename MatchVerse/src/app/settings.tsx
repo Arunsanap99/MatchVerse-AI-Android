@@ -1,5 +1,4 @@
 import {UpdateCard} from '@/components/mv/UpdateCard';
-import {Contact} from '@/components/mv/Contact';
 import { Text } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router } from 'expo-router';
@@ -164,7 +163,6 @@ export default function AccountSettingsScreen() {
         />
         <Text style={styles.version}>MatchVerse {VERSION}</Text>
 <UpdateCard />
-        <Contact topic="settings" />
       </ScrollView>
     </SafeAreaView>
   );

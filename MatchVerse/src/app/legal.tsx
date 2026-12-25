@@ -1,4 +1,3 @@
-import {Contact} from '@/components/mv/Contact';
 import { Text } from '@/components/mv/Typography';
 import { router } from 'expo-router';
 import { Check, FileText } from 'lucide-react-native';
@@ -102,7 +101,6 @@ export default function TermsPrivacyScreen() {
             </View>
           ))}
         </View>
-        <Contact topic="legal" />
       </ScrollView>
 
       <StickyFooter>
