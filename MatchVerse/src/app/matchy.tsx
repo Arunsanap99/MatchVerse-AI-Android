@@ -1,0 +1,286 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  Switch,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { router } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
+import { Text, TextInput } from '@/components/mv/Typography';
+import { ui } from '@/components/mv/Guide';
+import { BackHeader } from '@/components/mv/AppHeader';
+import { useAuth } from '@/providers/AuthProvider';
+import { getSupabaseClient } from '@/lib/supabase';
+import { API_BASE_URL, apiClient } from '@/lib/api/client';
+import { listApplications } from '@/lib/candidateData';
+import { fetchPublishedJobs } from '@/lib/jobsData';
+import { deviceMatches } from '@/lib/deviceMatches';
+import { intent, paths, localReply, languages, type Topic } from '@/lib/matchy';
+
+type Turn = { question: string; reply: string; topic: Topic; source: string; action: string };
+export default function Matchy() {
+  const { user } = useAuth();
+  return user ? <Chat key={user.id} uid={user.id} /> : null;
+}
+function Chat({ uid }: { uid: string }) {
+  const [text, type] = useState(''),
+    [turns, set] = useState<Turn[]>([]),
+    [busy, lock] = useState(false),
+    [cloud, opt] = useState(false),
+    [lang, language] = useState(0),
+    [ready, loaded] = useState(Platform.OS === 'web'),
+    [rated, rate] = useState(false),
+    [hint, show] = useState('');
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const key = 'matchy.' + uid;
+  useEffect(() => {
+    let active = true;
+    if (Platform.OS !== 'web')
+      void SecureStore.getItemAsync(key)
+        .then((raw) => {
+          if (active && raw) {
+            const h = JSON.parse(raw);
+            if (Array.isArray(h)) set(h);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) loaded(true);
+        });
+    void getSupabaseClient()
+      .from('current_analysis')
+      .select('parsed_data')
+      .eq('user_id', uid)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (active && !error && !data?.parsed_data?.skills?.length)
+          show('No analyzed skills found. I can help you upload a readable resume.');
+      });
+    return () => {
+      active = false;
+    };
+  }, [uid, key]);
+  async function send(question: string) {
+    const q = question.trim();
+    if (!q || busy || !ready) return;
+    if (/@|https?:|\b\d{6}\b|(?:password|otp|token|secret)\s*[:=]|gsk_|AIza|\+?\d[\d ()-]{7,}\d/i.test(q)) {
+      Alert.alert('Remove private information', 'Never send a password, OTP, link or contact details.');
+      return;
+    }
+    type('');
+    lock(true);
+    rate(false);
+    const prev = turns[turns.length - 1]?.topic;
+    let topic = intent(q, prev),
+      reply = '',
+      source = 'Local guide',
+      extra = '',
+      action = '';
+    try {
+      if (cloud && API_BASE_URL)
+        try {
+          const { data } = await apiClient.post(
+            '/api/v1/candidate/matchy',
+            { text: q, language: languages[lang], previous: prev },
+            { timeout: 12000 },
+          );
+          if (Object.hasOwn(paths, data.topic) && typeof data.reply === 'string') {
+            topic = data.topic;
+            reply = data.reply;
+            source = data.provider;
+          }
+        } catch {
+          source = 'AI unavailable · Local guide';
+        }
+      if (!reply) reply = localReply(topic, lang);
+      if (topic === 'applications') {
+        const rows = (await listApplications(uid)).filter((x) => x.status !== 'saved');
+        extra = rows.length
+          ? rows
+              .slice(0, 3)
+              .map((x) => (x.jobs?.title || 'Application') + ' · ' + x.status)
+              .join('\n')
+          : '0 applications';
+      } else if (topic === 'matches') {
+        const m = await deviceMatches(uid, undefined, 0);
+        if (m.needsResume) {
+          reply = localReply('resume', lang);
+          action = '/upload-resume';
+        } else {
+          const top = m.items[0];
+          extra = top
+            ? [
+                top.job.title + ' · ' + top.match.score + '%',
+                ...top.match.reasons,
+                ...top.match.improvementTips,
+              ].join('\n')
+            : '0 matches';
+          action = '/learning';
+        }
+      } else if (topic === 'jobs') {
+        const search = q
+          .replace(
+            /\b(show|me|please|jobs?|hiring|find|openings?|for|in|mujhe|dikhao|chahiye|search|remote)\b/gi,
+            ' ',
+          )
+          .replace(/[^a-z0-9+#. ]/gi, ' ')
+          .trim();
+        const remote = /remote|wfh/i.test(q);
+        const results = await fetchPublishedJobs({ q: search, remote: remote ? true : undefined, limit: 3 });
+        extra =
+          results.total +
+          ' openings\n' +
+          results.items.map((j) => j.title + ' · ' + j.companyName).join('\n');
+        action = '/jobs?q=' + encodeURIComponent(search) + (remote ? '&category=Remote' : '');
+      }
+    } catch {
+      extra = 'Live data unavailable. Check your connection.';
+    }
+    const next = [
+      ...turns,
+      { question: q, reply: [reply, extra].filter(Boolean).join('\n\n'), topic, action, source },
+    ].slice(-8);
+    set(next);
+    if (Platform.OS !== 'web')
+      try {
+        await SecureStore.setItemAsync(key, JSON.stringify(next.slice(-2)));
+      } catch {
+        show('Chat available for this session only.');
+      }
+    lock(false);
+  }
+  const last = turns[turns.length - 1];
+  function vote(helpful: boolean) {
+    Alert.alert(
+      'Share feedback?',
+      'Only the topic and rating are shared for review. Your message stays out of the feedback log.',
+      [
+        { text: 'Cancel' },
+        {
+          text: 'Share',
+          onPress: async () => {
+            const r = await getSupabaseClient()
+              .from('matchy_feedback')
+              .insert({ topic: last.topic, helpful });
+            if (r.error) Alert.alert('Feedback unavailable');
+            else rate(true);
+          },
+        },
+      ],
+    );
+  }
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
+      <BackHeader title="Matchy AI" />
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView
+          ref={scroll}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: 16, gap: 12 }}
+          onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}
+        >
+          <View style={ui.box}>
+            <Text style={ui.title}>How can I help?</Text>
+            <View style={[ui.row, { flexWrap: 'wrap' }]}>
+              {languages.map((l, i) => (
+                <Pressable key={l} onPress={() => language(i)}>
+                  <Text style={lang === i ? ui.link : ui.muted}>{l}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {API_BASE_URL ? (
+              <View style={ui.row}>
+                <Text style={[ui.muted, { flex: 1 }]}>
+                  Send my question and previous topic to the configured AI provider. Account records stay out
+                  of the prompt.
+                </Text>
+                <Switch value={cloud} onValueChange={opt} />
+              </View>
+            ) : (
+              <Text style={ui.muted}>Local guide · Cloud AI is unavailable</Text>
+            )}
+            <Text style={ui.muted}>
+              Do not share passwords, OTPs or personal information. Last two turns saved privately on Android.
+            </Text>
+            {!!hint && <Text style={ui.muted}>{hint}</Text>}
+            {['Explain my matches', 'Find remote jobs', 'Track applications', 'Resume upload'].map((x) => (
+              <Pressable key={x} onPress={() => void send(x)}>
+                <Text style={ui.link}>{x}</Text>
+              </Pressable>
+            ))}
+          </View>
+          {turns.map((t, i) => (
+            <View key={i} style={ui.box}>
+              <Text style={ui.title}>{t.question}</Text>
+              <Text style={ui.muted}>{t.reply}</Text>
+              <Text style={{ fontSize: 11, color: '#08776C' }}>{t.source}</Text>
+              <Pressable onPress={() => router.push((t.action || paths[t.topic]) as never)}>
+                <Text style={ui.link}>
+                  {t.action === '/learning'
+                    ? 'View skill gaps'
+                    : t.action === '/upload-resume'
+                      ? 'Upload resume'
+                      : 'Open ' + t.topic}{' '}
+                  →
+                </Text>
+              </Pressable>
+            </View>
+          ))}
+          {busy && <ActivityIndicator />}
+          {last && !busy && (
+            <View style={[ui.row, { flexWrap: 'wrap' }]}>
+              {!rated &&
+                [true, false].map((v) => (
+                  <Pressable key={String(v)} onPress={() => vote(v)}>
+                    <Text style={ui.link}>{v ? 'Helpful' : 'Not helpful'}</Text>
+                  </Pressable>
+                ))}
+              <Pressable onPress={() => router.push('/help?ticket=1')}>
+                <Text style={ui.link}>Human support</Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  Alert.alert('Clear chat?', undefined, [
+                    { text: 'Cancel' },
+                    {
+                      text: 'Clear',
+                      onPress: async () => {
+                        try {
+                          if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(key);
+                          set([]);
+                        } catch {
+                          Alert.alert('Could not clear saved chat');
+                        }
+                      },
+                    },
+                  ])
+                }
+              >
+                <Text style={ui.muted}>Clear</Text>
+              </Pressable>
+            </View>
+          )}
+        </ScrollView>
+        <View style={[ui.row, { padding: 12 }]}>
+          <TextInput
+            value={text}
+            onChangeText={type}
+            style={[ui.field, { flex: 1 }]}
+            maxLength={300}
+            placeholder="Ask Matchy"
+            onSubmitEditing={() => void send(text)}
+          />
+          <Pressable disabled={busy || !ready} onPress={() => void send(text)} style={{ padding: 10 }}>
+            <Text style={ui.link}>Send</Text>
+          </Pressable>
+        </View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}

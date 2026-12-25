@@ -1,0 +1,23 @@
+project_id = "matchverse"
+
+[auth]
+site_url = "matchverse://auth"
+additional_redirect_urls = ["matchverse://auth","matchverse://auth/callback","matchverse://forgot-password"]
+
+[auth.email]
+enable_confirmations = true
+otp_length = 6
+otp_expiry = 600
+max_frequency = "60s"
+
+[auth.email.template.confirmation]
+subject = "MatchVerse | Verify your email"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.recovery]
+subject = "MatchVerse | Reset your password"
+content_path = "./supabase/templates/recovery.html"
+
+[auth.email.template.magic_link]
+subject = "MatchVerse | Your sign-in code"
+content_path = "./supabase/templates/magic_link.html"

@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/billing.tsx","./src/content.tsx","./src/intelligence.tsx","./src/releasesettings.tsx","./src/support.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/lib/api.ts","./src/lib/supabase.ts","./src/providers/adminauthprovider.tsx"],"version":"5.9.3"}

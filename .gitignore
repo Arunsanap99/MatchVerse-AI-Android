@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build outputs
+dist/
+**/dist/
+build/
+**/build/
+.expo/
+**/.expo/
+web-build/
+android/.gradle/
+android/app/build/
+
+# Environment & secrets (NEVER commit)
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+credentials/
+**/credentials/**
+*firebase-adminsdk*.json
+**/*firebase-adminsdk*.json
+firebase-service-account.json
+google-services.json
+**/google-services.json
+google-services.json.*
+*.pem
+*.key
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Local logs, temp captures & old build archives
+*.log
+**/*.log
+artifacts/
+Screenshot_*.png
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak

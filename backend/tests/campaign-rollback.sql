@@ -1,0 +1,21 @@
+begin;
+do $$declare p uuid:=gen_random_uuid();d uuid:=gen_random_uuid();begin
+if has_table_privilege('anon','public.campaign_visits','select') or has_table_privilege('authenticated','public.promotions','update') or has_table_privilege('authenticated','public.campaign_totals','select') then raise exception 'grants';end if;
+insert into public.promotions(id,title,body,cta,destination,enabled,starts_at) values(p,'QA','QA','QA','https://example.com',true,now()+interval '1 hour');
+perform public.campaign_event(p,d,'home',false);
+update public.promotions set starts_at=now() where id=p;
+perform public.campaign_event(p,d,'interview',false);
+if exists(select from public.campaign_visits where promotion=p) then raise exception 'schedule or slot';end if;
+perform public.campaign_event(p,d,'home',false);
+perform public.campaign_event(p,d,'home',false);
+perform public.campaign_event(p,d,'home',true);
+perform public.campaign_event(p,d,'home',true);
+perform public.campaign_event(p,gen_random_uuid(),'profile',false);
+if not exists(select from public.campaign_totals where promotion=p and impressions=2 and clicks=1 and unique_clicks=1) then raise exception 'counts';end if;
+update public.promotions set enabled=false where id=p;
+perform public.campaign_event(p,gen_random_uuid(),'home',true);
+if (select count(*) from public.campaign_visits where promotion=p)<>2 then raise exception 'disabled';end if;
+delete from public.promotions where id=p;
+if exists(select from public.campaign_visits where promotion=p) then raise exception 'delete';end if;
+end $$;
+rollback;

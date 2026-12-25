@@ -1,0 +1,430 @@
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+
+export interface PushDispatchInput {
+  userId: string;
+  title: string;
+  body: string;
+  kind: 'job_match' | 'interview' | 'application' | 'system';
+  jobId?: string;
+  dedupKey?: string;
+}
+
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+
+export async function createNotificationAndPush(input: PushDispatchInput): Promise<{
+  stored: boolean;
+  pushed: number;
+  skippedDuplicate: boolean;
+}> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    throw new Error('SUPABASE_SERVICE_ROLE_KEY is required to dispatch notifications.');
+  }
+
+  // Deduplicate by dedup_key if provided
+  const { error: insErr } = await admin.from('notifications').insert({
+    user_id: input.userId,
+    title: input.title,
+    body: input.body,
+    kind: input.kind,
+    job_id: input.jobId ?? null,
+    dedup_key: input.dedupKey ?? null,
+    read: false,
+  });
+
+  if (insErr) {
+    if (insErr.code === '23505') {
+      return { stored: false, pushed: 0, skippedDuplicate: true };
+    }
+    throw new Error(insErr.message);
+  }
+
+  // The database trigger enqueues each device once in the notification transaction.
+  return { stored: true, pushed: 0, skippedDuplicate: false };
+}
+import { scoreJobMatch, eligible } from '../matching/matchingEngine.js';
+export async function reminders(now = new Date()) {
+  const db = getSupabaseAdminClient()!;
+  const { data, error } = await db
+    .from('interviews')
+    .select('id,user_id,scheduled_at,company_name,role_title')
+    .in('status', ['scheduled', 'rescheduled'])
+    .eq('reminder_sent', false)
+    .gt('scheduled_at', now.toISOString())
+    .lte('scheduled_at', new Date(+now + 3600000).toISOString())
+    .limit(100);
+  if (error) throw error;
+  for (const i of data || []) {
+    const p = await db
+      .from('candidate_preferences')
+      .select('interview_reminders_enabled')
+      .eq('user_id', i.user_id)
+      .maybeSingle();
+    if (p.error || p.data?.interview_reminders_enabled === false) continue;
+    await createNotificationAndPush({
+      userId: i.user_id,
+      title: 'Interview in the next hour',
+      body: i.role_title + ' - ' + i.company_name,
+      kind: 'interview',
+      dedupKey: ['interview', i.user_id, i.id, i.scheduled_at].join(':'),
+    });
+    await db
+      .from('interviews')
+      .update({ reminder_sent: true })
+      .eq('id', i.id)
+      .eq('scheduled_at', i.scheduled_at);
+  }
+}
+export async function deadlines(now = new Date()) {
+  const db = getSupabaseAdminClient()!;
+  const until = new Date(+now + 86400000).toISOString();
+  for (let start = 0; ; start += 100) {
+    const r = await db
+      .from('saved_jobs')
+      .select('user_id,job_id,jobs!inner(title,expires_at)')
+      .eq('jobs.status', 'published')
+      .gt('jobs.expires_at', now.toISOString())
+      .lte('jobs.expires_at', until)
+      .order('id')
+      .range(start, start + 99);
+    if (r.error) throw r.error;
+    if (!r.data.length) break;
+    const users = Array.from(new Set(r.data.map((x) => x.user_id)));
+    const p = await db
+      .from('candidate_preferences')
+      .select('user_id')
+      .in('user_id', users)
+      .eq('deadline_alerts', false);
+    if (p.error) throw p.error;
+    const off = new Set(p.data.map((x) => x.user_id));
+    for (const row of r.data) {
+      const job = (Array.isArray(row.jobs) ? row.jobs[0] : row.jobs) as { title: string; expires_at: string };
+      if (!job || off.has(row.user_id)) continue;
+      await createNotificationAndPush({
+        userId: row.user_id,
+        jobId: row.job_id,
+        kind: 'system',
+        title: 'Saved job closes within 24 hours',
+        body: job.title,
+        dedupKey: ['deadline', row.user_id, row.job_id, job.expires_at].join(':'),
+      });
+    }
+    if (r.data.length < 100) break;
+  }
+}
+export async function jobAlerts() {
+  const db = getSupabaseAdminClient()!;
+  const now = new Date();
+  const since = new Date(now.getTime() - 86400000).toISOString();
+  const page = (offset: number) =>
+    db
+      .from('jobs')
+      .select('id,title,company_name,skills,location,remote,description_text,min_years')
+      .eq('status', 'published')
+      .gte('created_at', since)
+      .lte('created_at', now.toISOString())
+      .or('expires_at.is.null,expires_at.gt.' + now.toISOString())
+      .order('id')
+      .range(offset, offset + 249);
+  const jobs: NonNullable<Awaited<ReturnType<typeof page>>['data']> = [];
+  for (;;) {
+    const result = await page(jobs.length);
+    if (result.error) throw result.error;
+    jobs.push(...result.data);
+    if (result.data.length < 250) break;
+  }
+  if (!jobs.length) return;
+  for (let offset = 0; ; offset += 50) {
+    const prefs = await db
+      .from('candidate_preferences')
+      .select('*')
+      .eq('job_alerts_enabled', true)
+      .order('user_id')
+      .range(offset, offset + 49);
+    if (prefs.error) throw prefs.error;
+    if (!prefs.data.length) break;
+    const profiles = await db
+      .from('current_analysis')
+      .select('user_id,parsed_data')
+      .in(
+        'user_id',
+        prefs.data.map((p) => p.user_id),
+      );
+    if (profiles.error) throw profiles.error;
+    for (const p of prefs.data) {
+      const profile = profiles.data.find((x) => x.user_id === p.user_id)?.parsed_data;
+      if (profile?.validated !== true || profile.analyzed !== true || !profile?.skills?.length) continue;
+      const candidate = {
+        skills: profile.skills,
+        experienceYears: Number(profile.experienceYears) || 0,
+        preferredLocations: p.preferred_locations,
+        targetRoles: p.target_roles,
+        remoteOnly: p.remote_only,
+      };
+      const ranked = jobs
+        .filter((x) =>
+          eligible(
+            candidate.experienceYears,
+            p.remote_only,
+            x.remote,
+            x.description_text || '',
+            x.title,
+            profile.education || [],
+            x.min_years || 0,
+          ),
+        )
+        .map((x) => ({
+          job: x,
+          match: scoreJobMatch(candidate, {
+            ...x,
+            companyName: x.company_name,
+            descriptionText: x.description_text,
+          }),
+        }))
+        .sort((a, b) => b.match.score - a.match.score);
+      const previous = await db
+        .from('notifications')
+        .select('job_id')
+        .eq('user_id', p.user_id)
+        .eq('kind', 'job_match')
+        .gte('created_at', new Date(Date.now() - 86400000).toISOString());
+      if (previous.error || previous.data.length >= 3) continue;
+      const top = ranked.find((x) => !previous.data.some((y) => y.job_id === x.job.id));
+      if (top && top.match.score >= p.minimum_score)
+        await createNotificationAndPush({
+          userId: p.user_id,
+          jobId: top.job.id,
+          kind: 'job_match',
+          title: top.match.score + '% match - ' + top.job.title,
+          body: top.job.company_name,
+          dedupKey: ['job', p.user_id, top.job.id].join(':'),
+        });
+    }
+  }
+}
+export async function drain() {
+  const db = getSupabaseAdminClient()!;
+  const queue = await db
+    .from('push_queue')
+    .select('*,notifications(*),user_devices(*)')
+    .is('finished_at', null)
+    .lte('next_try', new Date().toISOString())
+    .order('next_try')
+    .limit(25);
+  if (queue.error) throw queue.error;
+  for (const item of queue.data) {
+    const n = item.notifications,
+      d = item.user_devices;
+    const claim = await db
+      .from('push_queue')
+      .update({
+        attempts: item.attempts + 1,
+        next_try: new Date(Date.now() + Math.min(3600, 120 * 2 ** item.attempts) * 1000).toISOString(),
+      })
+      .eq('notification_id', item.notification_id)
+      .eq('device_id', item.device_id)
+      .eq('attempts', item.attempts)
+      .is('finished_at', null)
+      .select('attempts')
+      .maybeSingle();
+    if (!claim.data) continue;
+    const finish = async (ticket: string) => {
+      const result = await db
+        .from('push_queue')
+        .update({ ticket, finished_at: new Date().toISOString() })
+        .eq('notification_id', item.notification_id)
+        .eq('device_id', item.device_id);
+      if (result.error) throw result.error;
+    };
+    if (
+      !d?.enabled ||
+      !n ||
+      n.user_id !== d.user_id ||
+      !/^Expo(nent)?PushToken\[[a-zA-Z0-9_-]+\]$/.test(d.push_token)
+    ) {
+      await finish('skipped');
+      continue;
+    }
+    const p = await db.from('candidate_preferences').select('*').eq('user_id', n.user_id).maybeSingle();
+    if (p.error) {
+      if (item.attempts >= 4) await finish('failed');
+      continue;
+    }
+    if (
+      (n.kind === 'job_match' && !p.data?.job_alerts_enabled) ||
+      (n.dedup_key?.startsWith('announcement:') && p.data?.announcements === false) ||
+      (n.dedup_key?.startsWith('latest:') && !p.data?.latest_hiring) ||
+      (n.dedup_key?.startsWith('followup:')
+        ? !p.data?.follow_up_alerts
+        : n.kind === 'application' && p.data?.application_alerts === false) ||
+      (n.kind === 'system' && n.dedup_key?.startsWith('deadline:') && p.data?.deadline_alerts === false) ||
+      (n.kind === 'interview' && p.data?.interview_reminders_enabled === false)
+    ) {
+      await finish('disabled');
+      continue;
+    }
+    try {
+      const r = await fetch(EXPO_PUSH_URL, {
+        method: 'POST',
+        headers: expoHeaders(),
+        body: JSON.stringify([
+          {
+            to: d.push_token,
+            channelId: 'default',
+            title: n.title,
+            body: n.body,
+            sound: 'default',
+            data: { kind: n.kind, jobId: n.job_id },
+          },
+        ]),
+        signal: AbortSignal.timeout(10000),
+      });
+      const ticket = r.ok
+        ? ((await r.json()) as { data?: { status: string; id: string; details?: { error: string } }[] })
+            .data?.[0]
+        : null;
+      if (ticket?.status === 'ok' && ticket.id) {
+        await finish('pending:' + ticket.id);
+        continue;
+      }
+      if (ticket?.details?.error === 'DeviceNotRegistered') {
+        await db.from('user_devices').update({ enabled: false }).eq('id', d.id);
+        await finish('unregistered');
+        continue;
+      }
+    } catch {
+      /* bounded retries via next_try */
+    }
+    if (item.attempts >= 4) await finish('failed');
+  }
+}
+function expoHeaders(): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    ...(process.env.EXPO_ACCESS_TOKEN ? { Authorization: 'Bearer ' + process.env.EXPO_ACCESS_TOKEN } : {}),
+  };
+}
+export async function checkReceipts() {
+  const db = getSupabaseAdminClient()!;
+  const result = await db
+    .from('push_queue')
+    .select('notification_id,device_id,ticket,finished_at')
+    .like('ticket', 'pending:%')
+    .lt('finished_at', new Date(Date.now() - 900000).toISOString())
+    .order('finished_at')
+    .limit(100);
+  if (result.error) throw result.error;
+  if (!result.data.length) return;
+  const ids = result.data.map((r) => r.ticket.slice(8));
+  const response = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+    method: 'POST',
+    headers: expoHeaders(),
+    body: JSON.stringify({ ids }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw Error('Receipt service unavailable');
+  const { data } = (await response.json()) as {
+    data: Record<string, { status: string; details?: { error: string } }>;
+  };
+  for (const row of result.data) {
+    const receipt = data?.[row.ticket.slice(8)];
+    if (!receipt && Date.now() - Date.parse(row.finished_at) < 86400000) continue;
+    const status = receipt?.status === 'ok' ? 'accepted' : receipt?.details?.error || 'unknown';
+    if (status === 'DeviceNotRegistered')
+      await db.from('user_devices').update({ enabled: false }).eq('id', row.device_id);
+    await db
+      .from('push_queue')
+      .update({ ticket: status })
+      .eq('notification_id', row.notification_id)
+      .eq('device_id', row.device_id)
+      .eq('ticket', row.ticket);
+  }
+}
+export async function discoveryAlerts(now = new Date()) {
+  const db = getSupabaseAdminClient()!;
+  const since = new Date(now.getTime() - 86400000).toISOString();
+  const jobs = await db
+    .from('active_listings')
+    .select('id,title,company_name')
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  if (jobs.error) throw jobs.error;
+  for (let offset = 0; ; offset += 100) {
+    const prefs = await db
+      .from('candidate_preferences')
+      .select('user_id,latest_hiring,follow_up_alerts')
+      .or('latest_hiring.eq.true,follow_up_alerts.eq.true')
+      .order('user_id')
+      .range(offset, offset + 99);
+    if (prefs.error) throw prefs.error;
+    for (const pref of prefs.data) {
+      const j = jobs.data[0];
+      if (j && pref.latest_hiring)
+        await createNotificationAndPush({
+          userId: pref.user_id,
+          title: 'Latest hiring',
+          body: j.title + ' at ' + j.company_name,
+          jobId: j.id,
+          kind: 'system',
+          dedupKey: 'latest:' + pref.user_id + ':' + now.toISOString().slice(0, 10),
+        });
+      if (!pref.follow_up_alerts) continue;
+      const follow = await db
+        .from('job_applications')
+        .select('id,job_id,jobs(title)')
+        .eq('user_id', pref.user_id)
+        .eq('status', 'applied')
+        .lte('applied_at', new Date(now.getTime() - 7 * 86400000).toISOString())
+        .gte('applied_at', new Date(now.getTime() - 8 * 86400000).toISOString());
+      if (follow.error) throw follow.error;
+      for (const a of follow.data)
+        await createNotificationAndPush({
+          userId: pref.user_id,
+          title: 'Review your application',
+          body: 'It has been a week. Check your email or the employer portal for updates.',
+          kind: 'application',
+          jobId: a.job_id,
+          dedupKey: 'followup:' + a.id,
+        });
+    }
+    if (prefs.data.length < 100) break;
+  }
+}
+export async function runAlertStages(stages: Record<string, () => Promise<unknown>>) {
+  const failed: string[] = [];
+  for (const [name, run] of Object.entries(stages)) {
+    try {
+      await run();
+    } catch {
+      failed.push(name);
+    }
+  }
+  return failed;
+}
+export function startAlerts() {
+  let busy = false,
+    last = 0;
+  async function run() {
+    if (busy) return;
+    busy = true;
+    try {
+      const due = Date.now() - last > 1800000;
+      const failed = await runAlertStages({
+        reminders,
+        ...(process.env.ENABLE_PUSH_WORKER === 'true' ? { drain, checkReceipts } : {}),
+        ...(due ? { deadlines, jobAlerts, discoveryAlerts } : {}),
+      });
+      if (
+        due &&
+        !failed.some((name) => name === 'deadlines' || name === 'jobAlerts' || name === 'discoveryAlerts')
+      )
+        last = Date.now();
+      if (failed.length) console.error('Alert stages will retry', failed.join(', '));
+    } finally {
+      busy = false;
+    }
+  }
+  setInterval(run, 60000).unref();
+  void run();
+}

@@ -1,0 +1,335 @@
+import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
+
+export interface LiveJob {
+  id: string;
+  minYears?: number;
+  title: string;
+  companyId: string | null;
+  companyName: string;
+  location: string | null;
+  country: string | null;
+  remote: boolean;
+  employmentType: string | null;
+  experienceLevel: string | null;
+  salaryText: string | null;
+  descriptionText: string | null;
+  applyUrl: string;
+  sourceId: string | null;
+  sources: { sourceId?: string; applyUrl?: string }[];
+  skills: string[];
+  postedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface LiveCompany {
+  id: string;
+  slug: string;
+  name: string;
+  website: string | null;
+  careersUrl: string | null;
+  logoUrl: string | null;
+  industry: string | null;
+  location: string | null;
+}
+
+const CARD_COLS =
+  'id, min_years, title, company_id, company_name, location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+
+function mapJob(r: Record<string, unknown>): LiveJob {
+  return {
+    id: String(r.id),
+    minYears: Number(r.min_years) || 0,
+    title: String(r.title ?? ''),
+    companyId: typeof r.company_id === 'string' ? r.company_id : null,
+    companyName: String(r.company_name ?? ''),
+    location: typeof r.location === 'string' ? r.location : null,
+    country: typeof r.country === 'string' ? r.country : null,
+    remote: Boolean(r.remote),
+    employmentType: typeof r.employment_type === 'string' ? r.employment_type : null,
+    experienceLevel: typeof r.experience_level === 'string' ? r.experience_level : null,
+    salaryText: typeof r.salary_text === 'string' ? r.salary_text : null,
+    descriptionText: typeof r.description_text === 'string' ? r.description_text : null,
+    applyUrl: String(r.apply_url ?? ''),
+    sourceId: typeof r.source_id === 'string' ? r.source_id : null,
+    sources: Array.isArray(r.sources) ? (r.sources as LiveJob['sources']) : [],
+    skills: Array.isArray(r.skills) ? r.skills.map(String) : [],
+    postedAt: typeof r.posted_at === 'string' ? r.posted_at : null,
+    expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
+  };
+}
+
+export function formatRelativeDate(iso: string | null): string {
+  if (!iso) return 'Recently';
+  const diffMs = Date.now() - Date.parse(iso);
+  if (Number.isNaN(diffMs) || diffMs < 0) return 'Recently';
+  const hrs = Math.floor(diffMs / 3_600_000);
+  if (hrs < 1) return 'Just now';
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+export async function fetchPublishedJobs(params?: {
+  category?: string;
+  company?: string;
+  sort?: string;
+  pay?: boolean;
+  kind?: string;
+  q?: string;
+  remote?: boolean;
+  location?: string;
+  companyId?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<{ items: LiveJob[]; total: number }> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Supabase is not configured.');
+  }
+  const supabase = getSupabaseClient();
+  const limit = Math.min(50, Math.max(1, params?.limit ?? 20));
+  const offset = Math.max(0, params?.offset ?? 0);
+
+  let query = supabase
+    .from('active_listings')
+    .select(CARD_COLS, { count: 'exact' })
+    .eq('status', 'published')
+    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+    .order(
+      params?.sort === 'Company' ? 'company_name' : params?.sort === 'Salary' ? 'salary_min' : 'posted_at',
+      { ascending: params?.sort === 'Company', nullsFirst: false },
+    )
+    .order('id')
+    .range(offset, offset + limit - 1);
+
+  if (params?.company?.trim()) query = query.ilike('company_name', '%' + params.company.trim() + '%');
+  if (params?.pay) query = query.not('salary_text', 'is', null);
+  if (params?.kind) query = query.ilike('employment_type', '%' + params.kind + '%');
+  switch (params?.category) {
+    case 'Freshers':
+      query = query
+        .or(
+          'min_years.eq.0,title.ilike.*junior*,title.ilike.*new grad*,title.ilike.*graduate*,title.ilike.*fresher*,title.ilike.*entry level*,experience_level.ilike.*entry*',
+        )
+        .not('title', 'imatch', 'senior|manager|principal|director|lead|staff')
+        .or('min_years.is.null,min_years.eq.0');
+      break;
+    case 'Internships':
+      query = query.or('title.imatch."(^| )intern(ship|s)?( |$)",employment_type.ilike.*intern*');
+      break;
+    case 'Experienced':
+      query = query.or(
+        'min_years.gt.0,title.ilike.*senior*,title.ilike.*manager*,title.ilike.*staff*,title.ilike.*lead*,experience_level.ilike.*senior*',
+      );
+      break;
+    case 'Remote':
+      query = query.eq('remote', true);
+      break;
+    case 'Campus':
+      query = query.ilike('title', '%campus%').not('title', 'ilike', '%off%campus%');
+      break;
+    case 'Off-Campus':
+      query = query.ilike('title', '%off%campus%');
+      break;
+    case 'Latest Hiring':
+      query = query.gte('posted_at', new Date(Date.now() - 14 * 86400000).toISOString());
+      break;
+  }
+  if (params?.q?.trim()) {
+    query = query.textSearch('fts', params.q.trim(), { type: 'websearch' });
+  }
+  if (params?.remote !== undefined) {
+    query = query.eq('remote', params.remote);
+  }
+  if (params?.location?.trim()) {
+    query = query.ilike('location', `%${params.location.trim()}%`);
+  }
+  if (params?.companyId) {
+    query = query.eq('company_id', params.companyId);
+  }
+
+  const { data, count, error } = await query;
+  if (error) throw new Error(error.message);
+  return {
+    items: (data ?? []).map((r) => mapJob(r as Record<string, unknown>)),
+    total: count ?? 0,
+  };
+}
+
+export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | null> {
+  if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('active_listings')
+    .select(`${CARD_COLS}, description_text`)
+    .eq('id', jobId)
+    .eq('status', 'published')
+    .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+    .maybeSingle();
+
+  if (error) throw new Error(error.message);
+  return data ? mapJob(data as Record<string, unknown>) : null;
+}
+
+export async function fetchCompanies(params?: { q?: string; limit?: number }): Promise<LiveCompany[]> {
+  if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
+  const supabase = getSupabaseClient();
+  let query = supabase
+    .from('companies')
+    .select('id, slug, name, website, careers_url, logo_url, industry, location, jobs!inner(id)')
+    .eq('jobs.status', 'published')
+    .limit(1, { referencedTable: 'jobs' })
+    .order('name', { ascending: true })
+    .limit(Math.min(50, params?.limit ?? 20));
+
+  if (params?.q?.trim()) {
+    query = query.ilike('name', `%${params.q.trim()}%`);
+  }
+  const { data, error } = await query;
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((c) => ({
+    id: String(c.id),
+    slug: String(c.slug),
+    name: String(c.name),
+    website: typeof c.website === 'string' ? c.website : null,
+    careersUrl: typeof c.careers_url === 'string' ? c.careers_url : null,
+    logoUrl: typeof c.logo_url === 'string' ? c.logo_url : null,
+    industry: typeof c.industry === 'string' ? c.industry : null,
+    location: typeof c.location === 'string' ? c.location : null,
+  }));
+}
+
+export async function fetchCatalogCounts(): Promise<{ jobs: number; companies: number }> {
+  if (!isSupabaseConfigured) return { jobs: 0, companies: 0 };
+  const supabase = getSupabaseClient();
+  const [j, c] = await Promise.all([
+    supabase
+      .from('active_listings')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'published')
+      .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString()),
+    supabase
+      .from('companies')
+      .select('id,jobs!inner(id)', { count: 'exact', head: true })
+      .eq('jobs.status', 'published'),
+  ]);
+  return { jobs: j.count ?? 0, companies: c.count ?? 0 };
+}
+
+export const boards = [
+  ['greenhouse', 'alphasense', 'AlphaSense'],
+  ['greenhouse', 'anthropic', 'Anthropic'],
+  ['greenhouse', 'yugabyte', 'Yugabyte'],
+  ['greenhouse', 'newrelic', 'New Relic'],
+  ['greenhouse', 'mixpanel', 'Mixpanel'],
+  ['greenhouse', 'druva', 'Druva'],
+  ['workable', 'trexquant', 'Trexquant Investment'],
+  ['smartrecruiters', 'Freshworks', 'Freshworks'],
+  ['greenhouse', 'gitlab', 'GitLab'],
+  ['greenhouse', 'okta', 'Okta'],
+  ['greenhouse', 'datadog', 'Datadog'],
+  ['greenhouse', 'zscaler', 'Zscaler'],
+  ['greenhouse', 'purestorage', 'Pure Storage'],
+  ['ashby', 'notion', 'Notion'],
+  ['ashby', 'atlan', 'Atlan'],
+  ['ashby', 'openai', 'OpenAI'],
+  ['greenhouse', 'airbnb', 'Airbnb'],
+  ['greenhouse', 'stripe', 'Stripe'],
+  ['greenhouse', 'rubrik', 'Rubrik'],
+  ['greenhouse', 'mongodb', 'MongoDB'],
+  ['lever', 'meesho', 'Meesho'],
+  ['lever', 'paytm', 'Paytm'],
+  ['ashby', 'sarvam', 'Sarvam AI'],
+  ['greenhouse', 'razorpaysoftwareprivatelimited', 'Razorpay'],
+  ['greenhouse', 'twilio', 'Twilio'],
+  ['greenhouse', 'deliveroo', 'Deliveroo'],
+  ['lever', 'cred', 'CRED'],
+  ['greenhouse', 'groww', 'Groww'],
+  ['lever', 'palantir', 'Palantir'],
+  ['ashby', 'linear', 'Linear'],
+  ['ashby', 'aiprise', 'AiPrise'],
+] as const;
+const hosts: Record<string, string[]> = {
+  workable: ['apply.workable.com'],
+  smartrecruiters: ['jobs.smartrecruiters.com'],
+  lever: ['jobs.lever.co'],
+  ashby: ['jobs.ashbyhq.com'],
+  greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
+};
+const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+export function boardFor(source: string, company: string, url: string) {
+  try {
+    const u = new URL(url);
+    if (source === 'greenhouse' && /^\?gh_jid=\d+$/.test(u.search)) {
+      const id = u.search.slice(8);
+      const urls: Record<string, string> = {
+        druva: 'https://www.druva.com/why-druva/explore/careers/jobs/' + id + '/',
+        stripe: 'https://stripe.com/jobs/search',
+        okta: 'https://www.okta.com/company/careers/job-listing/',
+        datadog: 'https://careers.datadoghq.com/detail/' + id + '/',
+        airbnb: 'https://careers.airbnb.com/positions/' + id,
+        rubrik: 'https://www.rubrik.com/company/careers/departments/job.' + id,
+        mongodb: 'https://www.mongodb.com/careers/job/',
+      };
+      return boards.find(
+        ([type, slug, name]) =>
+          type === source && norm(name) === norm(company) && urls[slug] && urls[slug] + u.search === url,
+      );
+    }
+    if (
+      u.protocol !== 'https:' ||
+      u.username ||
+      u.password ||
+      u.port ||
+      u.search ||
+      u.hash ||
+      !hosts[source]?.includes(u.hostname)
+    )
+      return;
+    return boards.find(
+      ([type, slug, name]) =>
+        type === source &&
+        norm(company) === norm(name) &&
+        (type === 'workable'
+          ? /^\/j\/[A-Z0-9]{10}$/.test(u.pathname)
+          : new RegExp(
+              '^/' +
+                slug +
+                (type === 'greenhouse'
+                  ? '/jobs/[0-9]+'
+                  : type === 'smartrecruiters'
+                    ? '/[0-9]{12,20}'
+                    : '/[a-f0-9-]{36}') +
+                '$',
+            ).test(u.pathname)),
+    );
+  } catch {
+    return;
+  }
+}
+
+export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'applyUrl' | 'expiresAt'>) {
+  return (
+    (!j.expiresAt || Date.parse(j.expiresAt) > Date.now()) &&
+    !!boardFor(j.sourceId || '', j.companyName, j.applyUrl)
+  );
+}
+export async function resolveApplication(id: string) {
+  const j = await fetchPublishedJobById(id);
+  if (!j || !verifiedJobUrl(j)) return null;
+  if (j.sourceId !== 'lever') return j.applyUrl;
+  const c = new AbortController(),
+    timer = setTimeout(() => c.abort(), 12000);
+  try {
+    const r = await fetch('https://api.lever.co/v0/postings' + new URL(j.applyUrl).pathname + '?mode=json', {
+      signal: c.signal,
+    });
+    if ([404, 410].includes(r.status)) return null;
+    if (!r.ok) throw Error('Employer verification unavailable. Please retry.');
+    const d = await r.json();
+    if (d.hostedUrl !== j.applyUrl || norm(d.text || '') !== norm(j.title)) return null;
+    return d.applyUrl === j.applyUrl + '/apply' ? d.applyUrl : j.applyUrl;
+  } finally {
+    clearTimeout(timer);
+  }
+}

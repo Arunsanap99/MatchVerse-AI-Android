@@ -1,0 +1,199 @@
+import { SalaryLabel } from '@/components/mv/SalaryLabel';
+import { Text } from '@/components/mv/Typography';
+import { ui, Choices, Mark } from '@/components/mv/Guide';
+import { router } from 'expo-router';
+import { Bookmark } from 'lucide-react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { BackHeader } from '@/components/mv/AppHeader';
+import { BottomNav } from '@/components/mv/BottomNav';
+
+import { COLORS } from '@/constants/mockData';
+import { listSavedJobs, unsaveJobForUser, type SavedJobItem } from '@/lib/candidateData';
+import { verifiedJobUrl, formatRelativeDate } from '@/lib/jobsData';
+import { useAuth } from '@/providers/AuthProvider';
+
+export default function SavedJobsScreen() {
+  const { user } = useAuth();
+  const [tab, choose] = useState(0);
+  const [items, setItems] = useState<SavedJobItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (refresh = false) => {
+      if (!user) {
+        setItems([]);
+        setLoading(false);
+        return;
+      }
+      if (refresh) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+      try {
+        setItems(await listSavedJobs(user.id));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load saved jobs.');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [user],
+  );
+
+  useEffect(() => {
+    const initial = setTimeout(() => void load(false), 0);
+    return () => clearTimeout(initial);
+  }, [load]);
+
+  const handleRemove = async (jobId: string) => {
+    if (!user) return;
+    try {
+      await unsaveJobForUser(user.id, jobId);
+      setItems((prev) => prev.filter((x) => x.job_id !== jobId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to remove saved job.');
+    }
+  };
+
+  const companies = [...new Set(items.flatMap((x) => (x.jobs ? [x.jobs.company_name] : [])))];
+  return (
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <BackHeader title="Saved Jobs & Matches" />
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
+      >
+        <Choices
+          labels={['Jobs (' + items.length + ')', 'Companies (' + companies.length + ')']}
+          index={tab}
+          onChange={choose}
+        />
+        {error ? <Text style={styles.err}>{error}</Text> : null}
+        {loading ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={COLORS.blue} size="large" />
+          </View>
+        ) : items.length === 0 ? (
+          <View style={styles.center}>
+            <Bookmark size={28} color={COLORS.slateText} />
+            <Text style={styles.emptyTitle}>No saved jobs yet</Text>
+            <Text style={styles.sub}>Bookmark roles in Matches to revisit them here.</Text>
+            <Pressable style={styles.cta} onPress={() => router.push('/jobs')}>
+              <Text style={styles.ctaText}>Browse Live Jobs</Text>
+            </Pressable>
+          </View>
+        ) : tab === 1 ? (
+          <>
+            <Text style={ui.title}>Companies in saved jobs</Text>
+            {companies.map((name) => (
+              <Pressable
+                key={name}
+                style={[ui.box, ui.row]}
+                onPress={() => router.push({ pathname: '/jobs', params: { q: name } })}
+              >
+                <Mark name={name} />
+                <View style={{ flex: 1 }}>
+                  <Text style={ui.title}>{name}</Text>
+                  <Text style={ui.muted}>
+                    {items.filter((x) => x.jobs?.company_name === name).length} saved
+                  </Text>
+                </View>
+                <Text style={ui.link}>View roles</Text>
+              </Pressable>
+            ))}
+          </>
+        ) : (
+          items.map((item) => {
+            const job = item.jobs;
+            if (!job)
+              return (
+                <View key={item.id} style={styles.card}>
+                  <Text>Listing unavailable</Text>
+                  <Pressable onPress={() => void handleRemove(item.job_id)}>
+                    <Text style={{ color: COLORS.blue }}>Remove bookmark</Text>
+                  </Pressable>
+                </View>
+              );
+            return (
+              <Pressable key={item.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
+                <View style={styles.row}>
+                  <Mark name={job.company_name} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.title}>{job.title}</Text>
+                    <Text style={styles.sub}>
+                      {job.company_name} • {job.remote ? 'Remote' : job.location || 'Unspecified'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityLabel="Remove bookmark"
+                    onPress={() => void handleRemove(job.id)}
+                    hitSlop={8}
+                  >
+                    <Bookmark size={19} fill={COLORS.blue} color={COLORS.blue} />
+                  </Pressable>
+                </View>
+                <SalaryLabel value={job.salary_text} />
+                <View style={styles.footer}>
+                  <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>
+                  {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})?(<Pressable
+                    onPress={() => router.push(('/apply/' + job.id) as never)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      backgroundColor: COLORS.blue,
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>Quick Apply</Text>
+                  </Pressable>):<Text>Unavailable</Text>}
+                </View>
+              </Pressable>
+            );
+          })
+        )}
+      </ScrollView>
+      <BottomNav active="profile" />
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: COLORS.canvas },
+  scroll: { padding: 16, gap: 12, paddingBottom: 28 },
+  center: { alignItems: 'center', justifyContent: 'center', paddingVertical: 48, gap: 8 },
+  emptyTitle: { fontSize: 15, fontWeight: '800', color: COLORS.navy },
+  sub: { fontSize: 12.5, color: COLORS.slateText, textAlign: 'center' },
+  err: { fontSize: 12.5, color: COLORS.redText },
+  cta: {
+    backgroundColor: COLORS.blue,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 8,
+    marginTop: 6,
+  },
+  ctaText: { color: COLORS.white, fontWeight: '700', fontSize: 13 },
+  card: {
+    backgroundColor: COLORS.white,
+    borderRadius: 10,
+    elevation: 1,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.045,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    borderWidth: 1,
+    borderColor: COLORS.slateBorder,
+    padding: 14,
+    gap: 8,
+  },
+  row: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
+  title: { fontSize: 14.5, fontWeight: '700', color: COLORS.navy },
+  footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  meta: { fontSize: 11.5, color: COLORS.slateText },
+  actions: { flexDirection: 'row', gap: 14, alignItems: 'center' },
+});

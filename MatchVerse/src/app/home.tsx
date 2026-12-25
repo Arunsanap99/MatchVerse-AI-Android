@@ -1,0 +1,228 @@
+import {UpdateCard} from '@/components/mv/UpdateCard';
+import { SalaryLabel } from '@/components/mv/SalaryLabel';
+import { Hero } from '@/components/mv/Hero';
+import { Text } from '@/components/mv/Typography';
+import { useState, useCallback } from 'react';
+import { View, ScrollView, Pressable, ActivityIndicator, RefreshControl } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { ArrowRight, Search, GraduationCap, Briefcase, FileText } from 'lucide-react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { BrandHeader } from '@/components/mv/AppHeader';
+import { BottomNav } from '@/components/mv/BottomNav';
+import { ui, Mark } from '@/components/mv/Guide';
+import { COLORS as C } from '@/constants/mockData';
+import { useAuth } from '@/providers/AuthProvider';
+import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
+import { fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { getSupabaseClient } from '@/lib/supabase';
+const go = (s: string) => router.push(s as never);
+export default function Home() {
+  const { user, profile } = useAuth();
+  const [recent, list] = useState<LiveJob[]>([]),
+    [busy, loading] = useState(true),
+    [error, fail] = useState(''),
+    [refresh, reload] = useState(0);
+  const [summary, set] = useState<{
+    uid: string;
+    saved: number;
+    applied: number;
+    complete: number;
+    resume: string;
+    matches: { job: LiveJob; match: { score: number } }[];
+  }>();
+  const info = summary?.uid === user?.id ? summary : undefined;
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      async function load() {
+        loading(true);
+        set(undefined);
+        fail('');
+        try {
+          if (refresh) invalidateJobCache();
+          const jobs = await fetchPublishedJobs({ limit: 50 });
+          if (!active) return;
+          list(jobs.items);
+          if (!user) return;
+          const db = getSupabaseClient();
+          const [s, a, c, r, m] = await Promise.all([
+            db.from('saved_jobs').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
+            db
+              .from('job_applications')
+              .select('id', { count: 'exact', head: true })
+              .eq('user_id', user.id)
+              .neq('status', 'saved'),
+            db
+              .from('candidate_profiles')
+              .select('skills,location,education')
+              .eq('user_id', user.id)
+              .maybeSingle(),
+            db.from('current_analysis').select('id,parsed_data').eq('user_id', user.id).maybeSingle(),
+            deviceMatches(user.id, undefined, 0),
+          ]);
+          if ([s, a, c, r].some((x) => x.error)) throw Error();
+          const complete = [
+            profile?.full_name,
+            user.email,
+            c.data?.skills?.length,
+            c.data?.location,
+            c.data?.education?.length,
+            !m.needsResume,
+          ].filter(Boolean).length;
+          if (active)
+            set({
+              uid: user.id,
+              complete,
+              saved: s.count ?? 0,
+              applied: a.count ?? 0,
+              resume: !r.data
+                ? 'Upload your resume'
+                : m.needsResume
+                  ? 'Upload again to validate your resume'
+                  : 'Resume analyzed',
+              matches: m.items.slice(0, 3),
+            });
+        } catch {
+          if (active) fail('Could not refresh all sections. Tap to retry.');
+        } finally {
+          if (active) loading(false);
+        }
+      }
+      void load();
+      return () => {
+        active = false;
+      };
+    }, [user, profile, refresh]),
+  );
+  const companies = new Map<string, number>();
+  for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
+  const row = (j: LiveJob, score?: number) => (
+    <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
+      <Mark name={j.companyName} />
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={ui.title}>{j.title}</Text>
+        <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
+        <SalaryLabel value={j.salaryText} />
+      </View>
+      <Text style={ui.link}>
+        {score !== undefined ? score + '%' : j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
+      </Text>
+    </Pressable>
+  );
+  const section = (name: string, path: string) => (
+    <View style={[ui.row, { justifyContent: 'space-between', marginTop: 5 }]}>
+      <Text style={ui.title}>{name}</Text>
+      <Pressable onPress={() => go(path)}>
+        <Text style={ui.link}>View all</Text>
+      </Pressable>
+    </View>
+  );
+  return (
+    <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: C.canvas }}>
+      <BrandHeader />
+      <ScrollView
+        refreshControl={
+          <RefreshControl refreshing={busy && !!recent.length} onRefresh={() => reload((x) => x + 1)} />
+        }
+        contentContainerStyle={{ padding: 18, gap: 13 }}
+      >
+        <Text style={ui.heading}>
+          {user
+            ? 'Hello, ' + (profile?.full_name?.trim().split(' ')[0] || user.email?.split('@')[0] || 'there')
+            : 'Explore your next opportunity'}
+        </Text>
+        {info && (
+          <Pressable onPress={() => go('/profile')}>
+            <Text style={ui.muted}>Profile - {info.complete} of 6 details complete</Text>
+            <View style={{ height: 5, borderRadius: 5, backgroundColor: '#DDE8F4', marginTop: 7 }}>
+              <View
+                style={{
+                  height: 5,
+                  borderRadius: 5,
+                  backgroundColor: '#0D9488',
+                  width: ((info.complete / 6) * 100 + '%') as `${number}%`,
+                }}
+              />
+            </View>
+          </Pressable>
+        )}
+        <Pressable style={[ui.box, ui.row]} onPress={() => go('/search')}>
+          <Search size={19} color={C.blue} />
+          <Text style={ui.muted}>Search jobs, skills and companies</Text>
+        </Pressable>
+        <Hero signedIn={!!user} />
+        <View style={ui.row}>
+          {['Freshers', 'Internships'].map((v, i) => (
+            <Pressable
+              key={v}
+              style={[ui.box, { flex: 1, backgroundColor: i ? '#E6F9F6' : '#EDF4FF' }]}
+              onPress={() => go('/jobs?category=' + v)}
+            >
+              {i ? <Briefcase size={20} color="#0D9488" /> : <GraduationCap size={20} color={C.blue} />}
+              <Text style={ui.title}>{v}</Text>
+            </Pressable>
+          ))}
+        </View>
+        {error && (
+          <Pressable onPress={() => reload((x) => x + 1)}>
+            <Text style={ui.link}>{error}</Text>
+          </Pressable>
+        )}
+        {busy && !recent.length && <ActivityIndicator color={C.blue} />}
+        {section('Latest hiring', '/jobs?category=Latest%20Hiring')}
+        {recent.slice(0, 3).map((j) => row(j))}
+        <Pressable style={[ui.box, ui.row]} onPress={() => go(user ? '/upload-resume' : '/auth')}>
+          <FileText color={C.blue} />
+          <View style={{ flex: 1 }}>
+            <Text style={ui.title}>{info?.resume || 'Personalize your matches'}</Text>
+            <Text style={ui.muted}>Review skills, experience and job fit</Text>
+          </View>
+          <ArrowRight size={18} color={C.blue} />
+        </Pressable>
+        {info&&<View style={ui.row}>{[['Learning roadmap','/learning'],['Ask Matchy','/matchy']].map(([label,path])=><Pressable key={path} style={[ui.box,{flex:1,backgroundColor:'#ECFDF8'}]} onPress={()=>go(path)}><Text style={[ui.link,{color:'#08776C'}]}>{label}</Text></Pressable>)}</View>}
+        {!!info?.matches.length && (
+          <>
+            {section('Recommended for you', '/matches')}
+            {info.matches.map((x) => row(x.job, x.match.score))}
+          </>
+        )}
+        {info && (
+          <View style={ui.row}>
+            {['Saved jobs', 'Applications'].map((v, i) => (
+              <Pressable
+                key={v}
+                style={[ui.box, { flex: 1 }]}
+                onPress={() => go(i ? '/applications' : '/saved')}
+              >
+                <Text style={ui.heading}>{i ? info.applied : info.saved}</Text>
+                <Text style={ui.muted}>{v}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+        {section('Hiring companies', '/jobs?category=Companies')}
+        <Text style={ui.muted}>Most active across the latest {recent.length} listings</Text>
+<UpdateCard compact/>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+          {[...companies]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 8)
+            .map(([name, n]) => (
+              <Pressable
+                key={name}
+                style={ui.box}
+                onPress={() => go('/jobs?company=' + encodeURIComponent(name))}
+              >
+                <Mark name={name} />
+                <Text style={ui.title}>{name}</Text>
+                <Text style={ui.muted}>{n} recent</Text>
+              </Pressable>
+            ))}
+        </ScrollView>
+        {section('Recently posted', '/jobs')}
+        {recent.slice(3, 6).map((j) => row(j))}
+      </ScrollView>
+      <BottomNav active="home" />
+    </SafeAreaView>
+  );
+}

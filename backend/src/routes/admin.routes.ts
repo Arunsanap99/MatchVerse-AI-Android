@@ -1,0 +1,661 @@
+import {operations,allowed,scope} from './operations.js';
+import {releases} from './releases.js';
+import {intelligence} from './matchy.js';
+import {content} from './content.js';
+import {billing} from './billing.js';
+import {providerStatus} from '../services/matching/providers.js';
+import { mailStatus, verifyMail } from '../services/notifications/mail.js';
+import { storeKeys } from '../services/ingestion/credentials.js';
+import { Router } from 'express';
+import { z } from 'zod';
+
+import { approvedPortal } from '../services/ingestion/portal.js';
+import { boards } from '../services/ingestion/urlVerifier.js';
+import { env } from '../config/env.js';
+import { getSupabaseAdminClient } from '../lib/supabase.js';
+import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
+import { sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
+import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
+import { runExpirySweep } from '../services/ingestion/runner.js';
+import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
+import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
+
+const updateSourceSchema = z.object({
+  enabled: z.boolean().optional(),
+  config: z
+    .object({
+      urls: z.array(z.string().url()).max(5).optional(),
+      boards: z
+        .array(
+          z.object({
+            identifier: z.string().regex(/^[a-zA-Z0-9_-]{1,70}$/),
+            companyName: z.string().max(100),
+          }),
+        )
+        .max(50)
+        .optional(),
+      maxPages: z.number().int().min(1).max(5).optional(),
+    })
+    .strict()
+    .optional(),
+});
+
+const startScanSchema = z.object({
+  sourceId: z
+    .string()
+    .regex(/^[a-z0-9_]+$/)
+    .optional(),
+});
+
+const updateJobStatusSchema = z.object({
+  status: z.enum(['published', 'expired', 'hidden', 'draft']),
+});
+
+function publicSource<T extends { config: { urls?: unknown } | null }>(source: T) {
+  const urls = source.config?.urls;
+  return { ...source, config: { urls: Array.isArray(urls)
+    ? urls.filter((url: unknown) => {
+        if (typeof url !== 'string' || /[?@#]/.test(url)) return false;
+        try { return Boolean(approvedPortal(url)); } catch { return false; }
+      }) : [] } };
+}
+
+export function createAdminRouter(verifier?: TokenVerifier) {
+  const router = Router();
+  const authenticate = createAuthMiddleware(verifier);
+
+  router.use(authenticate, requireAdmin);
+  router.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path==='/me')
+      res.once('finish', () => {
+        const db = getSupabaseAdminClient();
+        if (db)
+          void db
+            .from('admin_events')
+            .insert({
+              actor: req.user!.id,
+              action: req.method,
+              target: req.path.replace(/[^a-zA-Z0-9_/-]/g,'').slice(0,180),
+              outcome: res.statusCode,
+            })
+            .then(({ error }) => {
+              if (error) console.error('Audit write failed');
+            });
+      });
+    next();
+  });
+  router.use((req,res,next)=>{
+ res.set('Cache-Control','no-store');
+ if(!allowed(scope(req.user!.id),req.method,req.path))return void res.status(403).json({error:'Permission denied.'});
+ next()
+ });
+ router.use(operations);
+ router.use('/releases',releases);
+  router.use('/content',content);
+  router.use('/intelligence',intelligence);
+  router.use('/billing',billing);
+  router.get('/events', async (req, res) => {
+    const db = getSupabaseAdminClient();
+    if (!db) {
+      res.sendStatus(503);
+      return;
+    }
+    const action = typeof req.query.action === 'string' ? req.query.action.trim().toUpperCase() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : '';
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : '';
+    let query = db.from('admin_events').select('*').order('created_at', { ascending: false }).limit(100);
+    if (action && ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(action)) query = query.eq('action', action);
+    if (q) query = query.ilike('target', `%${q}%`);
+    if (dateFrom && !Number.isNaN(Date.parse(dateFrom))) query = query.gte('created_at', new Date(dateFrom).toISOString());
+    if (dateTo && !Number.isNaN(Date.parse(dateTo))) query = query.lte('created_at', new Date(dateTo).toISOString());
+    const r = await query;
+    if (r.error) {
+      res.sendStatus(503);
+      return;
+    }
+    res.json({ items: r.data });
+  });
+  router.patch('/users/:id/access', async (req, res) => {
+    const db = getSupabaseAdminClient();
+    const id = z.string().uuid().safeParse(req.params.id);
+    if (!db || !id.success || typeof req.body?.suspend !== 'boolean' || id.data === req.user?.id) {
+      res.sendStatus(400);
+      return;
+    }
+    const p = await db.from('profiles').select('role').eq('id', id.data).single();
+    if (p.data?.role !== 'candidate') {
+      res.sendStatus(403);
+      return;
+    }
+    const r = await db.auth.admin.updateUserById(id.data, {
+      ban_duration: req.body.suspend ? '720h' : 'none',
+    });
+    if (r.error) {
+      res.status(400).json({ error: 'Access change failed' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.get('/me', (req, res) => {
+    res.json({ user: req.user });
+  });
+
+  router.get('/overview', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({error:'Admin database unavailable'});
+      return;
+    }
+
+    const [usersRes, jobsRes, companiesRes, sourcesRes, lastScanRes,devicesRes] = await Promise.all([
+      admin.from('profiles').select('id', { count: 'exact', head: true }),
+      admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
+      admin.from('companies').select('id', { count: 'exact', head: true }),
+      admin.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
+      admin
+        .from('scan_runs')
+        .select('started_at')
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      admin.from('user_devices').select('id',{count:'exact',head:true}).eq('enabled',true)
+    ]);
+    if([usersRes,jobsRes,companiesRes,sourcesRes,lastScanRes,devicesRes].some(result=>result.error)){
+      res.status(503).json({error:'Unable to read live overview metrics'});return;
+    }
+    res.json({
+      pushEnabled:process.env.ENABLE_PUSH_WORKER==='true',
+      devices:devicesRes.count,
+      email:mailStatus(),
+      totalUsers: usersRes.count ?? 0,
+      totalJobs: jobsRes.count ?? 0,
+      totalCompanies: companiesRes.count ?? 0,
+      activeSources: sourcesRes.count ?? 0,
+      lastScanAt: lastScanRes.data?.started_at ?? null,
+      serviceRoleConfigured: env.hasSupabaseAdmin,ai:providerStatus(),uptimeSeconds:Math.floor(process.uptime()),
+    });
+  });
+
+  router.get('/users', async (req, res) => {
+    const offset = Math.max(0, parseInt(String(req.query.offset)) || 0);
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+
+    const term=String(req.query.q||'').trim();
+    const roleFilter=String(req.query.role||'').trim();
+    const dateFrom=typeof req.query.dateFrom==='string'?req.query.dateFrom:'';
+    const dateTo=typeof req.query.dateTo==='string'?req.query.dateTo:'';
+    if(term && !/^[\p{L}\p{M}\p{N} .@+_'-]{1,90}$/u.test(term))return void res.status(400).json({error:'Search by name or email.'});
+    let accounts=admin
+      .from('profiles')
+      .select('id, email, full_name, role, created_at, updated_at')
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(offset, offset + 99);
+    if(z.string().uuid().safeParse(term).success)accounts=accounts.eq('id',term);else if(term)accounts=accounts.or('full_name.ilike.*'+term+'*,email.ilike.*'+term+'*');
+    if(roleFilter && ['candidate','admin'].includes(roleFilter))accounts=accounts.eq('role',roleFilter);
+    if(dateFrom && !Number.isNaN(Date.parse(dateFrom)))accounts=accounts.gte('created_at',new Date(dateFrom).toISOString());
+    if(dateTo && !Number.isNaN(Date.parse(dateTo)))accounts=accounts.lte('created_at',new Date(dateTo).toISOString());
+    const {data,error}=await accounts;
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ items: data ?? [] });
+  });
+
+  router.put('/sources/:sourceId/credentials', async (req, res) => {
+    const parsed = z.record(z.string().min(1).max(4096)).safeParse(req.body);
+    if (!parsed.success) {
+      res.sendStatus(400);
+      return;
+    }
+    try {
+      await storeKeys(req.params.sourceId, parsed.data);
+      res.json({ configured: true });
+    } catch {
+      res.status(400).json({ error: 'Check credential fields and server vault configuration' });
+    }
+  });
+  router.get('/catalog', async (_req, res) => {
+    const records = await getSupabaseAdminClient()?.from('source_credentials').select('source_id');
+    const stored = new Set(records?.data?.map((x) => x.source_id));
+    const counts = MASTER_SOURCE_CATALOG.reduce<Record<string, number>>((acc, s) => {
+      acc[s.integrationStatus] = (acc[s.integrationStatus] ?? 0) + 1;
+      return acc;
+    }, {});
+    const enriched = MASTER_SOURCE_CATALOG.map((s) => ({
+      ...s,
+      available: available(s.id),
+      blocker:sourceBlocker(s.id),
+      envConfigured: stored.has(s.id)
+        ? true
+        : s.envKeys?.length
+          ? s.envKeys.every((k) => Boolean(process.env[k]?.trim()))
+          : !s.requiresKey,
+    }));
+    res.json({
+      total: enriched.length,
+      counts,
+      items: enriched,
+    });
+  });
+
+  router.get('/sources', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+
+    const { data, error } = await admin
+      .from('job_sources')
+      .select('id, name, kind, enabled, requires_key, config, last_scan_at, last_status, last_error')
+      .order('kind')
+      .order('id');
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({
+      items: (data ?? []).map(publicSource),
+    });
+  });
+
+  router.patch('/sources/:sourceId', async (req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const parsed = updateSourceSchema.safeParse(req.body);
+    const id = req.params.sourceId;
+    const catalog = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
+    if (
+      (req.body?.enabled && !available(id)) ||
+      (req.body?.enabled &&
+        (!catalog ||
+          catalog.permitsAutomatedFetch === 'no' ||
+          catalog.integrationStatus === 'restricted_or_partner'))
+    ) {
+      res.status(403).json({ error: sourceBlocker(id) || 'Provider authorization required' });
+      return;
+    }
+    if (parsed.success && parsed.data.config) {
+      const cfg = parsed.data.config;
+      if (
+        cfg.boards?.some(
+          (b) =>
+            !boards.some(
+              ([type, slug, name]) => type === id && slug === b.identifier && name === b.companyName,
+            ),
+        )
+      ) {
+        res.status(400).json({ error: 'Only approved employer boards may be configured' });
+        return;
+      }
+      try {
+        for (const url of cfg.urls || []) {
+          const u = approvedPortal(url);
+          if (u.search || u.hash) throw Error();
+        }
+      } catch {
+        res
+          .status(400)
+          .json({ error: 'Use an authorized employer URL without credentials or query parameters' });
+        return;
+      }
+    }
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid source update payload.' });
+      return;
+    }
+
+    const { data, error } = await admin
+      .from('job_sources')
+      .update(parsed.data)
+      .eq('id', req.params.sourceId)
+      .select('id, name, kind, enabled, config, last_scan_at, last_status, last_error')
+      .maybeSingle();
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Source not found.' });
+      return;
+    }
+    res.json({ item: publicSource(data) });
+  });
+
+  router.get('/support', async (req, res) => {
+    const db = getSupabaseAdminClient();
+    if (!db) {
+      res.sendStatus(503);
+      return;
+    }
+    const start = Math.max(0, parseInt(String(req.query.offset)) || 0);
+    let q = db
+      .from('support_tickets')
+      .select(
+        'id,category,subject,body,status,priority,job_id,created_at,support_replies(id,body,created_at)',
+      )
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(start, start + 39);
+    if (req.query.status && ['open','in_progress','resolved'].includes(String(req.query.status))) q = q.eq('status', String(req.query.status));
+    if (req.query.priority && ['normal','high','urgent'].includes(String(req.query.priority))) q = q.eq('priority', String(req.query.priority));
+    if (req.query.category) q = q.ilike('category', `%${String(req.query.category).trim()}%`);
+    if (typeof req.query.q === 'string' && req.query.q.trim()) q = q.ilike('subject', `%${req.query.q.trim()}%`);
+    const r = await q;
+    if (r.error) {
+      res.status(503).json({ error: 'Support storage unavailable' });
+      return;
+    }
+    res.json({ items: r.data });
+  });
+  router.patch('/support/:id', async (req, res) => {
+    const db = getSupabaseAdminClient();
+    const v = z
+      .object({
+        status: z.enum(['open', 'in_progress', 'resolved']),
+        priority: z.enum(['normal', 'high', 'urgent']),
+      })
+      .strict()
+      .safeParse(req.body);
+    if (!db || !v.success || !z.string().uuid().safeParse(req.params.id).success) {
+      res.sendStatus(400);
+      return;
+    }
+    const r = await db
+      .from('support_tickets')
+      .update({ ...v.data, updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .select('id')
+      .single();
+    if (r.error) {
+      res.status(409).json({ error: 'Unable to update ticket' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+  router.post('/support/:id/reply', async (req, res) => {
+    const db = getSupabaseAdminClient();
+    const v = z
+      .object({ body: z.string().trim().min(1).max(4000), id: z.string().uuid() })
+      .safeParse(req.body);
+    if (!db || !v.success || !z.string().uuid().safeParse(req.params.id).success) {
+      res.sendStatus(400);
+      return;
+    }
+    const r = await db
+      .from('support_replies')
+      .upsert(
+        { ...v.data, ticket_id: req.params.id, admin_id: req.user!.id },
+        { onConflict: 'id', ignoreDuplicates: true },
+      ).select('id');
+    if(!r.error&&!r.data.length){
+      const existing=await db.from('support_replies').select('id,body').eq('id',v.data.id).eq('admin_id',req.user!.id).eq('ticket_id',req.params.id).maybeSingle();
+      if(existing.error||existing.data?.body!==v.data.body){res.status(409).json({error:'Reply reference already used. Refresh the ticket.'});return;}
+    }
+    if (r.error) {
+      res.status(409).json({ error: 'Reply could not be saved' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+  router.post('/email/verify', async (_req, res) => {
+    res.json(await verifyMail());
+  });
+  router.get('/email', async (_req, res) => {
+    const db = getSupabaseAdminClient();
+    if (!db) {
+      res.sendStatus(503);
+      return;
+    }
+    const r = await db
+      .from('email_queue')
+      .select('id,kind,status,attempts,last_error,updated_at')
+      .order('updated_at', { ascending: false })
+      .limit(50);
+    res.json({ ...mailStatus(), items: r.data || [], queueAvailable: !r.error });
+  });
+  router.get('/delivery', async (_req, res) => {
+    const db = getSupabaseAdminClient();
+    if (!db) {
+      res.sendStatus(503);
+      return;
+    }
+    const r = await db
+      .from('push_queue')
+      .select('ticket,attempts,finished_at')
+      .order('next_try', { ascending: false })
+      .limit(1000);
+    if (r.error) {
+      res.sendStatus(503);
+      return;
+    }
+    const counts: Record<string, number> = {};
+    for (const item of r.data) {
+      const key = !item.finished_at
+        ? 'queued'
+        : item.ticket?.startsWith('pending:')
+          ? 'pending receipt'
+          : item.ticket || 'unknown';
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    res.json({ counts });
+  });
+  router.get('/scans/logs', (req, res) => {
+    const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : undefined;
+    const sinceId = Math.max(0, Number.parseInt(String(req.query.sinceId ?? '0'), 10) || 0);
+    const limit = Math.min(300, Math.max(1, Number.parseInt(String(req.query.limit ?? '120'), 10) || 120));
+    const items = getRecentScanLogs({ sourceId: sourceId || undefined, sinceId, limit });
+    res.json({ items, lastId: items.length ? items[items.length - 1].id : sinceId });
+  });
+
+  router.get('/scans/logs/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : '';
+    const recent = getRecentScanLogs({ sourceId: sourceId || undefined, limit: 80 });
+    for (const entry of recent) {
+      res.write(`event: log\ndata: ${JSON.stringify(entry)}\n\n`);
+    }
+
+    const unsubscribe = subscribeScanLogs((entry) => {
+      if (sourceId && entry.sourceId !== sourceId) return;
+      res.write(`event: log\ndata: ${JSON.stringify(entry)}\n\n`);
+    });
+    const heartbeat = setInterval(() => {
+      res.write(`event: ping\ndata: ${Date.now()}\n\n`);
+    }, 15_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      res.end();
+    });
+  });
+
+  router.get('/scans/control', async (_req, res) => {
+    res.json(await state());
+  });
+  router.post('/scans/stop', async (_req, res) => {
+    res.json(await stop());
+  });
+  router.post('/scans/retry', async (_req, res) => {
+    res.json(await queue(undefined, true));
+  });
+  router.put('/scans/schedule', async (req, res) => {
+    const v = z
+      .object({ enabled: z.boolean(), minutes: z.number().int().min(15).max(1440) })
+      .safeParse(req.body);
+    if (!v.success) {
+      res.sendStatus(400);
+      return;
+    }
+    res.json(await schedule(v.data.enabled, v.data.minutes));
+  });
+  router.post('/scans/start', async (req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const parsed = startScanSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid scan request payload.' });
+      return;
+    }
+
+    try {
+      res.status(202).json(await queue(parsed.data.sourceId));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Scan failed.' });
+    }
+  });
+
+  router.post('/scans/expire', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const expired = await runExpirySweep();
+    res.json({ expired });
+  });
+
+  router.post('/scans/revalidate', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    try {
+      const summary = await revalidatePublishedJobs({ applyStatusUpdates: true });
+      res.json({ summary });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Revalidation failed.' });
+    }
+  });
+
+  router.get('/scans', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const [runsRes, errorsRes] = await Promise.all([
+      admin
+        .from('scan_runs')
+        .select(
+          'id, source_id, status, jobs_fetched, jobs_inserted, jobs_updated, jobs_expired, meta, error_count, started_at, finished_at',
+        )
+        .order('started_at', { ascending: false })
+        .limit(30),
+      admin
+        .from('scan_errors')
+        .select('id, scan_run_id, source_id, stage, message, created_at')
+        .order('created_at', { ascending: false })
+        .limit(30),
+    ]);
+
+    if(runsRes.error||errorsRes.error)return void res.status(503).json({error:'Scan history unavailable'});
+    res.json({ runs: runsRes.data ?? [], errors: (errorsRes.data ?? []).map(e=>({...e,message:'Source failure. Check authorized worker diagnostics.'})) });
+  });
+
+  router.get('/jobs', async (req, res) => {
+    const offset = Math.max(0, parseInt(String(req.query.offset)) || 0);
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const status = typeof req.query.status === 'string' ? req.query.status : '';
+    const source = typeof req.query.source === 'string' ? req.query.source.trim() : '';
+    const company = typeof req.query.company === 'string' ? req.query.company.trim() : '';
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom : '';
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo : '';
+    const sort = typeof req.query.sort === 'string' ? req.query.sort : 'newest';
+
+    let query = admin
+      .from('jobs')
+      .select(
+        'id, title, company_name, salary_text, location, remote, source_id, sources, status, posted_at, expires_at, apply_url',
+      )
+      .order(sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : 'created_at', {
+        ascending: sort === 'company' || sort === 'title' || sort === 'oldest',
+      })
+      .order('id')
+      .range(offset, offset + 49);
+
+    if (status && ['published', 'expired', 'hidden', 'draft'].includes(status)) {
+      query = query.eq('status', status);
+    }
+    if (source) query = query.eq('source_id', source);
+    if (company) query = query.ilike('company_name', `%${company}%`);
+    if (q) query = query.or(`title.ilike.%${q}%,company_name.ilike.%${q}%`);
+    if (dateFrom && !Number.isNaN(Date.parse(dateFrom))) query = query.gte('created_at', new Date(dateFrom).toISOString());
+    if (dateTo && !Number.isNaN(Date.parse(dateTo))) query = query.lte('created_at', new Date(dateTo).toISOString());
+
+    const { data, error } = await query;
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ items: data ?? [] });
+  });
+
+  router.patch('/jobs/:jobId/status', async (req, res) => {
+    const admin = getSupabaseAdminClient();
+    if (!admin) {
+      res.status(503).json({ error: 'SUPABASE_SERVICE_ROLE_KEY is not configured on the backend server.' });
+      return;
+    }
+    const parsed = updateJobStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid status payload.' });
+      return;
+    }
+
+    let update = admin.from('jobs').update({ status: parsed.data.status }).eq('id', req.params.jobId);
+    if (parsed.data.status === 'published') {
+      const { data: job } = await admin
+        .from('jobs')
+        .select('source_id,company_name,apply_url,title,expires_at,updated_at')
+        .eq('id', req.params.jobId)
+        .maybeSingle();
+      if (!job || (await jobVerifier()(job)) !== 'ok') {
+        res.status(422).json({ error: 'Official board verification required' });
+        return;
+      }
+      update = update.eq('updated_at', job.updated_at);
+    }
+    const { data, error } = await update.select('id, title, status').maybeSingle();
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Job not found.' });
+      return;
+    }
+    res.json({ item: data });
+  });
+
+  return router;
+}

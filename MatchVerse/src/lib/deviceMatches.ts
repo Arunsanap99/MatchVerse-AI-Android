@@ -1,0 +1,221 @@
+import { concepts, vector, similarity, relatedSearch } from './concepts';
+import { fetchPreferences } from './candidateScreens';
+import { eligible, scoreJobMatch, semantic, matchesTerms } from './matchingEngine';
+import { getSupabaseClient } from './supabase';
+import type { LiveJob } from './jobsData';
+
+export async function deviceCandidate(uid: string) {
+  const [r, prefs, config] = await Promise.all([
+    getSupabaseClient().from('current_analysis').select('id,parsed_data').eq('user_id', uid).maybeSingle(),
+    fetchPreferences(uid),
+    getSupabaseClient().from('match_preferences').select('*').maybeSingle(),
+  ]);
+  if (r.error) throw Error('Resume status unavailable');
+  const profile = r.data?.parsed_data;
+  if (profile?.validated !== true || profile.analyzed !== true || !Array.isArray(profile.skills) || !profile.skills.length) return null;
+  return {
+    semanticTie: config.data?.semantic_tiebreak !== false,
+    gapThreshold: Number(config.data?.gap_threshold ?? 55),
+    resumeId: String(r.data!.id),
+    skills: profile.skills as string[],
+    education: (profile.education || []) as string[],
+    experienceYears: Number(profile.experienceYears) || 0,
+    remoteOnly: !!prefs?.remote_only,
+    preferredLocations: prefs?.preferred_locations || [],
+    targetRoles: prefs?.target_roles || [],
+  };
+}
+let cached: { until: number; items: LiveJob[] } | undefined;
+export function invalidateJobCache() {
+  cached = undefined;
+}
+export async function deviceMatches(
+  uid: string,
+  q: string | undefined,
+  offset: number,
+  filter?: {
+    score: number;
+    days: number;
+    pay: boolean;
+    location?: string;
+    kind?: string;
+    category?: string;
+    hybrid?: boolean;
+    remote?: boolean;
+  },
+) {
+  const candidate = await deviceCandidate(uid);
+  if (!candidate) return { items: [], total: 0, needsResume: true };
+  if (!cached || cached.until < Date.now()) {
+    const items: LiveJob[] = [];
+    for (let start = 0; ; start += 400) {
+      const r = await getSupabaseClient()
+        .from('active_listings')
+        .select(
+          'id,title,minYears:min_years,descriptionText:description_text,companyName:company_name,location,remote,skills,sourceId:source_id,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
+        )
+        .eq('status', 'published')
+        .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+        .order('posted_at', { ascending: false, nullsFirst: false })
+        .order('id')
+        .range(start, start + 399);
+      if (r.error) throw Error(r.error.message);
+      items.push(...(r.data as unknown as LiveJob[]));
+      if (r.data.length < 400) break;
+    }
+    cached = { items, until: Date.now() + 60000 };
+  }
+  const interest = vector([...candidate.skills, ...candidate.targetRoles].join(' '));
+  const terms = semantic(q || '')
+    .split(' ')
+    .filter(Boolean);
+  const items = cached.items
+    .filter((j) => {
+      if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) return false;
+      if (
+        !eligible(
+          candidate.experienceYears,
+          candidate.remoteOnly,
+          j.remote,
+          j.descriptionText || '',
+          [j.title, j.experienceLevel].join(' '),
+          candidate.education,
+          j.minYears || 0,
+        )
+      )
+        return false;
+      if (filter) {
+        if (filter.category === 'Design & Product' && !/design|product|ux|ui\b/i.test(j.title)) return false;
+        if (
+          filter.category === 'AI & Engineering' &&
+          !/engineer|developer|machine learning|data scientist|\bai\b/i.test(j.title)
+        )
+          return false;
+        if (filter.hybrid && !/hybrid/i.test([j.location, j.employmentType, j.title].join(' '))) return false;
+        if (filter.remote && !j.remote) return false;
+        if (filter.location && !j.location?.toLowerCase().includes(filter.location.toLowerCase()))
+          return false;
+        if (filter.pay && !j.salaryText) return false;
+        if (filter.days && (!j.postedAt || Date.parse(j.postedAt) < Date.now() - filter.days * 86400000))
+          return false;
+        if (
+          filter.kind &&
+          !(j.employmentType || '')
+            .replace(/[^a-z]/gi, '')
+            .toLowerCase()
+            .includes(filter.kind)
+        )
+          return false;
+      }
+      return (
+        matchesTerms(terms, j) ||
+        (candidate.semanticTie &&
+          relatedSearch(
+            terms,
+            [j.title, j.companyName, j.location, ...j.skills, j.remote ? 'remote' : ''].join(' '),
+            [j.title, ...j.skills].join(' '),
+          ))
+      );
+    })
+    .map((job) => {
+      const match = scoreJobMatch(candidate, job);
+      const context = similarity(interest, concepts([job.title, ...job.skills].join(' ')));
+      if (candidate.semanticTie && context.common.length)
+        match.reasons.push('Related field: ' + context.common.join(', '));
+      return { job, match, relevance: candidate.semanticTie ? Math.round(100 * context.score) : 0 };
+    })
+    .filter((x) => !filter || x.match.score >= filter.score)
+    .sort(
+      (a, b) =>
+        b.match.score - a.match.score ||
+        b.relevance - a.relevance ||
+        Number(/india|bengaluru|mumbai|hyderabad|pune|delhi/i.test(b.job.location || '')) -
+          Number(/india|bengaluru|mumbai|hyderabad|pune|delhi/i.test(a.job.location || '')),
+    );
+  if (!offset && !q && !filter) {
+    const key = JSON.stringify([
+      candidate.resumeId,
+      candidate.preferredLocations,
+      candidate.targetRoles,
+      candidate.remoteOnly,
+      candidate.semanticTie,
+    ]);
+    const saved = await getSupabaseClient()
+      .from('resume_match_cache')
+      .upsert({
+        user_id: uid,
+        resume_id: candidate.resumeId,
+        context_key: key,
+        results: items.map((x) => [x.job.id, x.match.score]),
+        created_at: new Date().toISOString(),
+      });
+    if (saved.error) throw Error('Match results could not be saved. Retry after reconnecting.');
+  }
+  return { needsResume: false, items: items.slice(offset, offset + 25), total: items.length };
+}
+
+export async function careerPlan(uid: string) {
+  const result = await deviceMatches(uid, undefined, 0);
+  if (result.needsResume) return null;
+  const person = await deviceCandidate(uid);
+  if (!person) return null;
+  const jobs = cached?.items.filter((j) => !j.expiresAt || Date.parse(j.expiresAt) > Date.now()) || [];
+  let experience = 0,
+    education = 0;
+  for (const j of jobs) {
+    const title = j.title + ' ' + (j.experienceLevel || '');
+    if (
+      !eligible(
+        person.experienceYears,
+        false,
+        j.remote,
+        j.descriptionText || '',
+        title,
+        ['Bachelor Master PhD'],
+        j.minYears || 0,
+      )
+    )
+      experience++;
+    else if (
+      !eligible(
+        person.experienceYears,
+        false,
+        j.remote,
+        j.descriptionText || '',
+        title,
+        person.education,
+        j.minYears || 0,
+      )
+    )
+      education++;
+  }
+  const target = vector([...person.targetRoles, ...person.skills].join(' '));
+  const other = jobs
+    .map((job) => ({
+      job,
+      related: similarity(target, concepts([job.title, ...job.skills].join(' '))).score,
+    }))
+    .filter((x) => x.related > 0)
+    .sort((a, b) => b.related - a.related);
+  const sample = result.items.length
+    ? result.items
+    : other.slice(0, 20).map(({ job }) => ({ job, match: scoreJobMatch(person, job) }));
+  const counts = new Map<string, number>();
+  for (const x of sample)
+    for (const skill of x.match.missingSkills)
+      if (skill.length <= 70) counts.set(skill, 1 + (counts.get(skill) || 0));
+  const roles = sample
+    .filter((x, i) => sample.findIndex((y) => y.job.title === x.job.title) === i)
+    .slice(0, 3)
+    .map((x) => x.job);
+  return {
+    total: result.total,
+    low: (result.items[0]?.match.score ?? 0) < person.gapThreshold,
+    experience,
+    education,
+    sample: sample.length,
+    roles,
+    role: person.targetRoles[0] || roles[0]?.title || 'your target role',
+    skills: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3),
+  };
+}

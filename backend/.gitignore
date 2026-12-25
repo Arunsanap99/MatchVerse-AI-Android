@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+*.log
+
+# Firebase configuration
+credentials/
+*firebase-adminsdk*.json
+firebase-service-account.json
+google-services.json

@@ -1,0 +1,284 @@
+import { getSupabaseClient, isSupabaseConfigured } from './supabase';
+
+const configured = (import.meta.env.VITE_API_BASE_URL || '').trim();
+const local = (value: string) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(value);
+const hosted = import.meta.env.PROD && !local(window.location.origin);
+export const API_BASE_URL = (hosted && (!configured || local(configured))
+  ? window.location.origin
+  : configured || 'http://localhost:5000').replace(
+  /\/+$/,
+  '',
+);
+
+export interface AdminUser {
+  id: string;
+  email: string | null;
+  role: 'admin' | 'candidate';
+  fullName: string | null;
+}
+
+export interface AdminOverview {
+  totalUsers: number | null;
+  devices?: number;
+  pushEnabled?: boolean;
+  email?: { state: string; reason?: string | null };
+  totalJobs: number;
+  totalCompanies: number;
+  activeSources: number;
+  lastScanAt: string | null;
+  ai?: { name: string; state: string; model: string; lastResult: string; retrySeconds: number }[];
+  uptimeSeconds?: number;
+  serviceRoleConfigured: boolean;
+}
+
+export interface ProfileRow {
+  id: string;
+  email: string | null;
+  full_name: string | null;
+  role: 'admin' | 'candidate';
+  created_at: string;
+  updated_at: string;
+}
+
+export interface JobSourceRow {
+  id: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+  requires_key: boolean;
+  config: Record<string, unknown>;
+  last_scan_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+}
+
+export interface ScanRunRow {
+  id: string;
+  source_id: string | null;
+  status: string;
+  jobs_fetched: number;
+  jobs_inserted: number;
+  jobs_updated: number;
+  jobs_expired: number;
+  meta?: {
+    pages?: number;
+    duplicates?: number;
+    rejectedUrls?: number;
+    invalidRows?: number;
+    rawRows?: number;
+    durationMs?: number;
+    rejectionReasons?: Record<string, number>;
+  };
+  error_count: number;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface ScanErrorRow {
+  id: string;
+  scan_run_id: string | null;
+  source_id: string | null;
+  stage: string;
+  message: string;
+  created_at: string;
+}
+
+export interface AdminJobRow {
+  salary_text?:string|null;
+  id: string;
+  title: string;
+  company_name: string;
+  location: string | null;
+  remote: boolean;
+  source_id: string | null;
+  sources: Array<{ sourceId?: string; applyUrl?: string }>;
+  status: 'published' | 'expired' | 'hidden' | 'draft';
+  posted_at: string | null;
+  expires_at: string | null;
+  apply_url: string;
+}
+
+export class AdminDenied extends Error {}
+export async function fetchJson<T>(
+  path: string,
+  options?: { method?: string; body?: unknown; accessToken?: string },
+): Promise<T> {
+  let token = options?.accessToken;
+  if (!token && isSupabaseConfigured) {
+    const { data } = await getSupabaseClient().auth.getSession();
+    token = data.session?.access_token;
+  }
+
+  if (!/^https:\/\//i.test(API_BASE_URL) && (hosted || !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(API_BASE_URL)))
+    throw Error('Admin API requires HTTPS');
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    method: options?.method ?? 'GET',
+    redirect: 'error',
+    signal: AbortSignal.timeout(options?.method && options.method !== 'GET' ? 60000 : 20000),
+    headers: {
+      Accept: 'application/json',
+      ...(options?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: options?.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (res.status === 401 || res.status === 403)
+    throw new AdminDenied(res.status === 403 ? 'Admin access required.' : 'Session expired. Sign in again.');
+  if (res.status === 204) return undefined as T;
+  const body = (await res.json().catch(() => {
+    throw Error('Admin API returned an unreadable response (' + res.status + '). Verify the API endpoint.');
+  })) as { error?: string } & T;
+  if (!body || typeof body !== 'object') throw Error('Invalid admin API response');
+  if (!res.ok) {
+    throw new Error(body.error || `Request failed (${res.status})`);
+  }
+  return body;
+}
+
+export interface CatalogSourceRow {
+  id: string;
+  name: string;
+  kind: string;
+  group: string;
+  requiresKey: boolean;
+  envConfigured?: boolean;
+  available?: boolean;
+  blocker?: string | null;
+  envKeys?: string[];
+  integrationStatus:
+    | 'implemented_verified'
+    | 'implemented_unverified'
+    | 'requires_key'
+    | 'restricted_or_partner'
+    | 'catalogued';
+  permitsAutomatedFetch: string;
+  accessNote: string;
+}
+
+export interface Control {
+  phase: string;
+  enabled: boolean;
+  minutes: number;
+  completed: number;
+  total: number;
+  current_source: string | null;
+  failed: string[];
+  stop_requested: boolean;
+  next_at: string;
+}
+export interface ScanLogEntry {
+  id: number;
+  timestamp: string;
+  sourceId: string;
+  sourceName: string;
+  scanRunId: string | null;
+  level: 'info' | 'warn' | 'error';
+  message: string;
+}
+
+export interface Ticket {
+  id: string;
+  subject: string;
+  body: string;
+  category: string;
+  status: string;
+  priority: string;
+  job_id: string | null;
+  created_at: string;
+  support_replies: { id: string; body: string; created_at: string }[];
+}
+export const adminApi = {
+  tickets: (status: string, offset: number) =>
+    fetchJson<{ items: Ticket[] }>(
+      '/api/v1/admin/support?status=' + encodeURIComponent(status) + '&offset=' + offset,
+    ),
+  ticketUpdate: (id: string, status: string, priority: string) =>
+    fetchJson('/api/v1/admin/support/' + id, { method: 'PATCH', body: { status, priority } }),
+  reply: (id: string, body: string, key: string) =>
+    fetchJson('/api/v1/admin/support/' + id + '/reply', { method: 'POST', body: { body, id: key } }),
+  mail: () =>
+    fetchJson<{
+      state: string;
+      queueAvailable: boolean;
+      reason?: string | null;
+      items: {
+        id: string;
+        status: string;
+        kind: string;
+        attempts: number;
+        updated_at: string;
+        last_error: string | null;
+      }[];
+    }>('/api/v1/admin/email'),
+  verifyMail: () => fetchJson<{ state: string }>('/api/v1/admin/email/verify', { method: 'POST' }),
+  delivery: () => fetchJson<{ counts: Record<string, number> }>('/api/v1/admin/delivery'),
+  control: () => fetchJson<Control>('/api/v1/admin/scans/control'),
+  command: (cmd: 'stop' | 'retry') => fetchJson<Control>('/api/v1/admin/scans/' + cmd, { method: 'POST' }),
+  schedule: (enabled: boolean, minutes: number) =>
+    fetchJson<Control>('/api/v1/admin/scans/schedule', { method: 'PUT', body: { enabled, minutes } }),
+  credentials: (id: string, values: Record<string, string>) =>
+    fetchJson('/api/v1/admin/sources/' + encodeURIComponent(id) + '/credentials', {
+      method: 'PUT',
+      body: values,
+    }),
+  events: () =>
+    fetchJson<{
+      items: {
+        id: number;
+        actor: string;
+        target: string;
+        action: string;
+        created_at: string;
+        outcome: number;
+      }[];
+    }>('/api/v1/admin/events'),
+  access: (id: string, suspend: boolean) =>
+    fetchJson('/api/v1/admin/users/' + id + '/access', { method: 'PATCH', body: { suspend } }),
+  verify: () =>
+    fetchJson<{ summary: { liveOk: number; totalChecked: number } }>('/api/v1/admin/scans/revalidate', {
+      method: 'POST',
+    }),
+  getMe: (accessToken?: string) => fetchJson<{ user: AdminUser }>('/api/v1/admin/me', { accessToken }),
+  getOverview: () => fetchJson<AdminOverview>('/api/v1/admin/overview'),
+  getUsers: (offset = 0,q='') => fetchJson<{ items: ProfileRow[] }>('/api/v1/admin/users?offset=' + offset+'&q='+encodeURIComponent(q)),
+  getCatalog: () =>
+    fetchJson<{ total: number; counts: Record<string, number>; items: CatalogSourceRow[] }>(
+      '/api/v1/admin/catalog',
+    ),
+  getSources: () => fetchJson<{ items: JobSourceRow[] }>('/api/v1/admin/sources'),
+  updateSource: (sourceId: string, payload: { enabled?: boolean; config?: Record<string, unknown> }) =>
+    fetchJson<{ item: JobSourceRow }>(`/api/v1/admin/sources/${encodeURIComponent(sourceId)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+  getScans: () => fetchJson<{ runs: ScanRunRow[]; errors: ScanErrorRow[] }>('/api/v1/admin/scans'),
+  getScanLogs: (params?: { sourceId?: string; sinceId?: number; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.sourceId) qs.set('sourceId', params.sourceId);
+    if (params?.sinceId) qs.set('sinceId', String(params.sinceId));
+    if (params?.limit) qs.set('limit', String(params.limit));
+    return fetchJson<{ items: ScanLogEntry[]; lastId: number }>(
+      `/api/v1/admin/scans/logs${qs.toString() ? `?${qs.toString()}` : ''}`,
+    );
+  },
+  startScan: (sourceId?: string) =>
+    fetchJson<Control>('/api/v1/admin/scans/start', {
+      method: 'POST',
+      body: sourceId ? { sourceId } : {},
+    }),
+  runExpirySweep: () => fetchJson<{ expired: number }>('/api/v1/admin/scans/expire', { method: 'POST' }),
+  getJobs: (params?: { offset?: number; status?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.offset) qs.set('offset', String(params.offset));
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return fetchJson<{ items: AdminJobRow[] }>(`/api/v1/admin/jobs${suffix}`);
+  },
+  updateJobStatus: (jobId: string, status: AdminJobRow['status']) =>
+    fetchJson<{ item: { id: string; title: string; status: string } }>(
+      `/api/v1/admin/jobs/${encodeURIComponent(jobId)}/status`,
+      { method: 'PATCH', body: { status } },
+    ),
+};

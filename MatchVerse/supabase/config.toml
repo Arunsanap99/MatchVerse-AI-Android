@@ -1,0 +1,12 @@
+project_id = "matchverse"
+
+[auth]
+site_url = "matchverse://auth"
+additional_redirect_urls = ["matchverse://auth","matchverse://auth/callback","matchverse://forgot-password"]
+
+[auth.email]
+enable_confirmations = true
+otp_length = 6
+otp_expiry = 600
+max_frequency = "60s"
+

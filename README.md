@@ -1,0 +1,119 @@
+# MatchVerse AI
+
+**MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **Vite + React Admin Dashboard**, and **Supabase (Postgres, Auth, Storage, Realtime)**.
+
+> **Internal QA APK Download:** [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (28.55 MB · `ai.matchverse.careers` · ARM64 internal test build)
+
+---
+
+## Real App Screenshots
+
+| Home | Profile & Admin Entry | Promotions & Campaigns |
+| :---: | :---: | :---: |
+| ![MatchVerse Home](docs/screenshots/home.png) | ![MatchVerse Profile](docs/screenshots/profile.png) | ![MatchVerse Campaign](docs/screenshots/campaign.png) |
+
+| Hero Carousel | Sign In | Sign Up |
+| :---: | :---: | :---: |
+| ![MatchVerse Hero Slide](docs/screenshots/hero-slide.png) | ![MatchVerse Sign In](docs/screenshots/signin.png) | ![MatchVerse Sign Up](docs/screenshots/signup.png) |
+
+---
+
+## Key Features
+
+### Mobile App (`MatchVerse/`)
+- **Jobs & Hiring Explorer:** Search, sort, category chips (All Jobs, Latest Hiring, Freshers, Internships, Experienced, Remote, Campus, Off-Campus, Companies, Saved Jobs), location & company filters, salary labels, and pagination backed by live Supabase listings.
+- **Explainable AI Matching:** Upload PDF/DOCX resumes to private Supabase Storage with per-user RLS. Deterministic skill, experience, title, and eligibility scoring with improvement tips and optional Gemini-powered interview prep.
+- **Saved Jobs, Applications & Interviews:** Persistent bookmarks, explicit status tracking (`saved → applied → screening → interview → offer`), interview scheduling with local date/time pickers, checklists, and personal notes.
+- **Native Admin Control Center:** 21 role-gated native sections inside the Android app covering Overview, Reports, System Health, Jobs Moderation, Job Sources, Live Scraping (with terminal logs & rejection reasons), Automation, Users, Roles & Permissions, Support Tickets, Matchy AI, Notifications, Companies & Content, Promotions, APK Drafts, Test Payments, Subscriptions, Coupons, Security, Audit Logs, and Settings.
+- **Unified Design System:** Clean white, navy (`#0F172A`), blue (`#2563EB`), and teal (`#14B8A6`) theme with accessible placeholder contrast and responsive layouts.
+- **Support:** Official contact [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com) with in-app support tickets and administrator replies.
+
+### Backend & Ingestion Worker (`backend/`)
+- **126-Source Master Catalog (`sourceCatalog.ts`):**
+  - **12 live-verified enabled sources** (0 rejected, 0 errors on latest runs):
+    - Zero-key public API/RSS: `workingnomads`, `remotive`, `himalayas` (paginated), `jobicy`, `remoteok`, `weworkremotely`, `arbeitnow` (including official regional domains).
+    - Direct official ATS boards: `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`.
+  - **1,686 published verified jobs** stored in Supabase (strict official URL verification for ATS boards and approved public-domain verification for zero-key APIs).
+  - Restricted/partner-only platforms (LinkedIn, HireDoor, Naukri, Indeed, Internshala, Foundit, Wellfound, Unstop) remain disabled with explicit blocker notes — never bypassed.
+- **Structured Live Terminal Logging & SSE Stream:**
+  - Every scan emits sanitized `[HH:mm:ss] [Source] [scan:id]` logs covering auth mode, pages, fetched, inserted, updated, duplicates, rejected counts with explicit `rejectionReasons`, expired jobs, errors, and duration.
+  - Endpoints: `GET /api/v1/admin/scans/logs` (ring buffer) and `GET /api/v1/admin/scans/logs/stream` (Server-Sent Events with heartbeat).
+- **Rich Filter APIs:**
+  - `GET /api/v1/recruitment/jobs`: supports `q`, `location`, `company`, `source`, `companyId`, `workMode` (`remote`/`hybrid`/`onsite`), `experience` (`fresher`/`intern`/`experienced`), `employmentType`, `driveType` (`campus`/`off-campus`), `skill`, `postedWithinDays`, `hasSalary`, and `sort`.
+  - Admin endpoints (`/jobs`, `/users`, `/support`, `/events`) support status, role, source, company, priority, action, date range, search, and pagination.
+- **Security & Isolation:** Supabase JWT verification + live role & scope RBAC, Helmet, strict CORS, rate limiting, encrypted credential vault, and redacted logs. All monetization flags default to **OFF** (`MONETIZATION_ENABLED=false`, `PAYMENT_MODE=test`).
+
+### Web Admin Dashboard (`admin/`)
+- Built with **React 19 + Vite + TypeScript**.
+- Dedicated **Live Terminal Scraping Logs** console, source registry KPIs, scan control/schedule/retry, job moderation, user management, support tickets, Matchy AI knowledge settings, promotions, billing prep (disabled), and audit logs.
+
+---
+
+## Repository Structure
+
+```text
+.
+├── MatchVerse/          # Expo / React Native Android app & Supabase migrations
+├── backend/             # Express + TypeScript API, ingestion worker, matching & tests
+├── admin/               # Vite + React web admin dashboard
+├── docs/screenshots/    # Real project screenshots used in this README
+├── releases/            # Internal QA Android APK (MatchVerse-0034-arm64-internal.apk)
+├── compose.yaml         # Docker Compose template for API, worker, and admin
+└── Caddyfile.example    # Reverse proxy template for HTTPS production hosting
+```
+
+---
+
+## Local Development
+
+### Prerequisites
+- Node.js 20+
+- A Supabase project (apply migrations from `MatchVerse/supabase/migrations/`)
+
+### 1. Backend API & Worker
+```bash
+cd backend
+npm install
+# Configure backend/.env (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, etc.)
+npm run build
+npm test          # 62/62 tests passing
+npm run start     # Runs Express API (default port 5000)
+```
+
+### 2. Web Admin Dashboard
+```bash
+cd admin
+npm install
+# Configure admin/.env (VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, VITE_API_BASE_URL)
+npm run dev       # http://localhost:5173
+npm run build     # Production build check
+```
+
+### 3. Android Mobile App
+```bash
+cd MatchVerse
+npm install
+# Configure MatchVerse/.env (EXPO_PUBLIC_SUPABASE_URL, EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
+npx tsc --noEmit
+npm start         # Expo dev server
+```
+
+---
+
+## Verification Status
+
+| Component | Check | Result |
+| --- | --- | --- |
+| Backend | `npm run build` | PASS |
+| Backend | `npm test` | **62/62 PASS** |
+| Live Zero-Key Ingestion | 7 public API/RSS sources | **0 rejected, 0 errors (1,686 published jobs)** |
+| Web Admin | `npm run build` (`tsc -b && vite build`) | **PASS** (1,682 modules) |
+| Mobile App | `npx tsc --noEmit` | **PASS** (0 errors) |
+| APK | `releases/MatchVerse-0034-arm64-internal.apk` | Internal test-signed ARM64 (28.55 MB) |
+
+---
+
+## Security Notes
+- `.env` files, API keys, service-role keys, `google-services.json`, TLS certificates, keystores, and logs are **strictly excluded** via `.gitignore`.
+- Never commit secrets or personal credentials.
+- Contact: [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com)

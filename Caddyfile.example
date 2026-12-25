@@ -1,0 +1,9 @@
+{$MATCHVERSE_API_HOST} {
+  header Strict-Transport-Security "max-age=31536000"
+  reverse_proxy 127.0.0.1:5000
+}
+{$MATCHVERSE_ADMIN_HOST} {
+  header Strict-Transport-Security "max-age=31536000"
+  reverse_proxy /api/* 127.0.0.1:5000
+  reverse_proxy 127.0.0.1:8080
+}

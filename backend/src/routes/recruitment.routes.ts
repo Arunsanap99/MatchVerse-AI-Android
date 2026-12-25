@@ -1,0 +1,245 @@
+import { Router } from 'express';
+
+import { env } from '../config/env.js';
+import { getSupabasePublicClient } from '../lib/supabase.js';
+
+export const recruitmentRouter = Router();
+
+const CARD_COLUMNS =
+  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+
+function mapJobCard(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    title: row.title,
+    companyId: row.company_id ?? undefined,
+    companyName: row.company_name,
+    location: row.location ?? undefined,
+    country: row.country ?? undefined,
+    remote: Boolean(row.remote),
+    employmentType: row.employment_type ?? undefined,
+    experienceLevel: row.experience_level ?? undefined,
+    salary: row.salary_text ?? undefined,
+    applyUrl: row.apply_url,
+    source: row.source_id ?? undefined,
+    sources: Array.isArray(row.sources) ? row.sources : [],
+    skills: Array.isArray(row.skills) ? row.skills : [],
+    postedAt: row.posted_at ?? undefined,
+    deadline: row.expires_at ?? null,
+    description: typeof row.description_text === 'string' ? row.description_text : undefined,
+  };
+}
+
+recruitmentRouter.get('/overview', async (_req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.json({ totalJobs: 0, totalCompanies: 0, totalSources: 0, lastScanAt: null, configured: false });
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const [jobsRes, companiesRes] = await Promise.all([
+    supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
+    supabase.from('companies').select('id', { count: 'exact', head: true }),
+  ]);
+
+  res.json({
+    totalJobs: jobsRes.count ?? 0,
+    totalCompanies: companiesRes.count ?? 0,
+    totalSources: 9,
+    lastScanAt: null,
+  });
+});
+
+recruitmentRouter.get('/jobs', async (req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.json({ items: [], total: 0, page: 1, limit: 20, nextCursor: null });
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
+  const company = typeof req.query.company === 'string' ? req.query.company.trim() : '';
+  const source = typeof req.query.source === 'string' ? req.query.source.trim() : '';
+  const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : '';
+  const workMode = typeof req.query.workMode === 'string' ? req.query.workMode.trim().toLowerCase() : '';
+  const experience = typeof req.query.experience === 'string' ? req.query.experience.trim().toLowerCase() : '';
+  const employmentType = typeof req.query.employmentType === 'string' ? req.query.employmentType.trim() : '';
+  const driveType = typeof req.query.driveType === 'string' ? req.query.driveType.trim().toLowerCase() : '';
+  const skill = typeof req.query.skill === 'string' ? req.query.skill.trim() : '';
+  const postedWithinDays = Number.parseInt(String(req.query.postedWithinDays ?? ''), 10);
+  const hasSalary = req.query.hasSalary === 'true';
+  const sort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'newest';
+  const remote =
+    req.query.remote === 'true' || workMode === 'remote'
+      ? true
+      : req.query.remote === 'false' || workMode === 'onsite'
+        ? false
+        : undefined;
+  const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
+  const from = (page - 1) * limit;
+  const to = from + limit - 1;
+
+  const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
+  const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
+
+  let query = supabase
+    .from('jobs')
+    .select(CARD_COLUMNS, { count: 'exact' })
+    .eq('status', 'published')
+    .order(orderCol, { ascending, nullsFirst: false })
+    .order('id')
+    .range(from, to);
+
+  if (q) query = query.textSearch('fts', q, { type: 'websearch' });
+  if (location) query = query.ilike('location', `%${location}%`);
+  if (company) query = query.ilike('company_name', `%${company}%`);
+  if (source) query = query.eq('source_id', source);
+  if (companyId) query = query.eq('company_id', companyId);
+  if (remote !== undefined) query = query.eq('remote', remote);
+  if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
+  if (employmentType) query = query.ilike('employment_type', `%${employmentType}%`);
+  if (experience === 'fresher') {
+    query = query.or('title.ilike.%fresher%,title.ilike.%graduate%,title.ilike.%entry%,title.ilike.%junior%,experience_level.ilike.%entry%');
+  } else if (experience === 'intern' || experience === 'internship') {
+    query = query.or('title.ilike.%intern%,employment_type.ilike.%intern%');
+  } else if (experience === 'experienced') {
+    query = query.or('title.ilike.%senior%,title.ilike.%staff%,title.ilike.%lead%,title.ilike.%principal%,title.ilike.%manager%');
+  }
+  if (driveType === 'campus') {
+    query = query.or('title.ilike.%campus%,description_text.ilike.%on-campus%');
+  } else if (driveType === 'off-campus') {
+    query = query.or('title.ilike.%off-campus%,title.ilike.%off campus%,description_text.ilike.%off-campus%');
+  }
+  if (skill) query = query.contains('skills', [skill]);
+  if (hasSalary) query = query.not('salary_text', 'is', null);
+  if (!Number.isNaN(postedWithinDays) && postedWithinDays > 0 && postedWithinDays <= 365) {
+    const cutoff = new Date(Date.now() - postedWithinDays * 86_400_000).toISOString();
+    query = query.gte('posted_at', cutoff);
+  }
+
+  const { data, count, error } = await query;
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
+
+  res.json({
+    items: (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
+    total: count ?? 0,
+    page,
+    limit,
+    nextCursor: count && to + 1 < count ? String(page + 1) : null,
+  });
+});
+
+recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.status(503).json({ error: 'Supabase is not configured.' });
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const { data, error } = await supabase
+    .from('jobs')
+    .select(`${CARD_COLUMNS}, description_text`)
+    .eq('id', req.params.jobId)
+    .eq('status', 'published')
+    .maybeSingle();
+
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
+  if (!data) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
+  res.json(mapJobCard(data as Record<string, unknown>));
+});
+
+recruitmentRouter.get('/companies', async (req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.json({ items: [], total: 0, page: 1, limit: 20, nextCursor: null });
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
+  const from = (page - 1) * limit;
+  const to = from + limit - 1;
+
+  let query = supabase
+    .from('companies')
+    .select('id, slug, name, website, careers_url, logo_url, industry, location', { count: 'exact' })
+    .order('name', { ascending: true })
+    .range(from, to);
+
+  if (q) query = query.ilike('name', `%${q}%`);
+
+  const { data, count, error } = await query;
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
+
+  res.json({
+    items: (data ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      website: c.website ?? undefined,
+      careersUrl: c.careers_url ?? undefined,
+      logoUrl: c.logo_url ?? undefined,
+      industry: c.industry ?? undefined,
+      location: c.location ?? undefined,
+    })),
+    total: count ?? 0,
+    page,
+    limit,
+    nextCursor: count && to + 1 < count ? String(page + 1) : null,
+  });
+});
+
+recruitmentRouter.get('/companies/:companyId', async (req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.status(503).json({ error: 'Supabase is not configured.' });
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const { data, error } = await supabase
+    .from('companies')
+    .select('id, slug, name, website, careers_url, logo_url, industry, location')
+    .eq('id', req.params.companyId)
+    .maybeSingle();
+
+  if (error) {
+    res.status(500).json({ error: error.message });
+    return;
+  }
+  if (!data) {
+    res.status(404).json({ error: 'Company not found.' });
+    return;
+  }
+  res.json(data);
+});
+
+recruitmentRouter.get('/suggestions', async (req, res) => {
+  if (!env.hasSupabasePublic) {
+    res.json([]);
+    return;
+  }
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (!q) {
+    res.json([]);
+    return;
+  }
+  const supabase = getSupabasePublicClient();
+  const { data } = await supabase
+    .from('jobs')
+    .select('title')
+    .eq('status', 'published')
+    .ilike('title', `%${q}%`)
+    .limit(10);
+
+  const unique = Array.from(new Set((data ?? []).map((r) => String(r.title))));
+  res.json(unique);
+});

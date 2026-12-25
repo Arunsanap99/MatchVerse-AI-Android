@@ -1,0 +1,66 @@
+.mv-billing {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mv-billing form {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr));
+  align-items: end;
+  margin-top: 20px;
+}
+.mv-billing form label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.mv-billing form input:not([type='checkbox']),
+.mv-billing select {
+  padding: 10px;
+  border: 1px solid var(--mv-border);
+  border-radius: 9px;
+  background: white;
+  color: var(--mv-navy);
+  font: inherit;
+  min-width: 0;
+  width: 100%;
+}
+.mv-billing input {
+  accent-color: var(--mv-teal);
+}
+.mv-billing button[aria-pressed='true'] {
+  background: var(--mv-blue-soft);
+  color: var(--mv-blue);
+}
+.mv-billing .bill-row,
+.mv-billing .bill-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mv-billing .bill-row {
+  justify-content: space-between;
+  border-top: 1px solid var(--mv-border);
+  padding: 16px 0;
+}
+.mv-billing p {
+  font-size: 14px;
+  color: var(--mv-muted);
+}
+.mv-billing [role='status']:not(:empty) {
+  padding: 12px;
+  margin-top: 12px;
+  background: var(--mv-blue-soft);
+  border-radius: 10px;
+}
+.mv-billing button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}

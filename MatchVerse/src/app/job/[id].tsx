@@ -1,0 +1,467 @@
+import { SalaryLabel } from '@/components/mv/SalaryLabel';
+import { Text } from '@/components/mv/Typography';
+import { cleanPosting } from '@/components/mv/cleanPosting';
+import { ui, Meter, Tags, Mark } from '@/components/mv/Guide';
+import { fetchCompanyById, type Company } from '@/lib/candidateScreens';
+import type { ExplainableMatchResult } from '@/lib/matchingEngine';
+import { deviceCandidate } from '@/lib/deviceMatches';
+import { eligible,scoreJobMatch } from '@/lib/matchingEngine';
+
+import { jobActivity, saveJobForUser, unsaveJobForUser, upsertApplication } from '@/lib/candidateData';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Bookmark, CheckCircle2, Share2 } from 'lucide-react-native';
+import React, { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { BackHeader } from '@/components/mv/AppHeader';
+import { MatchPill, PrimaryButton, StickyFooter } from '@/components/mv/Primitives';
+import { COLORS } from '@/constants/mockData';
+import { verifiedJobUrl,resolveApplication, fetchPublishedJobById, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { useAuth } from '@/providers/AuthProvider';
+
+type Tab = 'Company' | 'AI Insights' | 'Overview' | 'Skills' | 'Sources';
+
+export default function JobDetailScreen() {
+  const { user } = useAuth();
+  const params = useLocalSearchParams<{ id?: string }>();
+  const [markedApplied, setMarkedApplied] = useState(false);
+  const [job, setJob] = useState<LiveJob | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, expand] = useState(false);
+  const [tab, setTab] = useState<Tab>('Overview');
+  const [activityReady,ready]=useState(false);
+  const [saved, setSaved] = useState(false);
+  const [fit, setFit] = useState<ExplainableMatchResult>();
+  const [company, describe] = useState<Company | null>();
+  useEffect(() => {
+    let active = true;
+    if (job?.companyId)
+      void fetchCompanyById(job.companyId)
+        .then((c) => {
+          if (active) describe(c);
+        })
+        .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [job?.companyId]);
+  const [analysis, setAnalysis] = useState('Loading match details...');
+  useEffect(() => {
+    if (!user || !params.id) return;
+    let live = true;
+    jobActivity(user.id,params.id).then(row=>{
+      if(!live)return;
+      setSaved(row.saved);setMarkedApplied(row.tracked);ready(true);
+    }).catch(()=>{if(live)Alert.alert('Job activity unavailable','Reopen this listing to retry.');});
+    Promise.all([deviceCandidate(user.id),fetchPublishedJobById(params.id)]).then(([candidate,j])=>{
+       if(!live||!j)return;
+       if(!candidate){setAnalysis('Upload and analyze your resume to unlock personalized insights.');return}
+       if(!eligible(candidate.experienceYears,candidate.remoteOnly,j.remote,j.descriptionText||'',j.title+' '+(j.experienceLevel||''),candidate.education,j.minYears||0)){setAnalysis('Outside your stated work preferences or experience and degree requirements. Review the employer requirements before applying.');return}
+       const m=scoreJobMatch(candidate,j);
+        if (live) setFit(m);
+        if (live) setAnalysis([m.score + '% match', ...m.reasons, ...m.improvementTips].join('\n\n'));
+      })
+      .catch(() => {
+        if (live) setAnalysis('Match analysis unavailable');
+      });
+    return () => {
+      live = false;
+    };
+  }, [user, params.id]);
+
+
+
+  useEffect(() => {
+    const id = typeof params.id === 'string' ? params.id : '';
+    let active = true;
+    const readJob = async () => {
+      await Promise.resolve();
+      if (!active) return;
+      ready(false);setSaved(false);setMarkedApplied(false);setFit(undefined);describe(null);expand(false);setTab('Overview');setAnalysis(user?.id?'Loading match details...':'Sign in and upload your resume to view matching insights.');
+      setJob(null);
+      setLoading(true);
+      setError(null);
+      try {
+        if (!id) throw Error('Invalid job link.');
+        const result = await fetchPublishedJobById(id);
+        if (!active) return;
+        setJob(result);
+        if (!result) setError('This job is no longer published or has expired.');
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load job.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void readJob();
+    return () => {
+      active = false;
+    };
+  }, [params.id,user?.id]);
+
+  const [blocked,block]=useState('');
+  const canApply=job&&blocked!==job.id&&verifiedJobUrl(job);
+  const handleOpenApply=async()=>{
+    if(!job||!canApply)return;
+    try{const url=await resolveApplication(job.id);
+    if(!url){block(job.id);return Alert.alert('This listing is no longer available.')}
+    await Linking.openURL(url)}catch{Alert.alert('Could not verify or open the application. Please retry.')}
+  };
+  const handleToggleSave = async () => {
+    if (!job || !user) {
+      Alert.alert('Sign In Required', 'Please sign in to save jobs.');
+      return;
+    }
+    if(!activityReady)return Alert.alert('Wait for saved status or reopen the listing.');
+    const next = !saved;
+    setSaved(next);
+    try {
+      if (next) await saveJobForUser(user.id, job.id);
+      else await unsaveJobForUser(user.id, job.id);
+    } catch {
+      setSaved(!next);
+      Alert.alert('Error', 'Unable to update saved state.');
+    }
+  };
+
+  const handleMarkApplied = async () => {
+    if (!job || !user) {
+      Alert.alert('Sign In Required', 'Please sign in to track applications.');
+      return;
+    }
+    try {
+      if(markedApplied)return router.push('/applications');
+      await upsertApplication(user.id, job.id, 'applied');
+      setMarkedApplied(true);
+      Alert.alert('Tracked', 'Marked as Applied in your Applications list.');
+    } catch {
+      Alert.alert('Check Applications', 'The job may already be tracked. No existing status was overwritten.');
+    }
+  };
+
+  const handleShare = () => {
+    if (!job) return;
+    void Share.share({
+      message: canApply?`${job.title} at ${job.companyName} — ${job.applyUrl}`:job.title,
+    });
+  };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <BackHeader title="Job Details" />
+        <View style={styles.center}>
+          <ActivityIndicator color={COLORS.blue} size="large" />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (error || !job) {
+    return (
+      <SafeAreaView style={styles.safe} edges={['top']}>
+        <BackHeader title="Job Details" />
+        <View style={styles.center}>
+          <Text style={styles.errorTitle}>{error || 'Job not found.'}</Text>
+          <PrimaryButton title="Browse Live Jobs" onPress={() => router.replace('/jobs')} />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const description = cleanPosting(job.descriptionText);
+
+  return (
+    <SafeAreaView style={styles.safe} edges={['top']}>
+      <BackHeader
+        title="Job Details"
+        right={
+          <View style={styles.headerIcons}>
+            <Pressable onPress={() => void handleToggleSave()} hitSlop={8}>
+              <Bookmark
+                size={20}
+                color={saved ? COLORS.blue : COLORS.navy}
+                fill={saved ? COLORS.blue : 'none'}
+              />
+            </Pressable>
+            <Pressable onPress={handleShare} hitSlop={8}>
+              <Share2 size={19} color={COLORS.navy} />
+            </Pressable>
+          </View>
+        }
+      />
+
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.roleCard}>
+          <View style={styles.roleTop}>
+            <Mark name={job.companyName} size={48} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.roleTitle}>{job.title}</Text>
+              <Text style={styles.roleSub}>
+                {job.companyName} • {job.remote ? 'Remote' : job.location || 'Unspecified'}
+              </Text>
+            </View>
+          </View>
+          <View style={{ alignSelf: 'flex-start', marginTop: 6 }}>
+            <MatchPill label={fit ? fit.score + '% Match' : job.sourceId || 'Verified'} />
+          </View>
+
+          <SalaryLabel value={job.salaryText} />
+          <Text style={styles.meta}>
+            {job.employmentType || 'Role'} • {job.remote ? 'Remote' : 'Onsite / Hybrid'} • Posted{' '}
+            {formatRelativeDate(job.postedAt)}
+          </Text>
+        </View>
+
+        <View style={styles.tabs}>
+          {(['Overview', 'Skills', 'Company', 'AI Insights'] as Tab[]).map((t) => {
+            const active = t === tab;
+            return (
+              <Pressable
+                key={t}
+                style={[styles.tabBtn, active && styles.tabBtnActive]}
+                onPress={() => setTab(t)}
+              >
+                <Text style={[styles.tabText, active && styles.tabTextActive]}>
+                  {t === 'Skills' ? 'Requirements' : t === 'AI Insights' ? 'AI Match Insights' : t}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        {tab === 'Company' && (
+          <View style={styles.sectionWrap}>
+            <Text style={styles.sectionTitle}>About {job.companyName}</Text>
+            <View style={ui.wrap}>
+              {[
+                ['Industry', company?.industry],
+                ['Headquarters', company?.location],
+                ['Location', job.location],
+                ['Work mode', job.remote ? 'Remote' : 'See job description'],
+              ].map(([label, v]) => (
+                <View key={label} style={[ui.box, { width: '48%', padding: 11 }]}>
+                  <Text style={ui.muted}>{label}</Text>
+                  <Text style={ui.title}>{v || 'Not listed'}</Text>
+                </View>
+              ))}
+            </View>
+            <Text style={ui.title}>Culture &amp; Benefits</Text>
+            <Text style={ui.muted}>
+              {description
+                .split(/[.!?] |\n/)
+                .filter((x) => /benefit|culture|insurance|teamwork/i.test(x))
+                .slice(0, 2)
+                .join('. ') || 'Check the employer listing for benefits.'}
+            </Text>
+            {job.companyId && (
+              <PrimaryButton
+                title="View Full Company Profile"
+                variant="outline"
+                onPress={() => router.push(('/company/' + job.companyId) as import('expo-router').Href)}
+              />
+            )}
+          </View>
+        )}
+        {tab === 'AI Insights' &&
+          (fit ? (
+            <>
+              <View style={[ui.box, ui.row]}>
+                <View
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderWidth: 5,
+                    borderColor: COLORS.teal,
+                    borderRadius: 34,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={ui.title}>{fit.score}%</Text>
+                </View>
+                <Text style={ui.heading}>Profile Fit</Text>
+              </View>
+              <View style={ui.box}>
+                <Text style={ui.title}>Score Breakdown</Text>
+                <Meter label="Overall match" score={fit.score} />
+                {fit.matchedSkills.length + fit.missingSkills.length > 0 && (
+                  <Meter
+                    label="Skills alignment"
+                    score={Math.round(
+                      (100 * fit.matchedSkills.length) /
+                        (fit.matchedSkills.length + fit.missingSkills.length),
+                    )}
+                  />
+                )}
+                {fit.reasons.map((x) => (
+                  <Text style={ui.muted} key={x}>
+                    {x}
+                  </Text>
+                ))}
+              </View>
+              <View style={ui.box}>
+                <Text style={ui.title}>Keyword Match</Text>
+                <Tags green items={fit.matchedSkills} />
+                {fit.missingSkills.length > 0 && (
+                  <>
+                    <Text style={ui.muted}>Skills to develop</Text>
+                    <Tags items={fit.missingSkills} />
+                  </>
+                )}
+              </View>
+              {fit.improvementTips.map((x) => (
+                <Text
+                  key={x}
+                  style={[ui.muted, { backgroundColor: COLORS.blueSoft, padding: 14, borderRadius: 10 }]}
+                >
+                  {x}
+                </Text>
+              ))}
+            </>
+          ) : (
+            <Text style={styles.body}>{analysis}</Text>
+          ))}
+        {tab === 'Overview' && (
+          <View style={styles.sectionWrap}>
+            <Text style={styles.sectionTitle}>About the Role</Text>
+            <Text style={styles.body} numberOfLines={expanded ? undefined : 6}>
+              {description || 'View full job description on the employer application page.'}
+            </Text>
+            {description.length > 260 && (
+              <Pressable onPress={() => expand(!expanded)}>
+                <Text style={ui.link}>{expanded ? 'Show less' : 'Read full description'}</Text>
+              </Pressable>
+            )}
+            {job.skills.length > 0 && (
+              <>
+                <Text style={ui.title}>Key Requirements</Text>
+                {job.skills.slice(0, 6).map((skill) => (
+                  <View key={skill} style={ui.row}>
+                    <CheckCircle2 size={16} color={COLORS.slateDark} />
+                    <Text style={styles.body}>{skill}</Text>
+                  </View>
+                ))}
+              </>
+            )}
+            {fit && (
+              <View style={ui.box}>
+                <Text style={ui.title}>AI Match Breakdown</Text>
+                <Meter label="Profile alignment" score={fit.score} />
+                <Tags items={fit.matchedSkills} green />
+                <Pressable onPress={() => setTab('AI Insights')}>
+                  <Text style={ui.link}>View AI Match Insights</Text>
+                </Pressable>
+              </View>
+            )}
+          </View>
+        )}
+
+        {tab === 'Skills' && (
+          <View style={styles.sectionWrap}>
+            <Text style={styles.sectionTitle}>Listed Skills & Tags</Text>
+            {job.skills.length === 0 ? (
+              <Text style={styles.body}>No structured skill tags listed for this posting.</Text>
+            ) : (
+              <View style={styles.pillsWrap}>
+                {job.skills.map((s) => (
+                  <View key={s} style={styles.skillPill}>
+                    <CheckCircle2 size={13} color={COLORS.greenText} />
+                    <Text style={styles.skillText}>{s}</Text>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
+
+        {tab==='Overview'&&canApply&&<Pressable style={ui.box} onPress={handleOpenApply}><Text style={styles.sectionTitle}>Official application</Text><Text style={{color:COLORS.blue}}>{job.companyName} - {new URL(job.applyUrl).hostname}</Text></Pressable>}
+        <PrimaryButton
+          title={markedApplied ? 'View application' : 'Mark Applied'}
+          variant="outline"
+          onPress={() => void handleMarkApplied()}
+        />
+        <Pressable onPress={() => router.push({ pathname: '/help', params: { jobId: job.id } })}>
+          <Text style={{ color: COLORS.redText, paddingVertical: 8 }}>Report this job</Text>
+        </Pressable>
+      </ScrollView>
+
+      <StickyFooter>
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Pressable
+            accessibilityLabel="Save job"
+            onPress={() => void handleToggleSave()}
+            style={[ui.box, { padding: 12 }]}
+          >
+            <Bookmark size={21} color={COLORS.blue} fill={saved ? COLORS.blue : 'none'} />
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            {canApply?<PrimaryButton title="Apply Now" onPress={handleOpenApply}/>:<Text>Application unavailable</Text>}
+          </View>
+        </View>
+      </StickyFooter>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: COLORS.white },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14 },
+  errorTitle: { fontSize: 15, fontWeight: '700', color: COLORS.navy, textAlign: 'center' },
+  headerIcons: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  scroll: { paddingHorizontal: 18, paddingTop: 22, paddingBottom: 24, gap: 18 },
+  roleCard: { gap: 10 },
+  roleTop: { flexDirection: 'row', gap: 13, alignItems: 'center' },
+  roleTitle: { fontSize: 19, fontWeight: '700', letterSpacing: -0.4, color: COLORS.navy },
+  roleSub: { fontSize: 13.5, color: COLORS.slateDark, marginTop: 5 },
+  salary: { fontSize: 16, fontWeight: '700', color: COLORS.navy, marginTop: 6 },
+  meta: { fontSize: 12.5, color: COLORS.slateText },
+  tabs: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    borderBottomWidth: 1,
+    borderColor: COLORS.slateBorder,
+  },
+  tabBtn: { paddingVertical: 10, borderBottomWidth: 2, borderBottomColor: 'transparent', flexShrink: 1 },
+  tabBtnActive: { borderBottomColor: COLORS.blue },
+  tabText: { fontSize: 12, fontWeight: '500', color: COLORS.slateDark },
+  tabTextActive: { color: '#1D4ED8', fontWeight: '600' },
+  sectionWrap: { gap: 12 },
+  sectionTitle: { fontSize: 16, fontWeight: '700', color: COLORS.navy },
+  body: { fontSize: 14, color: COLORS.navyMuted, lineHeight: 21 },
+  pillsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  skillPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.greenBg,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  skillText: { fontSize: 12, fontWeight: '700', color: COLORS.greenText },
+  sourceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.slateBorder,
+    backgroundColor: COLORS.canvas,
+  },
+  sourceName: { fontSize: 13, fontWeight: '700', color: COLORS.navy },
+  sourceUrl: { fontSize: 11.5, color: COLORS.slateText },
+});

@@ -1,0 +1,356 @@
+import type { RawJobCandidate } from '../types.js';
+
+export type SupportedAtsType =
+  | 'greenhouse'
+  | 'lever'
+  | 'ashby'
+  | 'workable'
+  | 'smartrecruiters'
+  | 'workday'
+  | 'recruitee'
+  | 'personio'
+  | 'breezy'
+  | 'pinpoint'
+  | 'jazzhr'
+  | 'bamboohr'
+  | 'dover'
+  | 'rippling'
+  | 'teamtailor';
+
+export interface ExpandedAtsTarget {
+  atsType: SupportedAtsType;
+  identifier: string;
+  companyName?: string;
+}
+
+const DEFAULT_HEADERS = {
+  'User-Agent': 'MatchVerse-JobIngest/0.1 (+https://matchverse.app)',
+  Accept: 'application/json',
+};
+
+async function fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+  return (await res.json()) as T;
+}
+
+async function fetchText(url: string, timeoutMs = 15_000): Promise<string> {
+  const res = await fetch(url, {
+    headers: { ...DEFAULT_HEADERS, Accept: 'application/xml, application/rss+xml, text/xml' },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
+  return res.text();
+}
+
+function xmlTag(block: string, tag: string): string | null {
+  const re = new RegExp(`<${tag}[^>]*>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?<\\/${tag}>`, 'i');
+  const m = block.match(re);
+  return m ? m[1].trim() : null;
+}
+
+export async function fetchGreenhouseBoard(boardToken: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
+    `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(boardToken)}/jobs?content=true`
+  );
+  return (data.jobs ?? []).map((j) => {
+    const locObj = j.location as { name?: string } | undefined;
+    return {
+      sourceId: 'greenhouse',
+      externalId: `${boardToken}:${String(j.id ?? '')}`,
+      companyName: companyName || boardToken,
+      title: String(j.title ?? ''),
+      location: locObj?.name ?? null,
+      descriptionText: typeof j.content === 'string' ? j.content : null,
+      applyUrl: typeof j.absolute_url === 'string' ? j.absolute_url : null,
+      postedAt: typeof j.updated_at === 'string' ? j.updated_at : null,
+    };
+  });
+}
+
+export async function fetchLeverBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<Array<Record<string, unknown>>>(
+    `https://api.lever.co/v0/postings/${encodeURIComponent(slug)}?mode=json`
+  );
+  return (Array.isArray(data) ? data : []).map((j) => {
+    const cats = j.categories as { location?: string; commitment?: string } | undefined;
+    return {
+      sourceId: 'lever',
+      externalId: `${slug}:${String(j.id ?? '')}`,
+      companyName: companyName || slug,
+      title: String(j.text ?? ''),
+      location: cats?.location ?? null,
+      employmentType: cats?.commitment ?? null,
+      remote: j.workplaceType === 'remote',
+      descriptionText: typeof j.descriptionPlain === 'string' ? j.descriptionPlain : null,
+      applyUrl: typeof j.hostedUrl === 'string' ? j.hostedUrl : null,
+      postedAt: typeof j.createdAt === 'number' ? new Date(j.createdAt).toISOString() : null,
+    };
+  });
+}
+
+export async function fetchAshbyBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
+    `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(slug)}?includeCompensation=true`
+  );
+  return (data.jobs ?? []).filter(j=>j.isListed!==false).map((j) => ({
+    sourceId: 'ashby',
+    externalId: `${slug}:${String(j.id ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.title ?? ''),
+    location: typeof j.location === 'string' ? j.location : null,
+    remote: Boolean(j.isRemote),
+    employmentType: typeof j.employmentType === 'string' ? j.employmentType : null,
+    descriptionText: typeof j.descriptionPlain === 'string' ? j.descriptionPlain : null,
+    applyUrl: typeof j.jobUrl === 'string' ? j.jobUrl : null,
+    postedAt: typeof j.publishedAt === 'string' ? j.publishedAt : null,
+  }));
+}
+
+export async function fetchWorkableBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
+    `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(slug)}`
+  );
+  return (data.jobs ?? []).filter(j => j.country === 'India' && typeof j.shortcode === 'string' &&
+    j.url === 'https://apply.workable.com/j/' + j.shortcode).map((j) => ({
+    sourceId: 'workable',
+    externalId: `${slug}:${String(j.shortcode ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.title ?? ''),
+    location: [j.city, j.state, j.country].filter(Boolean).join(', ') || null,
+    country: typeof j.country === 'string' ? j.country : null,
+    remote: Boolean(j.telecommuting),
+    employmentType: typeof j.employment_type === 'string' ? j.employment_type : null,
+    applyUrl: typeof j.url === 'string' ? j.url : null,
+    postedAt: typeof j.published_on === 'string' ? j.published_on : null,
+  }));
+}
+
+export async function fetchSmartRecruitersBoard(companyId: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const rows: Record<string, unknown>[] = [];
+  const seen = new Set<string>();
+  for (let page = 0; page < 25; page++) {
+    const data = await fetchJson<{content: Record<string,unknown>[]; totalFound:number}>(
+      'https://api.smartrecruiters.com/v1/companies/' + encodeURIComponent(companyId) +
+      '/postings?country=in&limit=100&offset=' + rows.length);
+    if (!Array.isArray(data.content) || !Number.isInteger(data.totalFound)) throw Error('Invalid postings feed');
+    for (const item of data.content) {
+      if ((item.company as {identifier?: string})?.identifier !== companyId ||
+          (item.location as {country?: string})?.country !== 'in' ||
+          !/^[0-9]{12,20}$/.test(String(item.id)) || seen.has(String(item.id))) throw Error('Unexpected posting');
+      seen.add(String(item.id));
+      rows.push(item);
+    }
+    if (rows.length >= data.totalFound) break;
+    if (!data.content.length || page === 24) throw Error('Incomplete postings feed');
+  }
+  return rows.map((j) => {
+    const loc = j.location as { city?: string; country?: string; remote?: boolean } | undefined;
+    const typeObj = j.typeOfEmployment as { label?: string } | undefined;
+    const id = String(j.id ?? '');
+    return {
+      sourceId: 'smartrecruiters',
+      externalId: `${companyId}:${id}`,
+      companyName: companyName || companyId,
+      title: String(j.name ?? ''),
+      location: [loc?.city, loc?.country].filter(Boolean).join(', ') || null,
+      country: loc?.country ?? null,
+      remote: Boolean(loc?.remote),
+      employmentType: typeObj?.label ?? null,
+      applyUrl: id ? `https://jobs.smartrecruiters.com/${encodeURIComponent(companyId)}/${encodeURIComponent(id)}` : null,
+      postedAt: typeof j.releasedDate === 'string' ? j.releasedDate : null,
+    };
+  });
+}
+
+// identifier format: "company:wd1:site" e.g. "nvidia:wd5:NVIDIAExternalCareerSite"
+export async function fetchWorkdayBoard(identifier: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const [company, wd, site] = identifier.split(':');
+  if (!company || !wd || !site) return [];
+  const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
+  const data = await fetchJson<{ jobPostings?: Array<Record<string, unknown>> }>(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ appliedFacets: {}, limit: 20, offset: 0, searchText: '' }),
+  });
+  return (data.jobPostings ?? []).map((j) => {
+    const externalPath = typeof j.externalPath === 'string' ? j.externalPath : '';
+    return {
+      sourceId: 'workday',
+      externalId: `${identifier}:${externalPath}`,
+      companyName: companyName || company,
+      title: String(j.title ?? ''),
+      location: typeof j.locationsText === 'string' ? j.locationsText : null,
+      applyUrl: externalPath ? `https://${company}.${wd}.myworkdayjobs.com/${site}${externalPath}` : null,
+    };
+  });
+}
+
+export async function fetchRecruiteeBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ offers?: Array<Record<string, unknown>> }>(
+    `https://${encodeURIComponent(slug)}.recruitee.com/api/offers/`
+  );
+  return (data.offers ?? []).map((j) => ({
+    sourceId: 'recruitee',
+    externalId: `${slug}:${String(j.id ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.title ?? ''),
+    location: typeof j.location === 'string' ? j.location : null,
+    remote: Boolean(j.remote),
+    descriptionText: typeof j.description === 'string' ? j.description : null,
+    applyUrl: typeof j.careers_url === 'string' ? j.careers_url : null,
+    postedAt: typeof j.published_at === 'string' ? j.published_at : null,
+  }));
+}
+
+export async function fetchPersonioBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const xml = await fetchText(`https://${encodeURIComponent(slug)}.jobs.personio.de/xml`);
+  const positions = xml.match(/<position>[\s\S]*?<\/position>/gi) ?? [];
+  return positions.slice(0, 50).map((p) => {
+    const id = xmlTag(p, 'id') ?? '';
+    return {
+      sourceId: 'personio',
+      externalId: `${slug}:${id}`,
+      companyName: companyName || slug,
+      title: xmlTag(p, 'name') ?? '',
+      location: xmlTag(p, 'office'),
+      employmentType: xmlTag(p, 'employmentType'),
+      applyUrl: id ? `https://${encodeURIComponent(slug)}.jobs.personio.de/job/${encodeURIComponent(id)}` : null,
+      postedAt: xmlTag(p, 'createdAt'),
+    };
+  });
+}
+
+export async function fetchBreezyBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<Array<Record<string, unknown>>>(
+    `https://${encodeURIComponent(slug)}.breezy.hr/json`
+  );
+  return (Array.isArray(data) ? data : []).map((j) => {
+    const loc = j.location as { name?: string; is_remote?: boolean } | undefined;
+    return {
+      sourceId: 'breezy',
+      externalId: `${slug}:${String(j.id ?? '')}`,
+      companyName: companyName || slug,
+      title: String(j.name ?? ''),
+      location: loc?.name ?? null,
+      remote: Boolean(loc?.is_remote),
+      applyUrl: typeof j.url === 'string' ? j.url : null,
+      postedAt: typeof j.published_date === 'string' ? j.published_date : null,
+    };
+  });
+}
+
+export async function fetchPinpointBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ data?: Array<Record<string, unknown>> }>(
+    `https://${encodeURIComponent(slug)}.pinpointhq.com/postings.json`
+  );
+  return (data.data ?? []).map((j) => ({
+    sourceId: 'pinpoint',
+    externalId: `${slug}:${String(j.id ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.title ?? ''),
+    location: typeof j.location === 'object' && j.location ? String((j.location as { name?: string }).name ?? '') : null,
+    descriptionText: typeof j.description === 'string' ? j.description : null,
+    applyUrl: typeof j.url === 'string' ? j.url : null,
+    postedAt: typeof j.deadline_at === 'string' ? null : null,
+    expiresAt: typeof j.deadline_at === 'string' ? j.deadline_at : null,
+  }));
+}
+
+export async function fetchJazzHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const xml = await fetchText(`https://${encodeURIComponent(slug)}.applytojob.com/apply/jobs/rss`);
+  const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
+  return items.slice(0, 50).map((item) => ({
+    sourceId: 'jazzhr',
+    externalId: `${slug}:${xmlTag(item, 'guid') ?? xmlTag(item, 'link') ?? ''}`,
+    companyName: companyName || slug,
+    title: xmlTag(item, 'title') ?? '',
+    descriptionText: xmlTag(item, 'description'),
+    applyUrl: xmlTag(item, 'link'),
+    postedAt: xmlTag(item, 'pubDate'),
+  }));
+}
+
+export async function fetchBambooHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ result?: Array<Record<string, unknown>> }>(
+    `https://${encodeURIComponent(slug)}.bamboohr.com/careers/list`
+  );
+  return (data.result ?? []).map((j) => {
+    const loc = j.location as { city?: string; state?: string } | undefined;
+    const id = String(j.id ?? '');
+    return {
+      sourceId: 'bamboohr',
+      externalId: `${slug}:${id}`,
+      companyName: companyName || slug,
+      title: String(j.jobOpeningName ?? ''),
+      location: [loc?.city, loc?.state].filter(Boolean).join(', ') || null,
+      employmentType: typeof j.employmentStatusLabel === 'string' ? j.employmentStatusLabel : null,
+      applyUrl: id ? `https://${encodeURIComponent(slug)}.bamboohr.com/careers/${encodeURIComponent(id)}` : null,
+    };
+  });
+}
+
+export async function fetchDoverBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ results?: Array<Record<string, unknown>> }>(
+    `https://app.dover.com/api/v1/jobs?company_id=${encodeURIComponent(slug)}`
+  );
+  return (data.results ?? []).map((j) => ({
+    sourceId: 'dover',
+    externalId: `${slug}:${String(j.id ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.title ?? ''),
+    applyUrl: typeof j.url === 'string' ? j.url : null,
+  }));
+}
+
+export async function fetchRipplingBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<Array<Record<string, unknown>>>(
+    `https://api.rippling.com/platform/api/ats/v1/board/${encodeURIComponent(slug)}/jobs`
+  );
+  return (Array.isArray(data) ? data : []).map((j) => ({
+    sourceId: 'rippling',
+    externalId: `${slug}:${String(j.uuid ?? '')}`,
+    companyName: companyName || slug,
+    title: String(j.name ?? ''),
+    location: typeof j.workLocation === 'object' && j.workLocation ? String((j.workLocation as { label?: string }).label ?? '') : null,
+    applyUrl: typeof j.url === 'string' ? j.url : null,
+  }));
+}
+
+export async function fetchTeamtailorBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const xml = await fetchText(`https://${encodeURIComponent(slug)}.teamtailor.com/jobs.rss`);
+  const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
+  return items.slice(0, 50).map((item) => ({
+    sourceId: 'teamtailor',
+    externalId: `${slug}:${xmlTag(item, 'guid') ?? xmlTag(item, 'link') ?? ''}`,
+    companyName: companyName || slug,
+    title: xmlTag(item, 'title') ?? '',
+    descriptionText: xmlTag(item, 'description'),
+    applyUrl: xmlTag(item, 'link'),
+    postedAt: xmlTag(item, 'pubDate'),
+  }));
+}
+
+export async function fetchAtsBoard(target: ExpandedAtsTarget): Promise<RawJobCandidate[]> {
+  switch (target.atsType) {
+    case 'greenhouse': return fetchGreenhouseBoard(target.identifier, target.companyName);
+    case 'lever': return fetchLeverBoard(target.identifier, target.companyName);
+    case 'ashby': return fetchAshbyBoard(target.identifier, target.companyName);
+    case 'workable': return fetchWorkableBoard(target.identifier, target.companyName);
+    case 'smartrecruiters': return fetchSmartRecruitersBoard(target.identifier, target.companyName);
+    case 'workday': return fetchWorkdayBoard(target.identifier, target.companyName);
+    case 'recruitee': return fetchRecruiteeBoard(target.identifier, target.companyName);
+    case 'personio': return fetchPersonioBoard(target.identifier, target.companyName);
+    case 'breezy': return fetchBreezyBoard(target.identifier, target.companyName);
+    case 'pinpoint': return fetchPinpointBoard(target.identifier, target.companyName);
+    case 'jazzhr': return fetchJazzHrBoard(target.identifier, target.companyName);
+    case 'bamboohr': return fetchBambooHrBoard(target.identifier, target.companyName);
+    case 'dover': return fetchDoverBoard(target.identifier, target.companyName);
+    case 'rippling': return fetchRipplingBoard(target.identifier, target.companyName);
+    case 'teamtailor': return fetchTeamtailorBoard(target.identifier, target.companyName);
+  }
+}

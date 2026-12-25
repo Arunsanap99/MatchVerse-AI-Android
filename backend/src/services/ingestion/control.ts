@@ -1,0 +1,201 @@
+import { randomUUID } from 'node:crypto';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+import { runSourceScan, runExpirySweep, supportedSource } from './runner.js';
+import { emitScanLog } from './logStream.js';
+import { revalidatePublishedJobs } from './urlVerifier.js';
+import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
+export function sourceBlocker(id: string) {
+  const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
+  if (!entry) return 'Unregistered source';
+  if (entry.integrationStatus === 'restricted_or_partner' || entry.permitsAutomatedFetch === 'no')
+    return entry.accessNote || 'Written authorization required from ' + entry.name;
+  if (id === 'company_careers_jsonld' && !process.env.APPROVED_EMPLOYER_ORIGINS?.trim())
+    return 'No approved employer origins configured. Require employer permission and a permitted careers URL.';
+  if (!supportedSource(id))
+    return id === 'jsearch'
+      ? 'Requires a licensed RapidAPI key and explicit JSearch approval in APPROVED_API_SOURCES'
+      : 'No approved adapter for ' + entry.name;
+  return null;
+}
+const db = () => getSupabaseAdminClient()!;
+const worker = randomUUID();
+export const available = (id: string) => sourceBlocker(id) === null;
+type State = {
+  revision: number;
+  phase: string;
+  enabled: boolean;
+  minutes: number;
+  next_at: string;
+  worker: string | null;
+  lease_until: string | null;
+  stop_requested: boolean;
+  pending: string[];
+  failed: string[];
+  completed: number;
+  total: number;
+  current_source: string | null;
+};
+export async function state(): Promise<State> {
+  const { data, error } = await db().from('scan_control').select('*').eq('id', 1).single();
+  if (error) throw error;
+  return data;
+}
+async function mutate(fn: (s: State) => Partial<State> | null) {
+  for (let i = 0; i < 6; i++) {
+    const s = await state(),
+      patch = fn(s);
+    if (!patch) return s;
+    const { data, error } = await db()
+      .from('scan_control')
+      .update({ ...patch, revision: s.revision + 1, updated_at: new Date().toISOString() })
+      .eq('id', 1)
+      .eq('revision', s.revision)
+      .select('*')
+      .maybeSingle();
+    if (error) throw error;
+    if (data) return data as State;
+  }
+  throw Error('Concurrent scan control update');
+}
+const next = (m: number) => new Date(Date.now() + 60000 * m).toISOString();
+const active = (s: State) => ['queued', 'running', 'verifying'].includes(s.phase);
+export async function queue(id?: string, retry = false, scheduled = false) {
+  const r = await db().from('job_sources').select('id').eq('enabled', true).order('id');
+  if (r.error) throw r.error;
+  if (id) {
+    const reason = sourceBlocker(id);
+    if (reason) throw Error(reason);
+  }
+  const ids = r.data.map((x) => String(x.id)).filter(available);
+  for (const row of r.data) {
+    const reason = sourceBlocker(row.id);
+    if (reason)
+      emitScanLog({
+        sourceId: row.id,
+        level: 'warn',
+        message: `Blocked: ${reason}`,
+      });
+  }
+  const result = await mutate((s) => {
+    if (scheduled && (!s.enabled || Date.parse(s.next_at) > Date.now() || active(s))) return null;
+    if (active(s)) throw Error('Another scan is running');
+    const pending = retry ? s.failed.filter((i) => ids.includes(i)) : id ? ids.filter((i) => i === id) : ids;
+    if (!pending.length) throw Error('No enabled and authorized sources available');
+    return {
+      phase: 'queued',
+      total: pending.length,
+      completed: 0,
+      pending,
+      failed: [],
+      current_source: null,
+      worker: null,
+      lease_until: null,
+      stop_requested: false,
+      next_at: next(s.minutes),
+    };
+  });
+  void tick();
+  return result;
+}
+export function stop() {
+  return mutate((s) => (active(s) ? { stop_requested: true } : null));
+}
+export function schedule(enabled: boolean, minutes: number) {
+  return mutate(() => ({ enabled, minutes, next_at: next(minutes) }));
+}
+let busy = false;
+export async function tick() {
+  if (busy) return;
+  busy = true;
+  try {
+    let s = await state();
+    if (!active(s)) {
+      if (!s.enabled || Date.parse(s.next_at) > Date.now()) return;
+      s = await queue(undefined, false, true);
+    }
+    while (active(s)) {
+      s = await mutate((r) => {
+        if (!active(r) || (r.worker && r.worker !== worker && Date.parse(r.lease_until || '') > Date.now()))
+          return null;
+        if (r.stop_requested)
+          return { phase: 'stopped', worker: null, lease_until: null, current_source: null };
+        return {
+          worker,
+          lease_until: next(5),
+          current_source: r.pending[0] ?? null,
+          phase: r.pending.length ? 'running' : 'verifying',
+        };
+      });
+      if (s.worker !== worker || !active(s)) return;
+      const id = s.current_source;
+      const timer = setInterval(
+        () => void mutate((r) => (r.worker === worker ? { lease_until: next(5) } : null)).catch(() => {}),
+        60000,
+      );
+      try {
+        if (!id) {
+          const expired = await runExpirySweep();
+          emitScanLog({
+            sourceId: 'system',
+            sourceName: 'Scheduler',
+            message: `Expiry sweep completed (expired: ${expired})`,
+          });
+          const summary = await revalidatePublishedJobs();
+          emitScanLog({
+            sourceId: 'system',
+            sourceName: 'Verifier',
+            message: `Revalidated ${summary.totalChecked} published jobs | OK: ${summary.liveOk} | Dead: ${summary.expiredDead} | Invalid: ${summary.invalidQuarantined} | Errors: ${summary.timedOutOrError}`,
+          });
+          const final = await mutate((r) =>
+            r.worker === worker
+              ? {
+                  phase: r.stop_requested
+                    ? 'stopped'
+                    : r.failed.length || summary.timedOutOrError
+                      ? 'partial'
+                      : 'completed',
+                  worker: null,
+                  lease_until: null,
+                  next_at: next(r.minutes),
+                }
+              : null,
+          );
+          emitScanLog({
+            sourceId: 'system',
+            sourceName: 'Scheduler',
+            message: `Batch scan ${final.phase} | Next scheduled: ${final.next_at}`,
+          });
+          return;
+        }
+        const result = await runSourceScan(id).catch(() => null);
+        const failed = !result || result.status === 'failed' || result.errorCount > 0;
+        s = await mutate((r) =>
+          r.worker !== worker
+            ? null
+            : {
+                pending: r.pending.slice(1),
+                completed: r.completed + 1,
+                current_source: null,
+                failed: failed ? [...r.failed, id] : r.failed,
+              },
+        );
+        emitScanLog({
+          sourceId: id,
+          message: `Progress: ${s.completed}/${s.total} sources completed${failed ? ' (with errors)' : ''}`,
+        });
+        if (s.worker !== worker) return;
+      } finally {
+        clearInterval(timer);
+      }
+    }
+  } catch {
+    console.error('Scan worker interrupted. Pending work will retry.');
+  } finally {
+    busy = false;
+  }
+}
+export function startWorker() {
+  const timer = setInterval(() => void tick(), 30000);
+  void tick();
+  return timer;
+}

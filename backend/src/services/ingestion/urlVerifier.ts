@@ -1,0 +1,246 @@
+import { stripHtml } from './validator.js';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+import { fetchAtsBoard } from './adapters/ats.js';
+import type { RawJobCandidate } from './types.js';
+
+export const boards = [
+  ['greenhouse','alphasense','AlphaSense'],
+  ['greenhouse','anthropic','Anthropic'],
+  ['greenhouse','yugabyte','Yugabyte'],
+  ['greenhouse','newrelic','New Relic'],
+  ['greenhouse','mixpanel','Mixpanel'],
+  ['greenhouse','druva','Druva'],
+  ['workable','trexquant','Trexquant Investment'],
+  ['smartrecruiters','Freshworks','Freshworks'],
+  ['greenhouse', 'gitlab', 'GitLab'],
+  ['greenhouse', 'okta', 'Okta'],
+  ['greenhouse', 'datadog', 'Datadog'],
+  ['greenhouse', 'zscaler', 'Zscaler'],
+  ['greenhouse', 'purestorage', 'Pure Storage'],
+  ['ashby', 'notion', 'Notion'],
+  ['ashby', 'atlan', 'Atlan'],
+  ['ashby', 'openai', 'OpenAI'],
+  ['greenhouse', 'airbnb', 'Airbnb'],
+  ['greenhouse', 'stripe', 'Stripe'],
+  ['greenhouse', 'rubrik', 'Rubrik'],
+  ['greenhouse', 'mongodb', 'MongoDB'],
+  ['lever', 'meesho', 'Meesho'],
+  ['lever', 'paytm', 'Paytm'],
+  ['ashby', 'sarvam', 'Sarvam AI'],
+  ['greenhouse', 'razorpaysoftwareprivatelimited', 'Razorpay'],
+  ['greenhouse', 'twilio', 'Twilio'],
+  ['greenhouse', 'deliveroo', 'Deliveroo'],
+  ['lever', 'cred', 'CRED'],
+  ['greenhouse', 'groww', 'Groww'],
+  ['lever', 'palantir', 'Palantir'],
+  ['ashby', 'linear', 'Linear'],
+  ['ashby', 'aiprise', 'AiPrise'],
+] as const;
+const hosts: Record<string, string[]> = {
+  workable: ['apply.workable.com'],
+  smartrecruiters: ['jobs.smartrecruiters.com'],
+  lever: ['jobs.lever.co'],
+  ashby: ['jobs.ashbyhq.com'],
+  greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
+};
+const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+export function boardFor(source: string, company: string, url: string) {
+  try {
+    const u = new URL(url);
+    if (source === 'greenhouse' && /^\?gh_jid=\d+$/.test(u.search)) {
+      const id = u.search.slice(8);
+      const urls: Record<string, string> = {
+        druva: 'https://www.druva.com/why-druva/explore/careers/jobs/' + id + '/',
+        stripe: 'https://stripe.com/jobs/search',
+        okta: 'https://www.okta.com/company/careers/job-listing/',
+        datadog: 'https://careers.datadoghq.com/detail/' + id + '/',
+        airbnb: 'https://careers.airbnb.com/positions/' + id,
+        rubrik: 'https://www.rubrik.com/company/careers/departments/job.' + id,
+        mongodb: 'https://www.mongodb.com/careers/job/',
+      };
+      return boards.find(
+        ([type, slug, name]) =>
+          type === source && norm(name) === norm(company) && urls[slug] && urls[slug] + u.search === url,
+      );
+    }
+    if (
+      u.protocol !== 'https:' ||
+      u.username ||
+      u.password ||
+      u.port ||
+      u.search ||
+      u.hash ||
+      !hosts[source]?.includes(u.hostname)
+    )
+      return;
+    return boards.find(
+      ([type, slug, name]) =>
+        type === source &&
+        norm(company) === norm(name) &&
+        (type === 'workable'
+          ? /^\/j\/[A-Z0-9]{10}$/.test(u.pathname)
+          : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
+            type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$').test(u.pathname)),
+    );
+  } catch {
+    return;
+  }
+}
+const PUBLIC_FEED_HOSTS: Record<string, string[]> = {
+  remotive: ['remotive.com', 'www.remotive.com'],
+  arbeitnow: [
+    'arbeitnow.com',
+    'www.arbeitnow.com',
+    'arbeitnow.co.uk',
+    'www.arbeitnow.co.uk',
+    'arbeitnow.fr',
+    'www.arbeitnow.fr',
+    'arbeitnow.ch',
+    'www.arbeitnow.ch',
+    'arbeitnow.nl',
+    'www.arbeitnow.nl',
+  ],
+  himalayas: ['himalayas.app', 'www.himalayas.app'],
+  jobicy: ['jobicy.com', 'www.jobicy.com'],
+  remoteok: ['remoteok.com', 'www.remoteok.com', 'remoteok.io'],
+  weworkremotely: ['weworkremotely.com', 'www.weworkremotely.com'],
+  workingnomads: ['workingnomads.com', 'www.workingnomads.com'],
+  jobtech_sweden: ['arbetsformedlingen.se', 'jobsearch.api.jobtechdev.se'],
+};
+
+const ATS_DIRECT_HOSTS = new Set([
+  'boards.greenhouse.io',
+  'job-boards.greenhouse.io',
+  'job-boards.eu.greenhouse.io',
+  'jobs.lever.co',
+  'jobs.ashbyhq.com',
+  'apply.workable.com',
+  'jobs.smartrecruiters.com',
+  'myworkdayjobs.com',
+]);
+
+export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
+  if (!Object.hasOwn(PUBLIC_FEED_HOSTS, source) && source !== 'hackernews') return false;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    if (/(^|\.)(localhost|local|internal)$/i.test(host)) return false;
+    if (source === 'hackernews') return true;
+    const allowed = PUBLIC_FEED_HOSTS[source] ?? [];
+    if (allowed.includes(host)) return true;
+    if (ATS_DIRECT_HOSTS.has(host) || host.endsWith('.myworkdayjobs.com')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function verifier(fetchBoard = fetchAtsBoard) {
+  async function readFeed(target: Parameters<typeof fetchAtsBoard>[0]) {
+    try {
+      const rows = await fetchBoard(target);
+      if (rows.length) return rows;
+      throw Error('empty ATS response');
+    } catch (error) {
+      if (!(error instanceof Error) || !(
+        error.message === 'empty ATS response' || error instanceof SyntaxError || error.name === 'TimeoutError' || error.message === 'fetch failed' ||
+        /^HTTP 50[0234] /.test(error.message)
+      )) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      return fetchBoard(target);
+    }
+  }
+  // Bound simultaneous board requests while sharing a single result per board.
+  const slots: Promise<void>[] = Array.from({length: 4}, () => Promise.resolve());
+  let nextSlot = 0;
+  function scheduled(target: Parameters<typeof fetchAtsBoard>[0]) {
+    const index = nextSlot++ % slots.length;
+    const result = slots[index].then(() => readFeed(target));
+    slots[index] = result.then(() => undefined, () => undefined);
+    return result.catch((error: unknown) => {
+      const reason = error instanceof Error ? (/^HTTP [0-9]{3}/.exec(error.message)?.[0] ||
+        (error.name === 'TimeoutError' ? 'timeout' : 'feed unavailable')) : 'feed unavailable';
+      console.warn(JSON.stringify({event:'scan.board_error',source:target.atsType,board:target.identifier,reason}));
+      throw error;
+    });
+  }
+  const feeds = new Map<string, Promise<RawJobCandidate[]>>();
+  return async (row: {
+    source_id: string;
+    company_name: string;
+    apply_url: string;
+    title: string;
+    expires_at?: string | null;
+  }) => {
+    const b = boardFor(row.source_id, row.company_name, row.apply_url);
+    if (!b) {
+      if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'dead';
+      if (isApprovedPublicFeedUrl(row.source_id, row.apply_url)) return 'ok';
+      return 'invalid';
+    }
+    if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'dead';
+    const [atsType, identifier, companyName] = b;
+    const key = atsType + '/' + identifier;
+    if (!feeds.has(key)) feeds.set(key, scheduled({ atsType, identifier, companyName }));
+    try {
+      const jobs = await feeds.get(key)!;
+      if (!jobs.length) return 'error';
+      const found = jobs.find((j) => j.applyUrl === row.apply_url);
+      return !found ? 'dead' : norm(stripHtml(found.title) || '') === norm(row.title) ? 'ok' : 'invalid';
+    } catch {
+      return 'error';
+    }
+  };
+}
+export async function revalidatePublishedJobs(options?: { limit?: number; applyStatusUpdates?: boolean }) {
+  const db = getSupabaseAdminClient();
+  if (!db) throw Error('Admin database unavailable');
+  const summary = {
+    totalChecked: 0,
+    liveOk: 0,
+    atsDirect: 0,
+    expiredDead: 0,
+    blockedOrRateLimited: 0,
+    timedOutOrError: 0,
+    invalidQuarantined: 0,
+  };
+  const check = verifier();
+  let cursor = '';
+  while (summary.totalChecked < (options?.limit ?? Infinity)) {
+    let q = db
+      .from('jobs')
+      .select('id,source_id,company_name,title,apply_url,expires_at,updated_at')
+      .eq('status', 'published')
+      .order('id')
+      .limit(Math.min(200, (options?.limit ?? Infinity) - summary.totalChecked));
+    if (cursor) q = q.gt('id', cursor);
+    const { data, error } = await q;
+    if (error) throw error;
+    if (!data?.length) break;
+    cursor = data[data.length - 1].id;
+    summary.totalChecked += data.length;
+    const states = await Promise.all(data.map((r) => check(r)));
+    for (const state of ['ok', 'dead', 'invalid', 'error'] as const) {
+      const ids = data.filter((_, i) => states[i] === state).map((r) => r.id);
+      if (!ids.length) continue;
+      if (state !== 'invalid') summary.atsDirect += ids.length;
+      if (state === 'ok') {
+        summary.liveOk += ids.length;
+        continue;
+      }
+      if (state === 'dead') summary.expiredDead += ids.length;
+      else if (state === 'error') summary.timedOutOrError += ids.length;
+      else summary.invalidQuarantined += ids.length;
+      if (state!=='error' && options?.applyStatusUpdates !== false) {
+        const { error } = await db
+          .from('jobs')
+          .update({ status: state === 'dead' ? 'expired' : 'hidden' })
+          .eq('status', 'published')
+          .in('id', ids);
+        if (error) throw error;
+      }
+    }
+  }
+  return summary;
+}

@@ -1,0 +1,41 @@
+import '../src/config/env.ts';
+import {createApp} from '../src/app.ts';
+import {getSupabaseAdminClient} from '../src/lib/supabase.ts';
+import {createClient} from '@supabase/supabase-js';
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {transformSync} from 'esbuild';
+import assert from 'node:assert/strict';
+if(process.env.APPROVED_TEMPORARY_USERS!=='yes')throw Error('Requires temporary account approval');
+const admin=getSupabaseAdminClient();
+const db=createClient(process.env.SUPABASE_URL,process.env.SUPABASE_PUBLISHABLE_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+const source=readFileSync('../MatchVerse/src/lib/candidateData.ts','utf8').replace(/^import .*supabase';/m,'const getSupabaseClient=()=>globalThis.activityClient,isSupabaseConfigured=true;');
+globalThis.activityClient=db;
+const {jobActivity,upsertApplication}=await import('data:text/javascript;base64,'+Buffer.from(transformSync(source,{loader:'ts',format:'esm'}).code).toString('base64'));
+const ok=r=>{if(r.error)throw Error('Database '+r.error.code);return r.data};
+const email='mv-'+randomUUID()+'@example.com',password=randomUUID()+'Aa1!';
+const server=createApp().listen(0,'127.0.0.1');
+let uid;
+try{
+ const {user}=ok(await admin.auth.admin.createUser({email,password,email_confirm:true}));
+ uid=user.id;
+ const {session}=ok(await db.auth.signInWithPassword({email,password}));
+ const job=ok(await db.from('jobs').select('id').eq('status','published').limit(1).single());
+ const get=id=>fetch('http://127.0.0.1:'+server.address().port+'/api/v1/candidate/matches?id='+id,{headers:{Authorization:'Bearer '+session.access_token}});
+ assert.equal((await get('invalid')).status,400);
+ const start=Date.now();
+ const match=await get(job.id);
+ assert.equal(match.status,200);
+ const before=await match.json();assert.equal(before.items.length,0);assert.equal(before.needsResume,true);
+ console.log('PASS invalid ID rejected and no score without analysis',Date.now()-start,'ms');
+ await upsertApplication(uid,job.id,'saved');
+ assert.equal((await jobActivity(uid,job.id)).tracked,false);
+ await upsertApplication(uid,job.id,'applied');
+ assert.equal((await jobActivity(uid,job.id)).tracked,true);
+ const row=async()=>ok(await db.from('job_applications').select('status,applied_at').eq('user_id',uid).eq('job_id',job.id).single());
+ const original=await row();
+ await assert.rejects(()=>upsertApplication(uid,job.id,'applied'),/already tracked/);
+ assert.deepEqual(await row(),original);
+ console.log('PASS saved to applied, duplicate rejected and original timestamp retained');
+} catch(e){console.log('FAIL',e.name,e.code||'',String(e.message).slice(0,130));process.exitCode=1}
+finally{server.close();if(uid){ok(await admin.auth.admin.deleteUser(uid));console.log('Temporary account removed')}}

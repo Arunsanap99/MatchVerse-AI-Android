@@ -1,0 +1,101 @@
+import {MessageCircle} from 'lucide-react-native';
+import { useFonts } from 'expo-font';
+import * as Notifications from 'expo-notifications';
+import { Platform, Pressable } from 'react-native';
+import '../global.css';
+
+import { Stack, router, usePathname } from 'expo-router';
+import * as SplashScreen from 'expo-splash-screen';
+import { StatusBar } from 'expo-status-bar';
+import React, { useEffect } from 'react';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { COLORS } from '@/constants/mockData';
+import { AuthProvider, useAuth } from '@/providers/AuthProvider';
+
+if (Platform.OS !== 'web')
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+      shouldShowBanner: true,
+      shouldShowList: true,
+    }),
+  });
+SplashScreen.preventAutoHideAsync().catch(() => {});
+
+const PUBLIC_ROUTES = new Set(['/', '/home', '/jobs','/search','/auth', '/register', '/forgot-password', '/legal', '/help']);
+
+function AuthGate({ children }: { children: React.ReactNode }) {
+  const { loading, isAuthenticated } = useAuth();
+  const pathname = usePathname();
+  useEffect(() => {
+    if (Platform.OS === 'web' || !isAuthenticated || loading) return;
+    let active = true;
+    const opened = new Set<string>();
+    const open = (response: Notifications.NotificationResponse | null) => {
+      if (!active || !response) return;
+      const id = response.notification.request.identifier;
+      if (opened.has(id)) return;
+      opened.add(id);
+      const d = response.notification.request.content.data ?? {};
+      if (d.kind === 'support' || response.notification.request.content.title === 'New support reply') router.push('/help');
+      else if (d.kind === 'application') router.push('/applications');
+      else if (d.kind === 'interview') router.push('/interview-schedule');
+      else if (typeof d.jobId === 'string' && /^[a-f0-9-]{36}$/i.test(d.jobId))
+        router.push(('/job/' + d.jobId) as import('expo-router').Href);
+      else router.push('/notifications');
+      void Notifications.clearLastNotificationResponseAsync().catch(() => {});
+    };
+    void Notifications.getLastNotificationResponseAsync()
+      .then(open)
+      .catch(() => {});
+    const subscription = Notifications.addNotificationResponseReceivedListener(open);
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [isAuthenticated, loading]);
+
+  useEffect(() => {
+    if (!loading) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [loading]);
+
+  useEffect(() => {
+    if (loading) return;
+    const isPublic = pathname.startsWith('/job/') || pathname.startsWith('/company/') || PUBLIC_ROUTES.has(pathname);
+    if (!isAuthenticated && !isPublic) {
+      router.replace('/auth');
+    }
+  }, [isAuthenticated, loading, pathname]);
+
+  const inset=useSafeAreaInsets();
+  return <>{children}{isAuthenticated&&['/home','/matches','/jobs','/profile','/applications','/help','/interview-prep'].includes(pathname)&&<Pressable accessibilityLabel="Ask Matchy AI" accessibilityRole="button" onPress={()=>router.push('/matchy' as never)} style={{position:'absolute',bottom:inset.bottom+80,right:14,backgroundColor:'#08776C',width:46,height:46,borderRadius:23,alignItems:'center',justifyContent:'center',elevation:5}}><MessageCircle color="white" size={23}/></Pressable>}</>;
+}
+
+export default function RootLayout() {
+  const [loaded, error] = useFonts({
+    MV400: require('../../assets/fonts/PlusJakartaSans_400Regular.ttf'),
+    MV500: require('../../assets/fonts/PlusJakartaSans_500Medium.ttf'),
+    MV600: require('../../assets/fonts/PlusJakartaSans_600SemiBold.ttf'),
+    MV700: require('../../assets/fonts/PlusJakartaSans_700Bold.ttf'),
+  });
+  if (!loaded && !error) return null;
+  return (
+    <SafeAreaProvider>
+      <AuthProvider>
+        <StatusBar style="dark" />
+        <AuthGate>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: COLORS.white },
+            }}
+          />
+        </AuthGate>
+      </AuthProvider>
+    </SafeAreaProvider>
+  );
+}

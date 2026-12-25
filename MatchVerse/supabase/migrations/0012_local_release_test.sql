@@ -1,0 +1,17 @@
+begin;
+create table public.mv_public_config(id int primary key check(id=1),support_email text not null check(length(support_email)<=254));
+insert into public.mv_public_config values(1,'matchverseai.support@gmail.com');
+create table public.mv_releases(code integer primary key check(code>0),minimum integer not null check(minimum between 1 and code),version text not null,notes text not null,url text not null check(url like 'https://%'),sha256 text not null check(sha256 ~ '^[0-9a-f]{64}$'),enabled boolean not null default false,created_at timestamptz default now());
+create table public.mv_test_orders(id uuid primary key,user_id uuid references auth.users(id) on delete cascade not null,plan_id uuid references public.billing_items(id) not null,amount integer not null check(amount>0),provider_id text unique,payment_id text unique,created_at timestamptz default now(),verified_at timestamptz);
+create index mv_test_orders_owner on public.mv_test_orders(user_id,created_at desc);
+create table public.mv_test_events(id text primary key,kind text not null,payment_id text,order_id text,received_at timestamptz default now());
+alter table public.mv_public_config enable row level security;
+alter table public.mv_releases enable row level security;
+alter table public.mv_test_orders enable row level security;
+alter table public.mv_test_events enable row level security;
+revoke all on public.mv_public_config,public.mv_releases,public.mv_test_orders,public.mv_test_events from public,anon,authenticated;
+grant all on public.mv_public_config,public.mv_releases,public.mv_test_orders,public.mv_test_events to service_role;
+grant select on public.mv_public_config,public.mv_releases to anon,authenticated;
+create policy public_contact on public.mv_public_config for select to anon,authenticated using(true);
+create policy published_releases on public.mv_releases for select to anon,authenticated using(enabled);
+commit;

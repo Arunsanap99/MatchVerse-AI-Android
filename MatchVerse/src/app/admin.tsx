@@ -1,0 +1,475 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck } from 'lucide-react-native';
+import { Text, TextInput } from '@/components/mv/Typography';
+import { Contact } from '@/components/mv/Contact';
+import { useAuth } from '@/providers/AuthProvider';
+import { isVerifiedAdmin } from '@/lib/adminAccess';
+import {
+  sections,
+  request,
+  loadSection,
+  execute,
+  visible,
+  type Action,
+  type Row,
+  type Section,
+} from '@/lib/adminNative';
+const filters: Record<string, string[]> = {
+  jobs: ['published', 'hidden', 'draft', 'expired'],
+  sources: ['ready', 'disabled', 'blocked'],
+  tickets: ['open', 'in_progress', 'resolved'],
+};
+const button = (text: string, press: () => void, selected = false) => (
+  <Pressable key={text} accessibilityRole="button" style={[s.button, selected && s.selected]} onPress={press}>
+    <Text style={{ color: selected ? 'white' : '#174eb8', fontWeight: '600' }}>{text}</Text>
+  </Pressable>
+);
+function useAccess() {
+  const id = useAuth().user?.id;
+  const [verified, set] = useState('');
+  const [error, fail] = useState('');
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      fail('');
+      set('');
+      if (id)
+        void isVerifiedAdmin(id)
+          .then((ok) => {
+            if (active) {
+              if (ok) set(id);
+              else fail('A verified administrator account is required.');
+            }
+          })
+          .catch(() => {
+            if (active) fail('Could not verify account. Check your connection.');
+          });
+      return () => {
+        active = false;
+        set('');
+      };
+    }, [id]),
+  );
+  return { verified: !!id && id === verified, error };
+}
+export default function NativeAdmin() {
+  const { section } = useLocalSearchParams<{ section?: string }>();
+  const item = sections.find((t) => t[0] === section);
+  const { verified, error } = useAccess();
+  return (
+    <SafeAreaView style={s.safe}>
+      <View style={s.bar}>
+        <Pressable
+          accessibilityLabel="Go back"
+          hitSlop={12}
+          onPress={() =>
+            router.canGoBack() ? router.back() : router.replace(section ? ('/admin' as never) : '/profile')
+          }
+        >
+          <ArrowLeft color="#0f172a" />
+        </Pressable>
+        <Text style={[s.title, { flex: 1 }]}>{item?.[1] || 'Admin Dashboard'}</Text>
+        <ShieldCheck color="#0d9488" />
+      </View>
+      {!verified ? (
+        error ? (
+          <Text style={s.error}>{error}</Text>
+        ) : (
+          <ActivityIndicator />
+        )
+      ) : section && !item ? (
+        <Text style={s.error}>Unknown section</Text>
+      ) : (
+        <Panel key={section || 'main'} section={item?.[0]} />
+      )}
+    </SafeAreaView>
+  );
+}
+function Panel({ section }: { section?: Section }) {
+  const { width } = useWindowDimensions();
+  const [query, search] = useState(''),
+    [term, apply] = useState(''),
+    [page, go] = useState(0),
+    [days, period] = useState(7),
+    [filter, choose] = useState('');
+  const [data, set] = useState<Awaited<ReturnType<typeof loadSection>>>(),
+    [error, fail] = useState(''),
+    [busy, wait] = useState(true);
+  const [action, edit] = useState<Action>(),
+    [values, form] = useState<Record<string, string>>({}),
+    [saving, save] = useState(false);
+  const serial = useRef(0),
+    lock = useRef(false);
+  const refresh = useCallback(
+    async (quiet = false) => {
+      const n = ++serial.current;
+      if (!quiet) {
+        wait(true);
+        set(undefined);
+      }
+      try {
+        const result = section
+          ? await loadSection(section, page, term, days, filter)
+          : { access: await request('permissions'), rows: [], more: false };
+        if (n === serial.current) {
+          set(result);
+          fail('');
+        }
+      } catch (e) {
+        if (n === serial.current) {
+          set(undefined);
+          fail(e instanceof Error ? e.message : 'Could not load data');
+        }
+      } finally {
+        if (n === serial.current) wait(false);
+      }
+    },
+    [section, page, term, days, filter],
+  );
+  useEffect(() => {
+    const initial=setTimeout(()=>void refresh(),0);
+    const timer =
+      section === 'live' || section === 'overview'
+        ? setInterval(
+            () => {
+              if (!lock.current) void refresh(true);
+            },
+            section === 'live' ? 10000 : 60000,
+          )
+        : null;
+    return () => {
+      clearTimeout(initial);
+      if (timer) clearInterval(timer);
+    };
+  }, [refresh, section]);
+  const remote = section === 'users' || section === 'jobs';
+  const rows = useMemo(
+    () =>
+      data?.rows.filter(
+        (r) => remote || (r.title + ' ' + r.info).toLowerCase().includes(query.trim().toLowerCase()),
+      ) || [],
+    [data, query, remote],
+  );
+  const max = Math.max(1, ...rows.map((r) => r.metric || 0));
+  function confirm(a: Action, subject: string, v: Record<string, string>) {
+    Alert.alert(
+      a.label + '?',
+      subject +
+        '\n' +
+        (a.secret ? 'Save encrypted credentials on the server?' : Object.values(v).join('\n').slice(0, 600)) +
+        (a.route === 'content/announcements' ? '\nSend to all eligible users?' : ''),
+      [
+        { text: 'Cancel' },
+        {
+          text: 'Confirm',
+          onPress: async () => {
+            if (lock.current) return;
+            lock.current = true;
+            save(true);
+            try {
+              if (a.body?.id === 'auto') a.body.id = (await request('request-id')).id;
+              const result = await execute(a, v);
+              edit(undefined);
+              form({});
+              if (a.route === 'email/verify') Alert.alert('SMTP', String(result.state));
+              else if (result.summary)
+                Alert.alert(
+                  'Verification',
+                  String(result.summary.liveOk) + ' verified of ' + result.summary.totalChecked,
+                );
+              else Alert.alert('Request accepted', a.label);
+              await refresh();
+            } catch (e) {
+              Alert.alert('Request failed', e instanceof Error ? e.message : 'Refresh to check status.');
+            } finally {
+              save(false);
+              lock.current = false;
+            }
+          },
+        },
+      ],
+    );
+  }
+  function open(a: Action, r: Row) {
+    if (a.fields) {
+      edit({ ...a, label: a.label+' - '+r.title, body: { ...a.body } });
+      form(Object.fromEntries(a.fields.map((k) => [k, String(a.body?.[k] ?? '')])));
+    } else confirm(a, r.title, {});
+  }
+  const common = (
+    <>
+      <View style={s.row}>
+        <TextInput
+          style={[s.input, { flex: 1 }]}
+          value={query}
+          placeholder={remote ? 'Search ' + section : 'Search sections or records'}
+          onChangeText={(v) => {
+            search(v);
+            if (!v) {
+              apply('');
+              go(0);
+            }
+          }}
+          onSubmitEditing={() => {
+            apply(query.trim());
+            go(0);
+          }}
+        />
+        {remote &&
+          button(
+            'Find',
+            () => {
+              apply(query.trim());
+              go(0);
+            },
+            true,
+          )}
+        <Pressable accessibilityLabel="Refresh" style={s.button} onPress={() => void refresh()}>
+          <RefreshCw size={19} color="#2563eb" />
+        </Pressable>
+      </View>
+      {!!error && (
+        <Text accessibilityRole="alert" style={s.error}>
+          {error}
+        </Text>
+      )}
+      {busy && <ActivityIndicator color="#2563eb" />}
+    </>
+  );
+  if (!section)
+    return (
+      <ScrollView contentContainerStyle={s.list} keyboardShouldPersistTaps="handled">
+        <View style={s.hero}>
+          <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Control center</Text>
+          <Text style={{ color: '#b7f5e7' }}>
+            {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
+          </Text>
+        </View>
+        {common}
+        {data &&
+          [...new Set(sections.map((t) => t[3]))].map((group) => {
+            const list = sections.filter(
+              (t) =>
+                t[3] === group &&
+                visible(data.access.permissions, t[2]) &&
+                t[1].toLowerCase().includes(query.toLowerCase()),
+            );
+            return list.length ? (
+              <View key={group} style={{ gap: 10 }}>
+                <Text style={s.title}>{group}</Text>
+                <View style={s.row}>
+                  {list.map(([key, label]) => (
+                    <Pressable
+                      key={key}
+                      style={[s.tile, { width: width > 680 ? '31%' : width < 350 ? '100%' : '48%' }]}
+                      onPress={() => router.push(('/admin/' + key) as never)}
+                    >
+                      <Text style={{ color: '#0f172a', fontWeight: '600', flex: 1 }}>{label}</Text>
+                      <ChevronRight size={17} color="#2563eb" />
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null;
+          })}
+        <Contact topic="Admin support" />
+      </ScrollView>
+    );
+  return (
+    <>
+      <FlatList
+        data={rows}
+        contentContainerStyle={s.list}
+        keyboardShouldPersistTaps="handled"
+        keyExtractor={(r, i) => r.title + i}
+        ListHeaderComponent={
+          <View style={{ gap: 10 }}>
+            {common}
+            {filters[section] && (
+              <View style={s.row}>
+                {['', ...filters[section]].map((f) =>
+                  button(
+                    f || 'All',
+                    () => {
+                      choose(f);
+                      go(0);
+                    },
+                    filter === f,
+                  ),
+                )}
+              </View>
+            )}
+            {section === 'reports' && (
+              <View style={s.row}>
+                {[1, 7, 30, 90].map((n) => button(n + 'd', () => period(n), days === n))}
+                {!!rows.length &&
+                  button(
+                    'Share CSV',
+                    () =>
+                      void Share.share({
+                        message:
+                          'Metric,Count,Period\n' +
+                          rows.map((r) => r.title + ',' + r.info.replace(' · ', ',')).join('\n'),
+                      }),
+                  )}
+              </View>
+            )}
+            {['settings', 'tickets', 'payments'].includes(section) && <Contact topic={section} />}
+          </View>
+        }
+        ListEmptyComponent={!busy && !error ? <Text style={s.note}>No matching records.</Text> : undefined}
+        renderItem={({ item }) => (
+          <View style={s.card}>
+            <Text style={s.title}>{item.title}</Text>
+            <Text selectable style={section === 'overview' ? s.number : s.note}>
+              {item.info}
+            </Text>
+            {typeof item.metric === 'number' && (
+              <View style={{ height: 8, borderRadius: 8, backgroundColor: '#e2e8f0' }}>
+                <View
+                  style={{
+                    height: 8,
+                    borderRadius: 8,
+                    backgroundColor: '#14b8a6',
+                    width: ((100 * item.metric) / max + '%') as `${number}%`,
+                  }}
+                />
+              </View>
+            )}
+            {!!item.actions.length && (
+              <View style={s.row}>{item.actions.map((a) => button(a.label, () => open(a, item)))}</View>
+            )}
+          </View>
+        )}
+        ListFooterComponent={
+          <View style={s.row}>
+            {page > 0 && button('Previous', () => go(page - 1))}
+            {data?.more && button('Next page', () => go(page + 1))}
+          </View>
+        }
+      />
+      <Modal
+        transparent
+        visible={!!action}
+        animationType="slide"
+        onRequestClose={() => {
+          if (!saving) edit(undefined);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior="padding"
+          style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#0f172a88' }}
+        >
+          <ScrollView
+            style={{
+              maxHeight: '88%',
+              backgroundColor: 'white',
+              borderTopLeftRadius: 22,
+              borderTopRightRadius: 22,
+            }}
+            contentContainerStyle={s.list}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Text style={s.title}>{action?.label}</Text>
+            {action?.fields?.map((k) => (
+              <View key={k}>
+                <Text style={s.note}>
+                  {k.replace(/_/g, ' ')}
+                  {k.endsWith('_at')
+                    ? ' (ISO date and time)'
+                    : k === 'priority' && section === 'tickets'
+                      ? ' (normal, high, urgent)'
+                      : ''}
+                </Text>
+                <TextInput
+                  style={s.input}
+                  placeholder={
+                    k.endsWith('_at')
+                      ? 'YYYY-MM-DDTHH:mm:ssZ'
+                      : k === 'priority' && section === 'tickets'
+                        ? 'normal, high, or urgent'
+                        : k === 'email'
+                          ? 'matchverseai.support@gmail.com'
+                          : k === 'applyUrl' || k === 'destination' || k === 'url'
+                            ? 'https://...'
+                            : 'Enter ' + k.replace(/_/g, ' ')
+                  }
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry={action.secret}
+                  multiline={!action.secret && ['body', 'answer', 'descriptionText', 'notes'].includes(k)}
+                  value={values[k]}
+                  onChangeText={(v) => form((old) => ({ ...old, [k]: v }))}
+                />
+              </View>
+            ))}
+            {saving ? (
+              <ActivityIndicator />
+            ) : (
+              <View style={s.row}>
+                {button('Cancel', () => {
+                  edit(undefined);
+                  form({});
+                })}
+                <Pressable accessibilityRole="button" style={[s.button,s.selected]} onPress={()=>action&&confirm(action,action.label,values)}><Text style={{color:"white"}}>Review</Text></Pressable>
+              </View>
+            )}
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </Modal>
+    </>
+  );
+}
+const s = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#f1f5f9' },
+  bar: { flexDirection: 'row', padding: 18, gap: 16, alignItems: 'center', backgroundColor: 'white' },
+  list: { padding: 16, paddingBottom: 44, gap: 14 },
+  row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
+  tile: {
+    backgroundColor: 'white',
+    padding: 14,
+    borderRadius: 15,
+    minHeight: 70,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  hero: { padding: 20, gap: 8, borderRadius: 20, backgroundColor: '#102749' },
+  title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
+  number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
+  card: { backgroundColor: 'white', borderRadius: 16, padding: 16, gap: 10 },
+  note: { color: '#475569', lineHeight: 21 },
+  input: {
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    backgroundColor: 'white',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    color: '#0f172a',
+  },
+  button: {
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#e4edff',
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  selected: { backgroundColor: '#2563eb' },
+  error: { padding: 14, color: '#991b1b', backgroundColor: '#fee2e2', borderRadius: 12 },
+});

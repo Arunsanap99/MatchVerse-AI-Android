@@ -1,0 +1,34 @@
+name: matchverse
+services:
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      NODE_ENV: production
+      PORT: "5000"
+      EXTERNAL_WORKER: "true"
+    ports: ["127.0.0.1:5000:5000"]
+    restart: unless-stopped
+  worker:
+    build:
+      context: ./backend
+      args:
+        WITH_CHROMIUM: "true"
+    env_file: ./backend/.env
+    environment:
+      NODE_ENV: production
+    command: ["node", "dist/worker.js"]
+    healthcheck:
+      disable: true
+    init: true
+    shm_size: 512mb
+    restart: unless-stopped
+  admin:
+    build:
+      context: ./admin
+      args:
+        - VITE_API_BASE_URL
+        - VITE_SUPABASE_URL
+        - VITE_SUPABASE_PUBLISHABLE_KEY
+    ports: ["127.0.0.1:8080:8080"]
+    restart: unless-stopped

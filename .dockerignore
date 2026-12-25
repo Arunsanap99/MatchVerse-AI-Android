@@ -1,0 +1,13 @@
+
+
+# Firebase configuration
+credentials/
+*firebase-adminsdk*.json
+firebase-service-account.json
+google-services.json
+**/.env
+**/credentials/**
+**/*firebase-adminsdk*.json
+**/google-services.json
+
+google-services.json.*
