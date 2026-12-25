@@ -356,9 +356,10 @@ export async function fetchRipplingBoard(slug: string, companyName?: string): Pr
 }
 
 export async function fetchTeamtailorBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
-  const xml = await fetchText(`https://${encodeURIComponent(slug)}.teamtailor.com/jobs.rss`);
+  const host = slug.includes('.') ? slug : `${encodeURIComponent(slug)}.teamtailor.com`;
+  const xml = await fetchText(`https://${host}/jobs.rss`);
   const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
-  return items.slice(0, 50).map((item) => ({
+  return items.map((item) => ({
     sourceId: 'teamtailor',
     externalId: `${slug}:${xmlTag(item, 'guid') ?? xmlTag(item, 'link') ?? ''}`,
     companyName: companyName || slug,

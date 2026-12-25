@@ -188,6 +188,10 @@ export const boards = [
   ['smartrecruiters', 'Eurofins', 'Eurofins'],
   ['smartrecruiters', 'AveryDennison', 'Avery Dennison'],
   ['smartrecruiters', 'Experian', 'Experian'],
+  ['breezy', 'breezy', 'Breezy HR'],
+  ['pinpoint', 'atombank', 'Atom Bank'],
+  ['pinpoint', 'lendable', 'Lendable'],
+  ['teamtailor', 'career.teamtailor.com', 'Teamtailor'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -199,6 +203,9 @@ const hosts: Record<string, string[]> = {
   rippling: ['ats.rippling.com'],
   personio: ['personio.jobs.personio.de'],
   workday: ['salesforce.wd12.myworkdayjobs.com'],
+  breezy: ['breezy.breezy.hr'],
+  pinpoint: ['atombank.pinpointhq.com', 'lendable.pinpointhq.com'],
+  teamtailor: ['career.teamtailor.com'],
 };
 const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
 export function boardFor(source: string, company: string, url: string) {
@@ -270,8 +277,14 @@ export function boardFor(source: string, company: string, url: string) {
                 ? /^\/job\/[0-9]+$/.test(u.pathname)
                 : type === 'workday'
                   ? /^\/External_Career_Site\/job\/.+/.test(u.pathname)
-                  : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
-                    type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
+                  : type === 'breezy'
+                    ? /^\/p\/[a-f0-9]+-[a-z0-9-]+$/i.test(u.pathname)
+                    : type === 'pinpoint'
+                      ? /^\/en\/postings\/[a-f0-9-]{36}$/i.test(u.pathname)
+                      : type === 'teamtailor'
+                        ? /^\/jobs\/[0-9]+-[a-z0-9-]+$/i.test(u.pathname)
+                        : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
+                          type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
     );
   } catch {
     return;
