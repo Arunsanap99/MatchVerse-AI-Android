@@ -172,22 +172,31 @@ export async function fetchWorkdayBoard(identifier: string, companyName?: string
   const [company, wd, site] = identifier.split(':');
   if (!company || !wd || !site) return [];
   const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
-  const data = await fetchJson<{ jobPostings?: Array<Record<string, unknown>> }>(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ appliedFacets: {}, limit: 20, offset: 0, searchText: '' }),
-  });
-  return (data.jobPostings ?? []).map((j) => {
-    const externalPath = typeof j.externalPath === 'string' ? j.externalPath : '';
-    return {
-      sourceId: 'workday',
-      externalId: `${identifier}:${externalPath}`,
-      companyName: companyName || company,
-      title: String(j.title ?? ''),
-      location: typeof j.locationsText === 'string' ? j.locationsText : null,
-      applyUrl: externalPath ? `https://${company}.${wd}.myworkdayjobs.com/${site}${externalPath}` : null,
-    };
-  });
+  const collected: RawJobCandidate[] = [];
+  const pageSize = 20;
+  for (let offset = 0; offset < 200; offset += pageSize) {
+    const data = await fetchJson<{ total?: number; jobPostings?: Array<Record<string, unknown>> }>(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: '' }),
+    });
+    const batch = data.jobPostings ?? [];
+    if (!batch.length) break;
+    for (const j of batch) {
+      const externalPath = typeof j.externalPath === 'string' ? j.externalPath : '';
+      collected.push({
+        sourceId: 'workday',
+        externalId: `${identifier}:${externalPath}`,
+        companyName: companyName || company,
+        title: String(j.title ?? ''),
+        location: typeof j.locationsText === 'string' ? j.locationsText : null,
+        applyUrl: externalPath ? `https://${company}.${wd}.myworkdayjobs.com/${site}${externalPath}` : null,
+      });
+    }
+    if (batch.length < pageSize) break;
+    if (typeof data.total === 'number' && collected.length >= data.total) break;
+  }
+  return collected;
 }
 
 export async function fetchRecruiteeBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
@@ -210,7 +219,7 @@ export async function fetchRecruiteeBoard(slug: string, companyName?: string): P
 export async function fetchPersonioBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
   const xml = await fetchText(`https://${encodeURIComponent(slug)}.jobs.personio.de/xml`);
   const positions = xml.match(/<position>[\s\S]*?<\/position>/gi) ?? [];
-  return positions.slice(0, 50).map((p) => {
+  return positions.map((p) => {
     const id = xmlTag(p, 'id') ?? '';
     return {
       sourceId: 'personio',

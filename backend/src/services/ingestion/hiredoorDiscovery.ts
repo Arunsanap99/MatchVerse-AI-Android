@@ -43,7 +43,7 @@ export interface HireDoorDiscoveryResult {
 const SOURCE_ID = 'hiredoor';
 const SOURCE_NAME = 'HireDoor (Public Discovery)';
 const PUBLIC_URL = 'https://hiredoor.in/latest-jobs';
-const MAX_SCROLL_STEPS = 16;
+const MAX_SCROLL_STEPS = 40;
 const UNRESOLVED_QUEUE_PATH = resolve(process.cwd(), '../artifacts/hiredoor-unresolved-leads.json');
 
 async function checkHireDoorRobots(): Promise<boolean> {
@@ -79,7 +79,7 @@ async function checkHireDoorRobots(): Promise<boolean> {
  *   already present in MatchVerse's Supabase catalog (confidence >= 75).
  * - Never publishes unverified aggregator URLs.
  */
-export async function runHireDoorPublicDiscovery(maxLeads = 500): Promise<HireDoorDiscoveryResult> {
+export async function runHireDoorPublicDiscovery(maxLeads = 2000): Promise<HireDoorDiscoveryResult> {
   const checkedAt = new Date().toISOString();
   emitScanLog({ sourceId: SOURCE_ID, sourceName: SOURCE_NAME, message: 'Public discovery started (no login)' });
 
@@ -214,28 +214,39 @@ export async function runHireDoorPublicDiscovery(maxLeads = 500): Promise<HireDo
     await browser?.close().catch(() => {});
   }
 
-  // Load verified official ATS jobs from MatchVerse Supabase
+  // Load all verified official ATS jobs from MatchVerse Supabase (paginated)
   const db = getSupabaseAdminClient();
   let catalogJobs: VerifiedCatalogJob[] = [];
   if (db) {
-    const { data } = await db
-      .from('jobs')
-      .select('company_name,title,location,apply_url,source_id,posted_at')
-      .eq('status', 'published')
-      .in('source_id', ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'recruitee'])
-      .limit(4000);
-    catalogJobs = (data ?? []).map((r) => ({
-      companyName: r.company_name,
-      title: r.title,
-      location: r.location,
-      applyUrl: r.apply_url,
-      sourceId: r.source_id,
-      postedAt: r.posted_at,
-    }));
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data, error } = await db
+        .from('jobs')
+        .select('company_name,title,location,apply_url,source_id,posted_at')
+        .eq('status', 'published')
+        .in('source_id', ['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'recruitee'])
+        .order('id')
+        .range(from, from + pageSize - 1);
+      if (error || !data?.length) break;
+      for (const r of data) {
+        catalogJobs.push({
+          companyName: r.company_name,
+          title: r.title,
+          location: r.location,
+          applyUrl: r.apply_url,
+          sourceId: r.source_id,
+          postedAt: r.posted_at,
+        });
+      }
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
   }
 
   const matchedJobs: HireDoorDiscoveryResult['matchedJobs'] = [];
   const unresolvedSample: HireDoorDiscoveryResult['unresolvedSample'] = [];
+  const allUnresolved: HireDoorDiscoveryResult['unresolvedSample'] = [];
   let unresolved = 0;
   let rejected = 0;
 
@@ -263,30 +274,30 @@ export async function runHireDoorPublicDiscovery(maxLeads = 500): Promise<HireDo
       });
     } else {
       unresolved += 1;
-      if (unresolvedSample.length < 15) {
-        unresolvedSample.push({
-          companyName,
-          title,
-          experienceLevel: meta.experienceLevel,
-          postedAt,
-          reason: ev.reason,
-        });
-      }
+      const entry = {
+        companyName,
+        title,
+        experienceLevel: meta.experienceLevel,
+        postedAt,
+        reason: ev.reason,
+      };
+      allUnresolved.push(entry);
+      if (unresolvedSample.length < 25) unresolvedSample.push(entry);
     }
   }
 
   emitScanLog({
     sourceId: SOURCE_ID,
     sourceName: SOURCE_NAME,
-    message: `Discovered: ${rawCards.length} | Matched official ATS: ${matchedJobs.length} | Unresolved: ${unresolved} | Rejected: ${rejected}`,
+    message: `Discovered: ${rawCards.length} | Catalog checked: ${catalogJobs.length} | Matched official ATS: ${matchedJobs.length} | Unresolved: ${unresolved} | Rejected: ${rejected}`,
   });
 
-  // Persist unresolved leads separately so they can be auto-resolved as ATS coverage grows
+  // Persist ALL unresolved leads separately so they can be auto-resolved as ATS coverage grows
   try {
     mkdirSync(dirname(UNRESOLVED_QUEUE_PATH), { recursive: true });
     writeFileSync(
       UNRESOLVED_QUEUE_PATH,
-      JSON.stringify({ checkedAt, totalUnresolved: unresolved, leads: unresolvedSample }, null, 2),
+      JSON.stringify({ checkedAt, totalUnresolved: unresolved, leads: allUnresolved }, null, 2),
     );
   } catch {
     // Non-fatal in read-only environments

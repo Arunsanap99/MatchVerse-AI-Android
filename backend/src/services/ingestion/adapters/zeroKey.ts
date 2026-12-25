@@ -33,7 +33,7 @@ function extractXmlTag(block: string, tag: string): string | null {
   return match ? match[1].trim() : null;
 }
 
-function parseRssItems(xml: string, sourceId: string, maxItems = 100): RawJobCandidate[] {
+function parseRssItems(xml: string, sourceId: string, maxItems = 200): RawJobCandidate[] {
   const items = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
   return items.slice(0, maxItems).map((item) => {
     const rawTitle = extractXmlTag(item, 'title') ?? '';
@@ -71,7 +71,7 @@ function parseRssItems(xml: string, sourceId: string, maxItems = 100): RawJobCan
 
 export async function fetchRemotive(): Promise<RawJobCandidate[]> {
   const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
-    'https://remotive.com/api/remote-jobs?limit=50'
+    'https://remotive.com/api/remote-jobs?limit=250'
   );
   return (data.jobs ?? []).map((j) => ({
     sourceId: 'remotive',
@@ -112,7 +112,7 @@ export async function fetchArbeitnow(): Promise<RawJobCandidate[]> {
 export async function fetchHimalayas(): Promise<RawJobCandidate[]> {
   const collected: RawJobCandidate[] = [];
   const seen = new Set<string>();
-  for (let offset = 0; offset < 200; offset += 20) {
+  for (let offset = 0; offset < 400; offset += 20) {
     const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
       `https://himalayas.app/jobs/api?limit=20&offset=${offset}`
     );
