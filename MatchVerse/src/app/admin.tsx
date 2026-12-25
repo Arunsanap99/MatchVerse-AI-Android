@@ -118,6 +118,8 @@ function Panel({ section }: { section?: Section }) {
     [busy, wait] = useState(true);
   const [action, edit] = useState<Action>(),
     [values, form] = useState<Record<string, string>>({}),
+    [pendingConfirm, setPendingConfirm] = useState<{ a: Action; subject: string; v: Record<string, string> } | null>(null),
+    [statusDialog, setStatusDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null),
     [saving, save] = useState(false);
   const serial = useRef(0),
     lock = useRef(false);
@@ -218,43 +220,44 @@ function Panel({ section }: { section?: Section }) {
   );
   const max = Math.max(1, ...rows.map((r) => r.metric || 0));
   function confirm(a: Action, subject: string, v: Record<string, string>) {
-    Alert.alert(
-      a.label + '?',
-      subject +
-        '\n' +
-        (a.secret ? 'Save encrypted credentials on the server?' : Object.values(v).join('\n').slice(0, 600)) +
-        (a.route === 'content/announcements' ? '\nSend to all eligible users?' : ''),
-      [
-        { text: 'Cancel' },
-        {
-          text: 'Confirm',
-          onPress: async () => {
-            if (lock.current) return;
-            lock.current = true;
-            save(true);
-            try {
-              if (a.body?.id === 'auto') a.body.id = (await request('request-id')).id;
-              const result = await execute(a, v);
-              edit(undefined);
-              form({});
-              if (a.route === 'email/verify') Alert.alert('SMTP', String(result.state));
-              else if (result.summary)
-                Alert.alert(
-                  'Verification',
-                  String(result.summary.liveOk) + ' verified of ' + result.summary.totalChecked,
-                );
-              else Alert.alert('Request accepted', a.label);
-              await refresh();
-            } catch (e) {
-              Alert.alert('Request failed', e instanceof Error ? e.message : 'Refresh to check status.');
-            } finally {
-              save(false);
-              lock.current = false;
-            }
-          },
-        },
-      ],
-    );
+    setPendingConfirm({ a, subject, v });
+  }
+  async function runConfirmed() {
+    if (!pendingConfirm || lock.current) return;
+    const { a, v } = pendingConfirm;
+    setPendingConfirm(null);
+    lock.current = true;
+    save(true);
+    try {
+      const normalized = { ...v };
+      for (const k of Object.keys(normalized)) {
+        if (k.endsWith('_at') && normalized[k]) {
+          const parsed = new Date(normalized[k].trim());
+          if (!Number.isNaN(parsed.getTime())) normalized[k] = parsed.toISOString();
+        }
+      }
+      if (a.body?.id === 'auto') a.body.id = (await request('request-id')).id;
+      const result = await execute(a, normalized);
+      edit(undefined);
+      form({});
+      if (a.route === 'email/verify') setStatusDialog({ title: 'SMTP Status', body: String(result.state) });
+      else if (result.summary)
+        setStatusDialog({
+          title: 'Official Links Verified',
+          body: String(result.summary.liveOk) + ' verified of ' + result.summary.totalChecked,
+        });
+      else setStatusDialog({ title: 'Action Completed', body: a.label });
+      await refresh();
+    } catch (e) {
+      setStatusDialog({
+        title: 'Request Failed',
+        body: e instanceof Error ? e.message : 'Refresh to check status.',
+        isError: true,
+      });
+    } finally {
+      save(false);
+      lock.current = false;
+    }
   }
   function open(a: Action, r: Row) {
     if (a.fields) {
@@ -493,15 +496,37 @@ function Panel({ section }: { section?: Section }) {
           >
             <Text style={s.title}>{action?.label}</Text>
             {action?.fields?.map((k) => (
-              <View key={k}>
+              <View key={k} style={{ gap: 6 }}>
                 <Text style={s.note}>
                   {k.replace(/_/g, ' ')}
                   {k.endsWith('_at')
-                    ? ' (ISO date and time)'
+                    ? ' (Pick preset or YYYY-MM-DD HH:mm)'
                     : k === 'priority' && section === 'tickets'
                       ? ' (normal, high, urgent)'
                       : ''}
                 </Text>
+                {k.endsWith('_at') && (
+                  <View style={s.row}>
+                    {[
+                      ['Now', 0],
+                      ['+7d', 7],
+                      ['+30d', 30],
+                      ['+90d', 90],
+                      ['+1yr', 365],
+                    ].map(([lbl, d]) => (
+                      <Pressable
+                        key={String(lbl)}
+                        style={s.chipBtn}
+                        onPress={() => {
+                          const iso = new Date(Date.now() + Number(d) * 86_400_000).toISOString();
+                          form((old) => ({ ...old, [k]: iso }));
+                        }}
+                      >
+                        <Text style={{ color: '#174eb8', fontSize: 12, fontWeight: '700' }}>{lbl}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                )}
                 <TextInput
                   style={s.input}
                   placeholder={
@@ -537,6 +562,34 @@ function Panel({ section }: { section?: Section }) {
             )}
           </ScrollView>
         </KeyboardAvoidingView>
+      </Modal>
+      <Modal transparent visible={!!pendingConfirm} animationType="fade" onRequestClose={() => setPendingConfirm(null)}>
+        <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'center', padding: 24 }}>
+          <View style={s.card}>
+            <Text style={s.title}>{pendingConfirm?.a.label}?</Text>
+            <Text style={s.note}>
+              {pendingConfirm?.a.secret
+                ? 'Save encrypted credentials on the server?'
+                : Object.entries(pendingConfirm?.v || {})
+                    .map(([k, val]) => `${k.replace(/_/g, ' ')}: ${val || '—'}`)
+                    .join('\n')
+                    .slice(0, 500) || pendingConfirm?.subject}
+            </Text>
+            <View style={s.row}>
+              {button('Cancel', () => setPendingConfirm(null))}
+              {button('Confirm', () => void runConfirmed(), true)}
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <Modal transparent visible={!!statusDialog} animationType="fade" onRequestClose={() => setStatusDialog(null)}>
+        <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'center', padding: 24 }}>
+          <View style={s.card}>
+            <Text style={[s.title, statusDialog?.isError && { color: '#991b1b' }]}>{statusDialog?.title}</Text>
+            <Text style={s.note}>{statusDialog?.body}</Text>
+            {button('OK', () => setStatusDialog(null), true)}
+          </View>
+        </View>
       </Modal>
     </>
   );
@@ -577,5 +630,13 @@ const s = StyleSheet.create({
     justifyContent: 'center',
   },
   selected: { backgroundColor: '#2563eb' },
+  chipBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
   error: { padding: 14, color: '#991b1b', backgroundColor: '#fee2e2', borderRadius: 12 },
 });

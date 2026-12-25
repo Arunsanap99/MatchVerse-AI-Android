@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
+  AppState,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   AlertTriangle,
   CheckCircle2,
+  Maximize2,
+  Minimize2,
   Play,
   RefreshCw,
   RotateCcw,
@@ -46,7 +50,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
   const [logQuery, setLogQuery] = useState('');
   const [clearedAfterId, setClearedAfterId] = useState(0);
+  const [terminalFull, setTerminalFull] = useState(false);
+  const [noticeDialog, setNoticeDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null);
   const logScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const fullScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const startedAtRef = useRef<number | null>(null);
 
   const loadAll = useCallback(async (quiet = false) => {
@@ -82,7 +89,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     void loadAll(false);
   }, [loadAll]);
 
-  // Fast 3s poll while scanning, 15s while idle
+  // Adaptive polling: 6s while scanning, 25s while idle; skip when app is backgrounded
   const isRunning = !!control && ['running', 'queued', 'verifying'].includes(String(control.phase));
   useEffect(() => {
     if (isRunning && !startedAtRef.current) startedAtRef.current = Date.now();
@@ -90,7 +97,9 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       startedAtRef.current = null;
       setElapsed(0);
     }
-    const pollTimer = setInterval(() => void loadAll(true), isRunning ? 3000 : 15000);
+    const pollTimer = setInterval(() => {
+      if (AppState.currentState === 'active') void loadAll(true);
+    }, isRunning ? 6000 : 25000);
     const clockTimer = isRunning
       ? setInterval(() => {
           if (startedAtRef.current) setElapsed(Math.floor((Date.now() - startedAtRef.current) / 1000));
@@ -126,27 +135,35 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
   async function runAction(key: string, label: string, path: string, method = 'POST', body?: Data) {
     setActionBusy(key);
+    if (['all', 'retry', 'hiredoor'].includes(key)) setTerminalFull(true);
     try {
       const res = await request(path, method, body);
       if (path === 'scans/revalidate' && res.summary) {
-        Alert.alert(
-          'Official Links Verified',
-          `${res.summary.liveOk} verified / ${res.summary.totalChecked} checked · ${res.summary.expiredDead} expired`,
-        );
+        setNoticeDialog({
+          title: 'Official Links Verified',
+          body: `${res.summary.liveOk} verified of ${res.summary.totalChecked} checked · ${res.summary.expiredDead} expired`,
+        });
       } else if (path === 'scans/expire') {
-        Alert.alert('Expiry Sweep Complete', `${res.expired ?? 0} stale jobs marked expired.`);
+        setNoticeDialog({
+          title: 'Expiry Sweep Complete',
+          body: `${res.expired ?? 0} stale jobs marked expired.`,
+        });
       } else if (path === 'hiredoor/discover') {
-        Alert.alert(
-          'HireDoor Public Discovery',
-          `Discovered: ${res.discovered ?? 0} · Official ATS matched: ${res.matched ?? 0} · Unresolved: ${res.unresolved ?? 0} · Rejected: ${res.rejected ?? 0}`,
-        );
-      } else {
-        Alert.alert('Action Accepted', label);
+        setNoticeDialog({
+          title: 'HireDoor Public Discovery',
+          body: `Discovered: ${res.discovered ?? 0} · Official ATS matched: ${res.matched ?? 0} · Unresolved: ${res.unresolved ?? 0} · Rejected: ${res.rejected ?? 0}`,
+        });
+      } else if (key !== 'all' && key !== 'retry') {
+        setNoticeDialog({ title: 'Action Accepted', body: label });
       }
       await loadAll(true);
       onChanged?.();
     } catch (e) {
-      Alert.alert('Action Failed', e instanceof Error ? e.message : 'Check connection and retry.');
+      setNoticeDialog({
+        title: 'Action Failed',
+        body: e instanceof Error ? e.message : 'Check connection and retry.',
+        isError: true,
+      });
     } finally {
       setActionBusy(null);
     }
@@ -337,6 +354,13 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           <Text style={st.termTitle}>Live Terminal ({logs.filter((e) => e.id > clearedAfterId).length})</Text>
           {busy && <ActivityIndicator size="small" color="#14b8a6" />}
           <Pressable
+            accessibilityLabel="Open full-screen terminal"
+            style={st.termChip}
+            onPress={() => setTerminalFull(true)}
+          >
+            <Maximize2 size={12} color="#99f6e4" />
+          </Pressable>
+          <Pressable
             accessibilityLabel={logPaused ? 'Resume auto-scroll' : 'Pause auto-scroll'}
             style={st.termChip}
             onPress={() => setLogPaused((p) => !p)}
@@ -421,6 +445,131 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           })()}
         </ScrollView>
       </View>
+
+      {/* Full-Screen Live Terminal Modal */}
+      <Modal visible={terminalFull} animationType="slide" onRequestClose={() => setTerminalFull(false)}>
+        <SafeAreaView style={st.fullWrap}>
+          <View style={st.fullBar}>
+            <Terminal size={18} color="#14b8a6" />
+            <View style={{ flex: 1 }}>
+              <Text style={st.fullTitle}>
+                Live Scraping Terminal · {String(control?.phase || 'idle').toUpperCase()}
+              </Text>
+              <Text style={st.fullSub}>
+                {control?.current_source
+                  ? `${control.current_source} (${control.completed}/${control.total}) · ${elapsed}s`
+                  : `${sourceStats.enabled}/${sourceStats.total} sources · Fetched ${totFetched} · Inserted ${totInserted} · Dupes ${totDupes}`}
+              </Text>
+            </View>
+            {isRunning && (
+              <Pressable
+                disabled={!!actionBusy || !!control?.stop_requested}
+                style={[st.termChip, { backgroundColor: COLORS.redText }]}
+                onPress={() => void runAction('stop', 'Stopping after current source', 'scans/stop')}
+              >
+                <Text style={[st.termChipTxt, { color: 'white' }]}>
+                  {control?.stop_requested ? 'Stopping…' : 'Stop'}
+                </Text>
+              </Pressable>
+            )}
+            <Pressable
+              accessibilityLabel="Minimize terminal"
+              style={st.termChip}
+              onPress={() => setTerminalFull(false)}
+            >
+              <Minimize2 size={14} color="#99f6e4" />
+            </Pressable>
+          </View>
+          <View style={st.progressTrack}>
+            <View style={[st.progressFill, { width: `${progress}%` as `${number}%` }]} />
+          </View>
+          <View style={st.termControls}>
+            <TextInput
+              style={st.termSearch}
+              value={logQuery}
+              onChangeText={setLogQuery}
+              placeholder="Search logs, sources or errors"
+              placeholderTextColor="#64748b"
+            />
+            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              {(['all', 'info', 'warn', 'error'] as const).map((lvl) => (
+                <Pressable
+                  key={lvl}
+                  style={[st.termChip, logLevel === lvl && { backgroundColor: COLORS.teal }]}
+                  onPress={() => setLogLevel(lvl)}
+                >
+                  <Text style={[st.termChipTxt, logLevel === lvl && { color: COLORS.navy }]}>
+                    {lvl.toUpperCase()}
+                  </Text>
+                </Pressable>
+              ))}
+              <Pressable style={st.termChip} onPress={() => setLogPaused((p) => !p)}>
+                <Text style={st.termChipTxt}>{logPaused ? 'Resume' : 'Pause'}</Text>
+              </Pressable>
+              <Pressable
+                style={st.termChip}
+                onPress={() => setClearedAfterId(logs[logs.length - 1]?.id ?? clearedAfterId)}
+              >
+                <Text style={st.termChipTxt}>Clear</Text>
+              </Pressable>
+            </View>
+          </View>
+          <ScrollView
+            ref={fullScrollRef}
+            style={{ flex: 1, paddingHorizontal: 12, paddingVertical: 10 }}
+            onContentSizeChange={() => {
+              if (!logPaused) fullScrollRef.current?.scrollToEnd({ animated: false });
+            }}
+          >
+            {logs
+              .filter(
+                (e) =>
+                  e.id > clearedAfterId &&
+                  (logLevel === 'all' || e.level === logLevel) &&
+                  (!logQuery.trim() ||
+                    `${e.sourceName} ${e.sourceId} ${e.message}`
+                      .toLowerCase()
+                      .includes(logQuery.trim().toLowerCase())),
+              )
+              .slice(-200)
+              .map((entry) => (
+                <Text
+                  key={entry.id}
+                  selectable
+                  style={[
+                    st.termLine,
+                    {
+                      color:
+                        entry.level === 'error'
+                          ? '#fca5a5'
+                          : entry.level === 'warn'
+                            ? '#fcd34d'
+                            : '#a7f3d0',
+                    },
+                  ]}
+                >
+                  [{new Date(entry.timestamp).toTimeString().slice(0, 8)}] [{entry.sourceName}]
+                  {entry.scanRunId ? ` [scan:${entry.scanRunId.slice(0, 8)}]` : ''} {entry.message}
+                </Text>
+              ))}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Branded Status Dialog */}
+      <Modal transparent visible={!!noticeDialog} animationType="fade" onRequestClose={() => setNoticeDialog(null)}>
+        <View style={st.modalOverlay}>
+          <View style={st.modalCard}>
+            <Text style={[st.modalTitle, noticeDialog?.isError && { color: COLORS.redText }]}>
+              {noticeDialog?.title}
+            </Text>
+            <Text style={st.modalBody}>{noticeDialog?.body}</Text>
+            <Pressable style={st.modalBtn} onPress={() => setNoticeDialog(null)}>
+              <Text style={st.modalBtnTxt}>OK</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -552,4 +701,39 @@ const st = StyleSheet.create({
     lineHeight: 16.5,
     marginBottom: 2,
   },
+  fullWrap: { flex: 1, backgroundColor: '#09111f' },
+  fullBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: COLORS.navy,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.navyMuted,
+  },
+  fullTitle: { color: 'white', fontSize: 14, fontWeight: '800' },
+  fullSub: { color: '#94a3b8', fontSize: 11.5, marginTop: 2 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: '#0f172a88',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    backgroundColor: COLORS.white,
+    borderRadius: 18,
+    padding: 20,
+    gap: 12,
+  },
+  modalTitle: { color: COLORS.navy, fontSize: 17, fontWeight: '800' },
+  modalBody: { color: COLORS.slateText, fontSize: 14, lineHeight: 20 },
+  modalBtn: {
+    backgroundColor: COLORS.blue,
+    borderRadius: 11,
+    paddingVertical: 11,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  modalBtnTxt: { color: 'white', fontWeight: '700', fontSize: 14 },
 });

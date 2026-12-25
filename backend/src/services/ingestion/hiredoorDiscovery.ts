@@ -70,10 +70,45 @@ async function checkHireDoorRobots(): Promise<boolean> {
   }
 }
 
+async function fetchHireDoorSsrFallback(maxLeads: number): Promise<{
+  httpStatus: number | null;
+  cards: Array<{ href: string; lines: string[] }>;
+}> {
+  const res = await fetch(PUBLIC_URL, {
+    headers: { 'User-Agent': 'MatchVerse-Bot/0.1' },
+    signal: AbortSignal.timeout(12_000),
+  });
+  const httpStatus = res.status;
+  if (!res.ok) return { httpStatus, cards: [] };
+  const html = await res.text();
+  const anchors = [
+    ...html.matchAll(/<a\b[^>]*href=["'](\/jobs\/[^"'?#]+)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi),
+  ];
+  const cards: Array<{ href: string; lines: string[] }> = [];
+  const seen = new Set<string>();
+  for (const m of anchors) {
+    const href = m[1];
+    const slug = href.replace(/^\/jobs\//, '');
+    if (!slug || slug.includes('/') || slug.length < 14 || seen.has(href)) continue;
+    const lines = m[2]
+      .replace(/<[^>]+>/g, '\n')
+      .split(/\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (lines.length >= 2) {
+      seen.add(href);
+      cards.push({ href, lines: lines.slice(0, 8) });
+      if (cards.length >= maxLeads) break;
+    }
+  }
+  return { httpStatus, cards };
+}
+
 /**
  * Permitted public-only HireDoor discovery runner.
  * - Checks robots.txt first.
  * - Uses headless Chromium with no login, no cookies, no credentials.
+ * - Falls back to lightweight HTTP SSR discovery if Chromium is unavailable on the host.
  * - Aborts on CAPTCHA, authwall, or anti-bot challenges.
  * - Resolves discovered leads ONLY to verified official employer/ATS URLs
  *   already present in MatchVerse's Supabase catalog (confidence >= 75).
@@ -111,7 +146,11 @@ export async function runHireDoorPublicDiscovery(maxLeads = 2000): Promise<HireD
   let rawCards: Array<{ href: string; lines: string[] }> = [];
 
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({
+      headless: true,
+      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+      timeout: 15_000,
+    });
     const ctx = await browser.newContext({ userAgent: 'MatchVerse-Bot/0.1' });
     await ctx.route('**/*', (route) => {
       const type = route.request().resourceType();
@@ -210,6 +249,16 @@ export async function runHireDoorPublicDiscovery(maxLeads = 2000): Promise<HireD
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       await page.waitForTimeout(650);
     }
+  } catch (browserErr) {
+    emitScanLog({
+      sourceId: SOURCE_ID,
+      sourceName: SOURCE_NAME,
+      level: 'warn',
+      message: `Chromium unavailable on host (${browserErr instanceof Error ? browserErr.message.slice(0, 80) : 'launch error'}) — using lightweight SSR discovery`,
+    });
+    const fallback = await fetchHireDoorSsrFallback(maxLeads);
+    httpStatus = fallback.httpStatus;
+    rawCards = fallback.cards;
   } finally {
     await browser?.close().catch(() => {});
   }

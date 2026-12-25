@@ -39,7 +39,17 @@ export type Action = {
   kind?: string;
 };
 export type Row = { title: string; info: string; actions: Action[]; metric?: number };
-export async function request(path: string, method = 'GET', body?: Data, retried = false): Promise<Data> {
+const inflightGets = new Map<string, Promise<Data>>();
+const getCache = new Map<string, { data: Data; expiresAt: number }>();
+const GET_CACHE_TTL_MS = 4_000;
+
+async function performRequest(
+  path: string,
+  method: string,
+  body?: Data,
+  retriedAuth = false,
+  rateRetry = 0,
+): Promise<Data> {
   if (!isAdminApiConfigured)
     throw Error('Admin HTTPS endpoint missing (set EXPO_PUBLIC_ADMIN_API in build .env).');
   const token = await getAccessToken();
@@ -64,9 +74,15 @@ export async function request(path: string, method = 'GET', body?: Data, retried
           '. Check your internet connection and backend service status. Refresh before retrying a change.',
       );
     });
-    if (res.status === 401 && !retried) {
+    if (res.status === 401 && !retriedAuth) {
       const fresh = await getAccessToken(true);
-      if (fresh) return request(path, method, body, true);
+      if (fresh) return performRequest(path, method, body, true, rateRetry);
+    }
+    if (res.status === 429 && rateRetry < 2) {
+      const retryAfterSec = Number(res.headers.get('Retry-After')) || 0;
+      const delayMs = Math.min(8000, Math.max(1200, retryAfterSec * 1000 || 1500 * 2 ** rateRetry));
+      await new Promise((r) => setTimeout(r, delayMs));
+      return performRequest(path, method, body, retriedAuth, rateRetry + 1);
     }
     const result = await res.json().catch(() => null);
     if (!res.ok || !result)
@@ -91,6 +107,27 @@ export async function request(path: string, method = 'GET', body?: Data, retried
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function request(path: string, method = 'GET', body?: Data): Promise<Data> {
+  if (method === 'GET') {
+    const cached = getCache.get(path);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    const existing = inflightGets.get(path);
+    if (existing) return existing;
+    const task = performRequest(path, 'GET')
+      .then((data) => {
+        getCache.set(path, { data, expiresAt: Date.now() + GET_CACHE_TTL_MS });
+        return data;
+      })
+      .finally(() => {
+        inflightGets.delete(path);
+      });
+    inflightGets.set(path, task);
+    return task;
+  }
+  getCache.clear();
+  return performRequest(path, method, body);
 }
 export function visible(permissions: string[], right: string) {
   return right === 'permissions' || permissions.includes('*') || permissions.includes(right);
