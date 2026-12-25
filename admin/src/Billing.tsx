@@ -269,7 +269,7 @@ export function Billing() {
             >
               <label>
                 Name
-                <input name="name" required maxLength={100} defaultValue={edit?.name} />
+                <input name="name" required maxLength={100} placeholder="e.g. MatchVerse Pro Monthly" defaultValue={edit?.name} />
               </label>
               {kind === 'plan' ? (
                 <>
@@ -290,6 +290,7 @@ export function Billing() {
                       max="1000000"
                       step="0.01"
                       required
+                      placeholder="e.g. 299"
                       defaultValue={edit ? edit.amount_minor / 100 : undefined}
                     />
                   </label>
@@ -318,6 +319,7 @@ export function Billing() {
                         max="365"
                         required
                         name="days"
+                        placeholder="e.g. 7"
                         defaultValue={edit?.trial_days || 7}
                       />
                     </label>
@@ -330,6 +332,7 @@ export function Billing() {
                         min="1"
                         max="100"
                         required
+                        placeholder="e.g. 20"
                         defaultValue={edit?.discount_percent}
                       />
                     </label>
@@ -342,6 +345,7 @@ export function Billing() {
                           name="code"
                           required
                           pattern="[A-Za-z0-9_\-]{4,32}"
+                          placeholder="e.g. WELCOME20"
                           defaultValue={edit?.code}
                         />
                       </label>

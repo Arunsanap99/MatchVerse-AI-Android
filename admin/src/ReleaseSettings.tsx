@@ -16,8 +16,8 @@ export function ReleaseSettings(){
  <a href={'mailto:'+email+'?subject=MatchVerse%20Support'}>{email}</a>
  <button onClick={()=>void navigator.clipboard.writeText(email).then(()=>report('Copied')).catch(()=>report('Copy unavailable'))}>Copy Email</button>
  <form onSubmit={e=>{e.preventDefault();void save('/support',{email:new FormData(e.currentTarget).get('email')})}}>
- <input key={email} name="email" aria-label="Support email" type="email" defaultValue={email} required/><button>Save contact</button></form>
+ <input key={email} name="email" aria-label="Support email" type="email" placeholder="matchverseai.support@gmail.com" defaultValue={email} required/><button>Save contact</button></form>
  <details><summary>New APK draft</summary><form onSubmit={e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget));void save('',{...data,code:Number(data.code),minimum:Number(data.minimum)})}}>
- {['version','code','minimum','url','sha256','notes'].map(name=><label key={name}>{name}<input name={name} required/></label>)}<button>Save draft</button></form></details>
+ {([['version','e.g. 1.0.1'],['code','e.g. 3'],['minimum','e.g. 1'],['url','https://github.com/.../app.apk'],['sha256','64-character SHA-256 hex'],['notes','Release changelog notes']] as const).map(([name,ph])=><label key={name}>{name}<input name={name} placeholder={ph} required/></label>)}<button>Save draft</button></form></details>
  {items.map(i=><p key={i.code}>{i.version} ({i.code}) {i.enabled?'Available':'Draft'}</p>)}<p role="status">{status}</p></section>
 }

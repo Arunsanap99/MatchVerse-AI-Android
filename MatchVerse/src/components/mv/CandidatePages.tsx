@@ -116,7 +116,7 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
     return r.data || {};
   });
   const [form, set] = useState<Record<string, string>>({});
-  const field = (key: string, name: string, initial: unknown, multi = false) => {
+  const field = (key: string, name: string, initial: unknown, multi = false, placeholder?: string) => {
     const v = Array.isArray(initial)
       ? initial
           .map((x) => (typeof x === 'string' ? x : Object.values(x).join(' - ')))
@@ -128,6 +128,8 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
         <TextInput
           accessibilityLabel={name}
           multiline={multi}
+          placeholder={placeholder ?? `Enter ${name.toLowerCase()}`}
+          placeholderTextColor="#94A3B8"
           style={[card, { padding: 11, minHeight: multi ? 95 : 46, color: '#0f172a' }]}
           value={form[key] ?? v}
           onChangeText={(t) => set({ ...form, [key]: t })}
@@ -231,9 +233,9 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
               </View>
               <View style={card}>
                 {title('Basic Information')}
-                {field('full_name', 'Full Name', profile?.full_name)}
-                {field('headline', 'Professional Headline', value.headline ?? profile?.headline)}
-                {field('location', 'Location', value.location ?? profile?.location)}
+                {field('full_name', 'Full Name', profile?.full_name, false, 'e.g. Arun Sanap')}
+                {field('headline', 'Professional Headline', value.headline ?? profile?.headline, false, 'e.g. Software Engineer · React & Node.js')}
+                {field('location', 'Location', value.location ?? profile?.location, false, 'e.g. Bengaluru, India')}
               </View>
               <View style={card}>
                 {title('Contact Details')}
@@ -241,11 +243,11 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
                 <Text selectable style={ui.field}>
                   {profile?.email}
                 </Text>
-                {field('phone', 'Phone Number', profile?.phone)}
+                {field('phone', 'Phone Number', profile?.phone, false, 'e.g. +91 98765 43210')}
               </View>
               <View style={card}>
                 {title('About / Bio')}
-                {field('summary', 'Professional summary', value.summary, true)}
+                {field('summary', 'Professional summary', value.summary, true, 'Write a short summary of your skills, projects, and target roles...')}
               </View>
             </>
           ) : mode === 'skills' ? (
@@ -255,7 +257,7 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
               <View style={ui.row}>
                 <TextInput
                   style={[ui.field, { flex: 1 }]}
-                  placeholder="Add a skill"
+                  placeholder="e.g. React, Python, Java"
                   value={skill}
                   onChangeText={add}
                 />
@@ -312,12 +314,12 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
               <Text style={ui.muted}>Keep your work history up to date for more accurate matches.</Text>
               <View style={card}>
                 {title('Work Experience')}
-                {field('experience_years', 'Years of experience', value.experience_years ?? 0)}
-                {field('experience', 'Company, role and dates per line', value.experience, true)}
+                {field('experience_years', 'Years of experience', value.experience_years ?? 0, false, '0')}
+                {field('experience', 'Company, role and dates per line', value.experience, true, 'e.g. Acme Labs - SDE Intern - 2025 to 2026')}
               </View>
               <View style={card}>
                 {title('Education')}
-                {field('education', 'Degree, institute and graduation year per line', value.education, true)}
+                {field('education', 'Degree, institute and graduation year per line', value.education, true, 'e.g. B.Tech CS, Pune University, 2026')}
               </View>
             </>
           ) : (
@@ -346,7 +348,7 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
                 {toggle('email_support', 'Support requests and replies')}
                 {toggle('email_jobs', 'Job matches')}
                 {toggle('email_interviews', 'Interview reminders')}
-                {field('minimum_score', 'Minimum match score', value.minimum_score ?? 65)}
+                {field('minimum_score', 'Minimum match score', value.minimum_score ?? 65, false, 'e.g. 65')}
                 {btn('Enable device notifications', async () => {
                   try {
                     const token = await registerExpoPushToken(uid);
@@ -1059,7 +1061,7 @@ export function Inbox() {
         style={ui.field}
         value={q}
         onChangeText={search}
-        placeholder="Search recruiters or companies..."
+        placeholder="Search conversations"
       />
       <Choices labels={['All', 'Unread (0)', 'Interviews (0)']} index={tab} onChange={pick} />
       <View style={card}>

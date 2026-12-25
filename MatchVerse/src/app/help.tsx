@@ -57,7 +57,7 @@ export default function HelpCenterScreen() {
               setQuery(v);
               setOpenIdx(null);
             }}
-            placeholder="Search FAQs, guides, and topics..."
+            placeholder="Search help articles"
             placeholderTextColor="#94A3B8"
           />
         </View>

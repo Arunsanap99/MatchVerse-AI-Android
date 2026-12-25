@@ -52,7 +52,7 @@ export default function JobSearchScreen() {
             style={styles.input}
             value={query}
             onChangeText={setQuery}
-            placeholder="Search jobs, skills, or companies..."
+            placeholder="Search jobs, skills or companies"
             placeholderTextColor="#94A3B8"
             returnKeyType="search"
             onSubmitEditing={() => submitSearch(query)}

@@ -103,7 +103,7 @@ export default function Jobs() {
         </View>
         <TextInput
           style={ui.field}
-          placeholder="Role, skills or company"
+          placeholder="Search jobs, skills or companies"
           value={q}
           onChangeText={type}
           returnKeyType="search"
@@ -133,13 +133,13 @@ export default function Jobs() {
             <View style={ui.row}>
               <TextInput
                 style={[ui.field, { flex: 1 }]}
-                placeholder="Location"
+                placeholder="Enter city or location"
                 value={location}
                 onChangeText={city}
               />
               <TextInput
                 style={[ui.field, { flex: 1 }]}
-                placeholder="Company"
+                placeholder="Search companies"
                 value={company}
                 onChangeText={employer}
               />

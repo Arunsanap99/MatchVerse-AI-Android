@@ -47,11 +47,11 @@ export function Intelligence() {
     >
       <label>
         Topic
-        <input name="topic" required minLength={2} maxLength={90} defaultValue={note?.topic} />
+        <input name="topic" required minLength={2} maxLength={90} placeholder="e.g. Resume formatting tips" defaultValue={note?.topic} />
       </label>
       <label>
         Verified guidance
-        <textarea name="answer" rows={4} required minLength={5} maxLength={700} defaultValue={note?.answer} />
+        <textarea name="answer" rows={4} required minLength={5} maxLength={700} placeholder="Write verified career guidance for Matchy AI..." defaultValue={note?.answer} />
       </label>
       <label>
         <input type="checkbox" name="enabled" defaultChecked={note?.enabled} /> Published to Matchy
@@ -84,6 +84,7 @@ export function Intelligence() {
                   required
                   min={10}
                   max={95}
+                  placeholder="e.g. 65"
                   defaultValue={rows.settings.gap_threshold}
                 />
               </label>

@@ -285,7 +285,7 @@ export default function AuthScreen() {
               <TextInput
                 accessibilityLabel="Signup verification code"
                 style={styles.inputRow}
-                placeholder="6-digit verification code"
+                placeholder="Enter 6-digit verification code"
                 textContentType="oneTimeCode"
                 autoComplete="one-time-code"
                 importantForAutofill="yes"
@@ -351,7 +351,7 @@ export default function AuthScreen() {
                     keyboardType="email-address"
                     autoCapitalize="none"
                     autoComplete="email"
-                    placeholder="you@example.com"
+                    placeholder="Enter your email address"
                     placeholderTextColor="#94A3B8"
                   />
                 </View>
@@ -367,7 +367,7 @@ export default function AuthScreen() {
                       value={phone}
                       onChangeText={setPhone}
                       keyboardType="phone-pad"
-                      placeholder="+1 (415) 555-0192"
+                      placeholder="e.g. +91 98765 43210"
                       placeholderTextColor="#94A3B8"
                     />
                   </View>

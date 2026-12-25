@@ -197,7 +197,7 @@ export default function ForgotPasswordScreen() {
                   }}
                   keyboardType="email-address"
                   autoCapitalize="none"
-                  placeholder="you@example.com"
+                  placeholder="Enter your email address"
                   placeholderTextColor="#94A3B8"
                 />
               </View>
@@ -296,7 +296,7 @@ export default function ForgotPasswordScreen() {
               onChangeText={setConfirmPwd}
               secureTextEntry={!showPwd}
               autoCapitalize="none"
-              placeholder="Confirm new password"
+              placeholder="Re-enter your password"
               placeholderTextColor="#94A3B8"
             />
           </View>

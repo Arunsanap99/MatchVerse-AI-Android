@@ -102,19 +102,19 @@ export function Content() {
     >
       <label>
         Title
-        <input name="title" required maxLength={80} defaultValue={b?.title} />
+        <input name="title" required maxLength={80} placeholder="Enter banner headline" defaultValue={b?.title} />
       </label>
       <label>
         Description
-        <textarea name="body" required maxLength={350} defaultValue={b?.body} />
+        <textarea name="body" required maxLength={350} placeholder="Enter short campaign description..." defaultValue={b?.body} />
       </label>
       <label>
         Button
-        <input required name="cta" defaultValue={b?.cta || 'Explore'} />
+        <input required name="cta" placeholder="e.g. Explore" defaultValue={b?.cta || 'Explore'} />
       </label>
       <label>
         Destination URL (HTTPS)
-        <input required type="url" name="url" defaultValue={b?.destination || ''} />
+        <input required type="url" name="url" placeholder="https://example.com" defaultValue={b?.destination || ''} />
       </label>
       <label>
         Design
@@ -153,11 +153,11 @@ export function Content() {
       </fieldset>
       <label>
         Priority (highest first)
-        <input required type="number" min="0" max="999" name="priority" defaultValue={b?.priority ?? 0} />
+        <input required type="number" min="0" max="999" name="priority" placeholder="e.g. 10" defaultValue={b?.priority ?? 0} />
       </label>
       <label>
         Seconds per slide
-        <input required type="number" min="2" max="60" name="duration" defaultValue={b?.duration ?? 5} />
+        <input required type="number" min="2" max="60" name="duration" placeholder="e.g. 5" defaultValue={b?.duration ?? 5} />
       </label>
       <label>
         Starts locally
@@ -248,11 +248,11 @@ export function Content() {
         >
           <label>
             Subject
-            <input name="title" required maxLength={90} />
+            <input name="title" required maxLength={90} placeholder="Enter announcement subject" />
           </label>
           <label>
             Message
-            <textarea name="body" required maxLength={400} />
+            <textarea name="body" required maxLength={400} placeholder="Write the announcement message..." />
           </label>
           <button className="btn btn-primary">Review and send</button>
         </form>
@@ -291,11 +291,11 @@ export function Content() {
             >
               <label>
                 Location
-                <input name="location" defaultValue={c.location || ''} />
+                <input name="location" placeholder="e.g. Bengaluru, India" defaultValue={c.location || ''} />
               </label>
               <label>
                 Industry
-                <input name="industry" defaultValue={c.industry || ''} />
+                <input name="industry" placeholder="e.g. Software & AI" defaultValue={c.industry || ''} />
               </label>
               <button className="btn btn-primary">Save company</button>
             </form>

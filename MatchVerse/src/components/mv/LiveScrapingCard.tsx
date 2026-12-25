@@ -356,7 +356,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             style={st.termSearch}
             value={logQuery}
             onChangeText={setLogQuery}
-            placeholder="Filter logs by source or keyword..."
+            placeholder="Search logs, sources or errors"
             placeholderTextColor="#64748b"
           />
           <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>

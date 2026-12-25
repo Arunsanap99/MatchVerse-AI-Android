@@ -555,7 +555,7 @@ function DashboardView() {
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
                   <input
-                    placeholder="Filter terminal logs by source or keyword..."
+                    placeholder="Search logs, sources or errors"
                     aria-label="Filter terminal logs"
                     value={logQuery}
                     onChange={(e) => setLogQuery(e.target.value)}
@@ -666,7 +666,7 @@ function DashboardView() {
                   }}
                 >
                   <input
-                    placeholder="Filter by source name or ID" aria-label="Search sources"
+                    placeholder="Search scraping sources" aria-label="Search sources"
                     value={filter}
                     onChange={(e) => filterBy(e.target.value)}
                   />
@@ -723,6 +723,7 @@ function DashboardView() {
                           name="minutes"
                           min="15"
                           max="1440"
+                          placeholder="180"
                           defaultValue={control.minutes}
                         />{' '}
                         minutes <button>Save schedule</button>
@@ -977,7 +978,7 @@ function DashboardView() {
                     border: '1px solid var(--mv-border)',
                     minWidth: 220,
                   }}
-                  placeholder="Search job title..."
+                  placeholder="Search jobs by title or company"
                   value={jobQuery}
                   onChange={(e) => {
                     setPage(0);
@@ -1030,7 +1031,7 @@ function DashboardView() {
                     <tbody>
                       {jobs.map((job) => (
                         <tr key={job.id}>
-                          <td data-label="Title"><details><summary>Edit details</summary><form onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{await fetchJson('/api/v1/admin/content/jobs/'+job.id,{method:'PUT',body:{salary_text:f.get('salary'),location:f.get('location')}});setNotice('Job updated');await loadJobs()}catch(e){setError((e as Error).message)}}}><label>Location<input name="location" defaultValue={job.location||''}/></label><label>Pay as listed<input name="salary" defaultValue={job.salary_text||''}/></label><button>Save job</button></form></details>
+                          <td data-label="Title"><details><summary>Edit details</summary><form onSubmit={async e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{await fetchJson('/api/v1/admin/content/jobs/'+job.id,{method:'PUT',body:{salary_text:f.get('salary'),location:f.get('location')}});setNotice('Job updated');await loadJobs()}catch(e){setError((e as Error).message)}}}><label>Location<input name="location" placeholder="e.g. Bengaluru, India" defaultValue={job.location||''}/></label><label>Pay as listed<input name="salary" placeholder="e.g. ₹8L - ₹12L/yr" defaultValue={job.salary_text||''}/></label><button>Save job</button></form></details>
                             <div style={{ fontWeight: 600 }}>{job.title}</div>
                             <div className="muted" style={{ fontSize: 11.5 }}>
                               {job.remote ? 'Remote' : job.location || 'Unspecified'}
@@ -1097,7 +1098,7 @@ function DashboardView() {
             <div className="card">
               <h2 style={{ fontSize: 15, marginTop: 0, marginBottom: 12 }}>Registered Accounts</h2>
               <form className="accountSearch" onSubmit={e=>{e.preventDefault();setUsersPage(0);applySearch(accountSearch.trim())}}>
-              <input aria-label="Search accounts" type="search" placeholder="Name or email" value={accountSearch} maxLength={90} onChange={e=>searchAccount(e.target.value)}/>
+              <input aria-label="Search accounts" type="search" placeholder="Search users by name or email" value={accountSearch} maxLength={90} onChange={e=>searchAccount(e.target.value)}/>
               <button className="btn btn-primary">Search</button><button type="button" className="btn btn-ghost" onClick={()=>{searchAccount('');applySearch('');setUsersPage(0)}}>Clear</button></form>
               <button disabled={loadingUsers||!usersPage} onClick={() => setUsersPage(usersPage - 1)}>
                 Previous
