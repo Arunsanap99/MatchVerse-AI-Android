@@ -17,6 +17,8 @@ export interface LinkedInCardInput {
   companyName: string;
   location?: string | null;
   postedRaw?: string | null;
+  salaryText?: string | null;
+  descriptionText?: string | null;
   href?: string | null;
 }
 
@@ -102,6 +104,71 @@ export function checkLinkedInAuthorization(): LinkedInAuthorizationStatus {
   };
 }
 
+const SKILL_KEYWORDS = [
+  'javascript',
+  'typescript',
+  'react',
+  'node.js',
+  'nodejs',
+  'python',
+  'java',
+  'go',
+  'sql',
+  'postgresql',
+  'aws',
+  'docker',
+  'kubernetes',
+  'figma',
+  'machine learning',
+  'pytorch',
+  'graphql',
+  'rest',
+  'redis',
+  'next.js',
+];
+
+export function extractSkillsFromText(text: string | null | undefined): string[] {
+  const lower = String(text ?? '').toLowerCase();
+  if (!lower) return [];
+  return SKILL_KEYWORDS.filter((kw) => new RegExp(`\\b${kw.replace(/[.+]/g, '\\$&')}\\b`, 'i').test(lower));
+}
+
+/**
+ * Extracts LinkedIn job cards from a Playwright Page and optionally clicks
+ * pagination ("See more jobs" / "Load more") buttons.
+ * Reusable for both authorized live sessions and local Chromium fixture tests.
+ */
+export async function extractLinkedInCardsFromPage(
+  page: import('playwright').Page,
+  maxLeads = 150,
+  maxClicks = 4,
+): Promise<LinkedInCardInput[]> {
+  for (let click = 0; click < maxClicks; click += 1) {
+    const count = await page.locator('.base-search-card').count();
+    if (count >= maxLeads) break;
+    const loadMore = page
+      .locator('button:has-text("See more jobs"), button:has-text("Load more"), button.infinite-scroller__show-more-button')
+      .first();
+    if ((await loadMore.count()) === 0 || !(await loadMore.isVisible().catch(() => false))) break;
+    await loadMore.click().catch(() => {});
+    await page.waitForTimeout(300);
+  }
+
+  const cards = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.base-search-card')).map((card) => ({
+      externalId: card.getAttribute('data-entity-urn') || null,
+      title: card.querySelector('.base-search-card__title')?.textContent?.trim() || '',
+      companyName: card.querySelector('.base-search-card__subtitle')?.textContent?.trim() || '',
+      location: card.querySelector('.job-search-card__location')?.textContent?.trim() || '',
+      postedRaw: card.querySelector('time')?.textContent?.trim() || '',
+      salaryText: card.querySelector('.job-search-card__salary-info')?.textContent?.trim() || null,
+      descriptionText: card.querySelector('.base-search-card__metadata')?.textContent?.trim() || null,
+      href: (card.querySelector('a.base-card__full-link') as HTMLAnchorElement | null)?.href || null,
+    })),
+  );
+  return cards.slice(0, maxLeads);
+}
+
 /**
  * Pure parser & normalizer for LinkedIn search cards (used by both the live
  * browser runner and deterministic unit/extraction tests).
@@ -114,6 +181,8 @@ export function parseLinkedInJobCards(cards: LinkedInCardInput[], nowMs = Date.n
     normalizedCompany: string;
     title: string;
     location: string;
+    salaryText: string | null;
+    skills: string[];
     postedAt: string | null;
     employmentType: string;
     workMode: 'remote' | 'hybrid' | 'onsite';
@@ -136,7 +205,12 @@ export function parseLinkedInJobCards(cards: LinkedInCardInput[], nowMs = Date.n
     seen.add(externalId);
 
     const postedAt = parseRelativePostedAt(c.postedRaw, nowMs);
-    const meta = classifyJobMetadata({ title, location });
+    const meta = classifyJobMetadata({
+      title,
+      location,
+      descriptionText: c.descriptionText ?? null,
+    });
+    const skills = extractSkillsFromText(`${title} ${c.descriptionText ?? ''}`);
     const sourceUrl =
       typeof c.href === 'string' && /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\/jobs\//i.test(c.href)
         ? c.href.split('?')[0]
@@ -148,6 +222,8 @@ export function parseLinkedInJobCards(cards: LinkedInCardInput[], nowMs = Date.n
       normalizedCompany,
       title,
       location,
+      salaryText: typeof c.salaryText === 'string' && c.salaryText.trim() ? c.salaryText.trim() : null,
+      skills,
       postedAt,
       employmentType: meta.employmentType,
       workMode: meta.workMode,
@@ -278,16 +354,7 @@ export async function runLinkedInDiscovery(
     }
 
     for (let step = 0; step < maxScrollSteps; step += 1) {
-      const batch = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('.base-search-card')).map((card) => ({
-          externalId: card.getAttribute('data-entity-urn') || null,
-          title: card.querySelector('.base-search-card__title')?.textContent?.trim() || '',
-          companyName: card.querySelector('.base-search-card__subtitle')?.textContent?.trim() || '',
-          location: card.querySelector('.job-search-card__location')?.textContent?.trim() || '',
-          postedRaw: card.querySelector('time')?.textContent?.trim() || '',
-          href: (card.querySelector('a.base-card__full-link') as HTMLAnchorElement | null)?.href || null,
-        })),
-      );
+      const batch = await extractLinkedInCardsFromPage(page, maxLeads, 1);
       if (batch.length >= maxLeads || (step > 0 && batch.length === rawCards.length)) {
         rawCards = batch.slice(0, maxLeads);
         break;
