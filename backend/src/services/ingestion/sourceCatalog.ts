@@ -41,9 +41,9 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'weworkremotely', name: 'We Work Remotely', kind: 'rss', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Official RSS feed; attribute WWR' },
   { id: 'workingnomads', name: 'Working Nomads', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Public exposed_jobs JSON feed' },
   { id: 'cryptojobslist', name: 'CryptoJobsList', kind: 'rss', group: 'zero_key', requiresKey: false, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'verify', accessNote: 'Live probe returned HTTP 403; do not bypass' },
-  { id: 'jobtech_sweden', name: 'JobTech Sweden (Platsbanken)', kind: 'govt_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'CC0 open API; live probe timed out (>15s)' },
-  { id: 'himalayas_search', name: 'Himalayas Search', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'yes', accessNote: 'Filtered search endpoint' },
-  { id: 'hackernews', name: 'Hacker News Who Is Hiring', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Official Algolia HN API; parses monthly Who Is Hiring thread' },
+  { id: 'jobtech_sweden', name: 'JobTech Sweden (Platsbanken)', kind: 'govt_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'CC0 open API; live-verified (18 inserted)' },
+  { id: 'himalayas_search', name: 'Himalayas Search', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Official filtered search endpoint; live-verified (17 inserted)' },
+  { id: 'hackernews', name: 'Hacker News Who Is Hiring', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Official Algolia HN API (author_whoishiring); live-verified (3 inserted)' },
   { id: 'otta', name: 'Otta (Welcome to the Jungle)', kind: 'public_api', group: 'zero_key', requiresKey: false, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'verify', accessNote: 'Check commercial redistribution ToS' },
 
   // --- 3B. Direct ATS Systems (34) ---
@@ -53,7 +53,7 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'workable', name: 'Workable ATS', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Verified live via Trexquant (4 India jobs)' },
   { id: 'smartrecruiters', name: 'SmartRecruiters ATS', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Verified live via Freshworks (26 India jobs)' },
   { id: 'workday', name: 'Workday CXS', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Public CXS JSON POST; needs tenant/site config' },
-  { id: 'recruitee', name: 'Recruitee', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Public offers JSON (some boards gated)' },
+  { id: 'recruitee', name: 'Recruitee', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Public offers JSON; live-verified via bunq (20 inserted)' },
   { id: 'personio', name: 'Personio', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Public XML feed per company slug' },
   { id: 'breezy', name: 'Breezy HR', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Public JSON feed per company slug' },
   { id: 'pinpoint', name: 'Pinpoint', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_unverified', permitsAutomatedFetch: 'yes', accessNote: 'Public postings.json per company slug' },
@@ -155,7 +155,7 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'simplyhired', name: 'SimplyHired', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'Indeed partner inventory' },
   { id: 'talent_com', name: 'Talent.com', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'requires_key', permitsAutomatedFetch: 'conditional', accessNote: 'Publisher API key required' },
   { id: 'ziprecruiter', name: 'ZipRecruiter', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'requires_key', permitsAutomatedFetch: 'conditional', accessNote: 'Publisher API key required' },
-  { id: 'jobspresso', name: 'Jobspresso', kind: 'aggregator_api', group: 'global_board', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'verify', accessNote: 'Verify RSS/partner access' },
+  { id: 'jobspresso', name: 'Jobspresso', kind: 'rss', group: 'global_board', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Official RSS feed; live-verified (20 inserted)' },
   { id: 'levelsfyi', name: 'Levels.fyi Jobs', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'No public API; partner only' },
   { id: 'seek', name: 'SEEK (AU/NZ)', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'Partner API only' },
   { id: 'bayt', name: 'Bayt (MENA)', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'Partner API only' },
@@ -166,7 +166,7 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'jobstreet', name: 'JobStreet (SEA)', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'SEEK group partner API' },
   { id: 'japandev', name: 'Wantedly / TokyoDev / Japan Dev', kind: 'aggregator_api', group: 'global_board', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'verify', accessNote: 'Check RSS/ToS' },
   { id: 'arcdev', name: 'Arc.dev / Turing / Toptal', kind: 'aggregator_api', group: 'global_board', requiresKey: true, integrationStatus: 'restricted_or_partner', permitsAutomatedFetch: 'no', accessNote: 'Partner only' },
-  { id: 'nodesk', name: 'NoDesk / DailyRemote / JustRemote', kind: 'rss', group: 'global_board', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'verify', accessNote: 'Verify RSS availability' },
+  { id: 'nodesk', name: 'NoDesk / DailyRemote / JustRemote', kind: 'rss', group: 'global_board', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Official NoDesk RSS feed; live-verified (10 inserted)' },
   { id: 'ai_jobs_net', name: 'AI-Jobs.net / MLJobs / ClimateBase', kind: 'aggregator_api', group: 'global_board', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'verify', accessNote: 'Verify public feeds/ToS' },
 
   // --- 3G. Direct Company Career Pages (universal JSON-LD / sitemap adapter) ---

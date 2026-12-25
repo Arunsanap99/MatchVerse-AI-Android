@@ -8,12 +8,20 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { fetchAtsBoard, type SupportedAtsType } from './adapters/ats.js';
 import {
+  API_KEY_SOURCE_IDS,
+  fetchApiKeySource,
+  type ApiKeySourceId,
+} from './adapters/apiKeySources.js';
+import {
   fetchArbeitnow,
   fetchCryptoJobsList,
   fetchHackerNewsWhoIsHiring,
   fetchHimalayas,
+  fetchHimalayasSearch,
   fetchJobicy,
+  fetchJobspresso,
   fetchJobTechSweden,
+  fetchNoDesk,
   fetchRemoteOk,
   fetchRemotive,
   fetchWeWorkRemotely,
@@ -40,11 +48,14 @@ const ZERO_KEY_FETCHERS: Record<string, () => Promise<RawJobCandidate[]>> = {
   remotive: fetchRemotive,
   arbeitnow: fetchArbeitnow,
   himalayas: fetchHimalayas,
+  himalayas_search: fetchHimalayasSearch,
   jobicy: fetchJobicy,
   remoteok: fetchRemoteOk,
   weworkremotely: fetchWeWorkRemotely,
   workingnomads: fetchWorkingNomads,
   hackernews: fetchHackerNewsWhoIsHiring,
+  jobspresso: fetchJobspresso,
+  nodesk: fetchNoDesk,
   cryptojobslist: fetchCryptoJobsList,
   jobtech_sweden: fetchJobTechSweden,
 };
@@ -53,6 +64,7 @@ export function supportedSource(id: string) {
   return (
     (id === 'jsearch' && process.env.APPROVED_API_SOURCES?.split(',').includes(id) === true) ||
     Object.hasOwn(ZERO_KEY_FETCHERS, id) ||
+    API_KEY_SOURCE_IDS.includes(id as ApiKeySourceId) ||
     boards.some(([type]) => type === id) ||
     id === 'company_careers_jsonld'
   );
@@ -145,6 +157,12 @@ export async function fetchRawFromSource(
   const zeroKey = ZERO_KEY_FETCHERS[sourceId];
   if (zeroKey) {
     const jobs = await withRetry(zeroKey);
+    await pageDone(jobs.length);
+    return { jobs, errors: [] };
+  }
+
+  if (API_KEY_SOURCE_IDS.includes(sourceId as ApiKeySourceId)) {
+    const jobs = await withRetry(() => fetchApiKeySource(sourceId as ApiKeySourceId));
     await pageDone(jobs.length);
     return { jobs, errors: [] };
   }

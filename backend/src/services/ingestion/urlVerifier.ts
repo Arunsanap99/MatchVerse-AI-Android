@@ -35,6 +35,7 @@ export const boards = [
   ['lever', 'palantir', 'Palantir'],
   ['ashby', 'linear', 'Linear'],
   ['ashby', 'aiprise', 'AiPrise'],
+  ['recruitee', 'bunq', 'bunq'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -42,6 +43,7 @@ const hosts: Record<string, string[]> = {
   lever: ['jobs.lever.co'],
   ashby: ['jobs.ashbyhq.com'],
   greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
+  recruitee: ['careers.bunq.com', 'bunq.recruitee.com'],
 };
 const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
 export function boardFor(source: string, company: string, url: string) {
@@ -79,8 +81,10 @@ export function boardFor(source: string, company: string, url: string) {
         norm(company) === norm(name) &&
         (type === 'workable'
           ? /^\/j\/[A-Z0-9]{10}$/.test(u.pathname)
-          : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
-            type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$').test(u.pathname)),
+          : type === 'recruitee'
+            ? /^\/o\/[a-z0-9-]+$/i.test(u.pathname)
+            : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
+              type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$').test(u.pathname)),
     );
   } catch {
     return;
@@ -105,6 +109,9 @@ const PUBLIC_FEED_HOSTS: Record<string, string[]> = {
   remoteok: ['remoteok.com', 'www.remoteok.com', 'remoteok.io'],
   weworkremotely: ['weworkremotely.com', 'www.weworkremotely.com'],
   workingnomads: ['workingnomads.com', 'www.workingnomads.com'],
+  himalayas_search: ['himalayas.app', 'www.himalayas.app'],
+  jobspresso: ['jobspresso.co', 'www.jobspresso.co'],
+  nodesk: ['nodesk.co', 'www.nodesk.co'],
   jobtech_sweden: ['arbetsformedlingen.se', 'jobsearch.api.jobtechdev.se'],
 };
 

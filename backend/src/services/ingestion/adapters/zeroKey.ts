@@ -154,7 +154,7 @@ export async function fetchHimalayas(): Promise<RawJobCandidate[]> {
 
 export async function fetchHackerNewsWhoIsHiring(): Promise<RawJobCandidate[]> {
   const storyRes = await fetchJson<{ hits?: Array<{ objectID?: string; title?: string }> }>(
-    'https://hn.algolia.com/api/v1/search_by_date?query=%22Ask%20HN%3A%20Who%20is%20hiring%22&tags=story&hitsPerPage=3',
+    'https://hn.algolia.com/api/v1/search_by_date?query=Who+is+hiring&tags=story,author_whoishiring&hitsPerPage=3',
   );
   const thread = (storyRes.hits ?? []).find((h) => /who is hiring/i.test(h.title ?? ''));
   if (!thread?.objectID) return [];
@@ -167,7 +167,7 @@ export async function fetchHackerNewsWhoIsHiring(): Promise<RawJobCandidate[]> {
   );
   const results: RawJobCandidate[] = [];
   for (const c of commentsRes.hits ?? []) {
-    const raw = (c.comment_text ?? '').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&amp;/g, '&').trim();
+    const raw = (c.comment_text ?? '').replace(/<p>/gi, '\n').replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&#x2F;/g, '/').replace(/&amp;/g, '&').trim();
     if (!raw || !raw.includes('|')) continue;
     const header = raw.split(/\n/)[0] ?? raw.slice(0, 180);
     const parts = header.split('|').map((p) => p.trim()).filter(Boolean);
@@ -189,6 +189,46 @@ export async function fetchHackerNewsWhoIsHiring(): Promise<RawJobCandidate[]> {
     });
   }
   return results;
+}
+
+export async function fetchHimalayasSearch(): Promise<RawJobCandidate[]> {
+  const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
+    'https://himalayas.app/jobs/api/search?q=engineer&limit=20',
+  );
+  return (data.jobs ?? []).map((j) => ({
+    sourceId: 'himalayas_search',
+    externalId: String(j.guid ?? j.applicationLink ?? ''),
+    companyName: String(j.companyName ?? ''),
+    title: String(j.title ?? ''),
+    location:
+      Array.isArray(j.locationRestrictions) && j.locationRestrictions.length > 0
+        ? j.locationRestrictions.map(String).join(', ')
+        : 'Remote Worldwide',
+    remote: true,
+    employmentType: typeof j.employmentType === 'string' ? j.employmentType : null,
+    experienceLevel: Array.isArray(j.seniority) ? j.seniority.map(String).join(', ') : null,
+    salaryText:
+      j.minSalary || j.maxSalary
+        ? `${j.currency ?? ''}${j.minSalary ?? ''}-${j.maxSalary ?? ''}`.trim()
+        : null,
+    descriptionText: typeof j.description === 'string' ? j.description : null,
+    applyUrl: typeof j.applicationLink === 'string' ? j.applicationLink : null,
+    skills: Array.isArray(j.categories) ? j.categories.map(String) : [],
+    postedAt:
+      typeof j.pubDate === 'number' ? new Date(j.pubDate * 1000).toISOString() : null,
+    expiresAt:
+      typeof j.expiryDate === 'number' ? new Date(j.expiryDate * 1000).toISOString() : null,
+  }));
+}
+
+export async function fetchJobspresso(): Promise<RawJobCandidate[]> {
+  const xml = await fetchText('https://jobspresso.co/feed/?post_type=job_listing');
+  return parseRssItems(xml, 'jobspresso');
+}
+
+export async function fetchNoDesk(): Promise<RawJobCandidate[]> {
+  const xml = await fetchText('https://nodesk.co/remote-jobs/index.xml');
+  return parseRssItems(xml, 'nodesk');
 }
 
 export async function fetchJobicy(): Promise<RawJobCandidate[]> {
