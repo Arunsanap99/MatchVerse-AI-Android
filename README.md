@@ -1,20 +1,25 @@
 # MatchVerse AI
 
+<p align="center">
+  <img src="docs/screenshots/hero-banner.jpg" alt="MatchVerse AI Hero Banner" width="100%" />
+</p>
+
 **MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **Vite + React Admin Dashboard**, and **Supabase (Postgres, Auth, Storage, Realtime)**.
 
 > **Internal QA APK Download:** [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (28.55 MB · `ai.matchverse.careers` · ARM64 internal test build)
 
 ---
 
-## Real App Screenshots
+## Product UI Showcase
 
-| Home | Profile & Admin Entry | Promotions & Campaigns |
-| :---: | :---: | :---: |
-| ![MatchVerse Home](docs/screenshots/home.png) | ![MatchVerse Profile](docs/screenshots/profile.png) | ![MatchVerse Campaign](docs/screenshots/campaign.png) |
+| Jobs & Explainable AI Matching | Resume Parsing & Candidate Profile |
+| :---: | :---: |
+| ![MatchVerse Jobs and AI Matching](docs/screenshots/mobile-jobs-matching.jpg) | ![MatchVerse Resume and Profile](docs/screenshots/resume-profile.jpg) |
 
-| Hero Carousel | Sign In | Sign Up |
-| :---: | :---: | :---: |
-| ![MatchVerse Hero Slide](docs/screenshots/hero-slide.png) | ![MatchVerse Sign In](docs/screenshots/signin.png) | ![MatchVerse Sign Up](docs/screenshots/signup.png) |
+### Admin Dashboard — Live Scraping Control Center
+<p align="center">
+  <img src="docs/screenshots/admin-live-scraping.jpg" alt="MatchVerse Admin Live Scraping Control Center" width="90%" />
+</p>
 
 ---
 
@@ -56,7 +61,7 @@
 ├── MatchVerse/          # Expo / React Native Android app & Supabase migrations
 ├── backend/             # Express + TypeScript API, ingestion worker, matching & tests
 ├── admin/               # Vite + React web admin dashboard
-├── docs/screenshots/    # Real project screenshots used in this README
+├── docs/screenshots/    # Professional UI showcase visuals used in this README
 ├── releases/            # Internal QA Android APK (MatchVerse-0034-arm64-internal.apk)
 ├── compose.yaml         # Docker Compose template for API, worker, and admin
 └── Caddyfile.example    # Reverse proxy template for HTTPS production hosting
