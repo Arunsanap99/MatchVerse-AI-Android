@@ -320,13 +320,38 @@ export async function fetchRipplingBoard(slug: string, companyName?: string): Pr
   const data = await fetchJson<Array<Record<string, unknown>>>(
     `https://api.rippling.com/platform/api/ats/v1/board/${encodeURIComponent(slug)}/jobs`
   );
-  return (Array.isArray(data) ? data : []).map((j) => ({
-    sourceId: 'rippling',
-    externalId: `${slug}:${String(j.uuid ?? '')}`,
-    companyName: companyName || slug,
-    title: String(j.name ?? ''),
-    location: typeof j.workLocation === 'object' && j.workLocation ? String((j.workLocation as { label?: string }).label ?? '') : null,
-    applyUrl: typeof j.url === 'string' ? j.url : null,
+  // Rippling returns one entry per office location for the same uuid; merge locations cleanly.
+  const byUuid = new Map<string, { job: RawJobCandidate; locations: Set<string> }>();
+  for (const j of Array.isArray(data) ? data : []) {
+    const uuid = String(j.uuid ?? '').trim();
+    const key = uuid || String(j.url ?? j.name ?? '');
+    if (!key) continue;
+    const loc =
+      typeof j.workLocation === 'object' && j.workLocation
+        ? String((j.workLocation as { label?: string }).label ?? '').trim()
+        : '';
+    const existing = byUuid.get(key);
+    if (existing) {
+      if (loc) existing.locations.add(loc);
+      continue;
+    }
+    const locations = new Set<string>();
+    if (loc) locations.add(loc);
+    byUuid.set(key, {
+      locations,
+      job: {
+        sourceId: 'rippling',
+        externalId: `${slug}:${uuid}`,
+        companyName: companyName || slug,
+        title: String(j.name ?? ''),
+        location: loc || null,
+        applyUrl: typeof j.url === 'string' ? j.url : null,
+      },
+    });
+  }
+  return Array.from(byUuid.values()).map(({ job, locations }) => ({
+    ...job,
+    location: locations.size > 0 ? Array.from(locations).slice(0, 6).join(', ') : null,
   }));
 }
 

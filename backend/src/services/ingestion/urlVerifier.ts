@@ -144,6 +144,50 @@ export const boards = [
   ['lever', 'fi', 'Fi Money'],
   ['smartrecruiters', 'Continental', 'Continental'],
   ['smartrecruiters', 'NielsenIQ', 'NielsenIQ'],
+  ['workday', 'salesforce:wd12:External_Career_Site', 'Salesforce'],
+  ['rippling', 'rippling', 'Rippling'],
+  ['personio', 'personio', 'Personio'],
+  ['greenhouse', 'roblox', 'Roblox'],
+  ['greenhouse', 'epicgames', 'Epic Games'],
+  ['greenhouse', 'monzo', 'Monzo'],
+  ['greenhouse', 'wise', 'Wise'],
+  ['greenhouse', 'n26', 'N26'],
+  ['greenhouse', 'honeycomb', 'Honeycomb'],
+  ['greenhouse', 'fastly', 'Fastly'],
+  ['greenhouse', 'starburst', 'Starburst'],
+  ['greenhouse', 'snorkelai', 'Snorkel AI'],
+  ['greenhouse', 'tenstorrent', 'Tenstorrent'],
+  ['greenhouse', 'mozilla', 'Mozilla'],
+  ['greenhouse', 'wikimedia', 'Wikimedia Foundation'],
+  ['greenhouse', 'flexport', 'Flexport'],
+  ['greenhouse', 'samsara', 'Samsara'],
+  ['greenhouse', 'nuro', 'Nuro'],
+  ['ashby', 'cartesia', 'Cartesia'],
+  ['ashby', 'bland', 'Bland AI'],
+  ['ashby', 'mem0', 'Mem0'],
+  ['ashby', 'composio', 'Composio'],
+  ['ashby', 'braintrust', 'Braintrust'],
+  ['ashby', 'patronus', 'Patronus AI'],
+  ['ashby', 'warp', 'Warp'],
+  ['ashby', 'knock', 'Knock'],
+  ['ashby', 'svix', 'Svix'],
+  ['ashby', 'infisical', 'Infisical'],
+  ['ashby', 'depot', 'Depot'],
+  ['ashby', 'speakeasy', 'Speakeasy'],
+  ['ashby', 'reducto', 'Reducto'],
+  ['ashby', 'unstructured', 'Unstructured'],
+  ['ashby', 'weaviate', 'Weaviate'],
+  ['ashby', 'lancedb', 'LanceDB'],
+  ['ashby', 'motherduck', 'MotherDuck'],
+  ['ashby', 'clickhouse', 'ClickHouse'],
+  ['ashby', 'openrouter', 'OpenRouter'],
+  ['lever', 'rigetti', 'Rigetti'],
+  ['lever', 'binance', 'Binance'],
+  ['lever', 'animocabrands', 'Animoca Brands'],
+  ['smartrecruiters', 'Sutherland', 'Sutherland'],
+  ['smartrecruiters', 'Eurofins', 'Eurofins'],
+  ['smartrecruiters', 'AveryDennison', 'Avery Dennison'],
+  ['smartrecruiters', 'Experian', 'Experian'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -152,6 +196,9 @@ const hosts: Record<string, string[]> = {
   ashby: ['jobs.ashbyhq.com'],
   greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
   recruitee: ['careers.bunq.com', 'bunq.recruitee.com'],
+  rippling: ['ats.rippling.com'],
+  personio: ['personio.jobs.personio.de'],
+  workday: ['salesforce.wd12.myworkdayjobs.com'],
 };
 const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
 export function boardFor(source: string, company: string, url: string) {
@@ -186,6 +233,13 @@ export function boardFor(source: string, company: string, url: string) {
         asana: 'https://www.asana.com/jobs/apply/' + id,
         klaviyo: 'https://www.klaviyo.com/careers/jobs/' + id,
         toast: 'https://careers.toasttab.com/jobs',
+        roblox: 'https://careers.roblox.com/jobs/' + id,
+        epicgames: 'https://epicgames.com/careers/jobs/' + id,
+        n26: 'https://n26.com/en-eu/careers/positions/' + id,
+        fastly: 'https://www.fastly.com/about/jobs/apply',
+        snorkelai: 'https://job-boards.greenhouse.io/snorkelai/jobs/' + id,
+        samsara: 'https://www.samsara.com/company/careers/roles/' + id,
+        nuro: 'https://nuro.ai/careersitem',
       };
       return boards.find(
         ([type, slug, name]) =>
@@ -210,8 +264,14 @@ export function boardFor(source: string, company: string, url: string) {
           ? /^\/j\/[A-Z0-9]{10}$/.test(u.pathname)
           : type === 'recruitee'
             ? /^\/o\/[a-z0-9-]+$/i.test(u.pathname)
-            : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
-              type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
+            : type === 'rippling'
+              ? new RegExp('^/' + slug + '/jobs/[a-f0-9-]{36}$', 'i').test(u.pathname)
+              : type === 'personio'
+                ? /^\/job\/[0-9]+$/.test(u.pathname)
+                : type === 'workday'
+                  ? /^\/External_Career_Site\/job\/.+/.test(u.pathname)
+                  : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
+                    type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
     );
   } catch {
     return;

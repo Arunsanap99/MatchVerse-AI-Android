@@ -388,6 +388,7 @@ async function persistJobs(
 
   // 3. Separate inserts vs updates
   const toInsert: Record<string, unknown>[] = [];
+  const seenInsertFp = new Set<string>();
   const toUpdate: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const intelQueue: Array<{ fingerprint: string; skills: string[]; postedAt: string | null }> = [];
 
@@ -423,6 +424,11 @@ async function persistJobs(
         },
       });
     } else {
+      if (seenInsertFp.has(job.fingerprint)) {
+        skipped++;
+        continue;
+      }
+      seenInsertFp.add(job.fingerprint);
       toInsert.push({
         fingerprint: job.fingerprint,
         canonical_key: job.canonicalKey,
