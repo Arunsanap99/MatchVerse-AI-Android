@@ -6,6 +6,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Pressable,
+  RefreshControl,
   ScrollView,
   Share,
   StyleSheet,
@@ -17,8 +18,10 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { Contact } from '@/components/mv/Contact';
+import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
 import { useAuth } from '@/providers/AuthProvider';
 import { isVerifiedAdmin } from '@/lib/adminAccess';
+import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import {
   sections,
   request,
@@ -108,6 +111,8 @@ function Panel({ section }: { section?: Section }) {
     [days, period] = useState(7),
     [filter, choose] = useState('');
   const [data, set] = useState<Awaited<ReturnType<typeof loadSection>>>(),
+    [overview, setOverview] = useState<Record<string, any> | null>(null),
+    [rtLive, setRtLive] = useState(false),
     [error, fail] = useState(''),
     [busy, wait] = useState(true);
   const [action, edit] = useState<Action>(),
@@ -126,6 +131,13 @@ function Panel({ section }: { section?: Section }) {
         const result = section
           ? await loadSection(section, page, term, days, filter)
           : { access: await request('permissions'), rows: [], more: false };
+        if (!section) {
+          request('overview')
+            .then((o) => {
+              if (n === serial.current) setOverview(o);
+            })
+            .catch(() => {});
+        }
         if (n === serial.current) {
           set(result);
           fail('');
@@ -157,6 +169,35 @@ function Panel({ section }: { section?: Section }) {
       if (timer) clearInterval(timer);
     };
   }, [refresh, section]);
+
+  // Supabase Realtime sync across jobs, users, tickets, scans
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const sb = getSupabaseClient();
+    const channel = sb
+      .channel('mv-admin-realtime-' + (section || 'hub'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_control' }, () => {
+        if (!section || ['live', 'automation', 'overview', 'health'].includes(section)) void refresh(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_runs' }, () => {
+        if (!section || ['live', 'automation', 'overview', 'reports'].includes(section)) void refresh(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, () => {
+        if (!section || ['jobs', 'overview', 'reports'].includes(section)) void refresh(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, () => {
+        if (!section || ['tickets', 'overview', 'reports'].includes(section)) void refresh(true);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
+        if (!section || ['users', 'overview', 'reports'].includes(section)) void refresh(true);
+      })
+      .subscribe((status) => {
+        setRtLive(status === 'SUBSCRIBED');
+      });
+    return () => {
+      void sb.removeChannel(channel);
+    };
+  }, [section, refresh]);
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
     () =>
@@ -253,12 +294,37 @@ function Panel({ section }: { section?: Section }) {
   );
   if (!section)
     return (
-      <ScrollView contentContainerStyle={s.list} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={s.list}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void refresh()} colors={['#2563eb']} />}
+      >
         <View style={s.hero}>
-          <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Control center</Text>
+          <View style={[s.row, { justifyContent: 'space-between' }]}>
+            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Control center</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#1e293b', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: rtLive ? '#14b8a6' : '#f59e0b' }} />
+              <Text style={{ color: '#e2e8f0', fontSize: 11, fontWeight: '700' }}>{rtLive ? 'LIVE' : 'SYNC'}</Text>
+            </View>
+          </View>
           <Text style={{ color: '#b7f5e7' }}>
             {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
           </Text>
+          {overview && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              {[
+                ['Jobs', overview.totalJobs],
+                ['Users', overview.totalUsers],
+                ['Sources', overview.activeSources],
+                ['Companies', overview.totalCompanies],
+              ].map(([lbl, val]) => (
+                <View key={String(lbl)} style={{ flexGrow: 1, minWidth: 68, backgroundColor: '#1e293b', borderRadius: 12, paddingVertical: 8, paddingHorizontal: 10 }}>
+                  <Text style={{ color: 'white', fontSize: 17, fontWeight: '800' }}>{String(val ?? '—')}</Text>
+                  <Text style={{ color: '#94a3b8', fontSize: 11 }}>{String(lbl)}</Text>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
         {common}
         {data &&
@@ -297,9 +363,13 @@ function Panel({ section }: { section?: Section }) {
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
         keyExtractor={(r, i) => r.title + i}
+        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void refresh()} colors={['#2563eb']} />}
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
             {common}
+            {(section === 'live' || section === 'automation') && (
+              <LiveScrapingCard onChanged={() => void refresh(true)} />
+            )}
             {filters[section] && (
               <View style={s.row}>
                 {['', ...filters[section]].map((f) =>
