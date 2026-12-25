@@ -68,7 +68,7 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'jobvite', name: 'Jobvite', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'conditional', accessNote: 'Tenant-specific XML/JSON feed' },
   { id: 'zohorecruit', name: 'Zoho Recruit', kind: 'ats', group: 'ats', requiresKey: true, envKeys: ['ZOHO_RECRUIT_TOKEN'], integrationStatus: 'requires_key', permitsAutomatedFetch: 'conditional', accessNote: 'OAuth or public embed URL' },
   { id: 'comeet', name: 'Comeet', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'yes', accessNote: 'Public JSON embed boards' },
-  { id: 'manatal', name: 'Manatal', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'yes', accessNote: 'Public career page JSON' },
+  { id: 'manatal', name: 'Manatal', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'yes', accessNote: 'Public career page v3 JSON; live-verified via manatal' },
   { id: 'phenom', name: 'Phenom People', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'conditional', accessNote: 'Tenant-specific REST JSON' },
   { id: 'eightfold', name: 'Eightfold AI', kind: 'ats', group: 'ats', requiresKey: true, integrationStatus: 'requires_key', permitsAutomatedFetch: 'conditional', accessNote: 'Tenant/OAuth API' },
   { id: 'avature', name: 'Avature', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'catalogued', permitsAutomatedFetch: 'conditional', accessNote: 'Configurable schema.org/XML' },

@@ -85,6 +85,7 @@ const ATS_TYPES = new Set<SupportedAtsType>([
   'dover',
   'rippling',
   'teamtailor',
+  'manatal',
 ]);
 
 function isRetryableError(err: unknown): boolean {

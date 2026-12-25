@@ -15,7 +15,8 @@ export type SupportedAtsType =
   | 'bamboohr'
   | 'dover'
   | 'rippling'
-  | 'teamtailor';
+  | 'teamtailor'
+  | 'manatal';
 
 export interface ExpandedAtsTarget {
   atsType: SupportedAtsType;
@@ -370,6 +371,43 @@ export async function fetchTeamtailorBoard(slug: string, companyName?: string): 
   }));
 }
 
+export async function fetchManatalBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
+  const collected: RawJobCandidate[] = [];
+  let nextUrl: string | null = `https://api.manatal.com/open/v3/career-page/${encodeURIComponent(slug)}/jobs/`;
+  for (let page = 0; page < 10 && nextUrl; page += 1) {
+    const data: {
+      next?: string | null;
+      results?: Array<Record<string, unknown>>;
+    } = await fetchJson<{
+      next?: string | null;
+      results?: Array<Record<string, unknown>>;
+    }>(nextUrl);
+    const batch = Array.isArray(data.results) ? data.results : [];
+    for (const j of batch) {
+      const hash = typeof j.hash === 'string' ? j.hash.trim() : '';
+      if (!hash) continue;
+      const locDisplay =
+        typeof j.location_display === 'string' && j.location_display.trim()
+          ? j.location_display.trim()
+          : [j.city, j.state, j.country].filter((x) => typeof x === 'string' && x.trim()).join(', ') || null;
+      collected.push({
+        sourceId: 'manatal',
+        externalId: `${slug}:${String(j.id ?? hash)}`,
+        companyName: companyName || slug,
+        title: String(j.position_name ?? ''),
+        location: locDisplay,
+        country: typeof j.country === 'string' ? j.country : null,
+        remote: Boolean(j.is_remote),
+        employmentType: typeof j.contract_details === 'string' ? j.contract_details : null,
+        descriptionText: typeof j.description === 'string' ? j.description : null,
+        applyUrl: `https://www.careers-page.com/${encodeURIComponent(slug)}/job/${encodeURIComponent(hash)}`,
+      });
+    }
+    nextUrl = typeof data.next === 'string' && data.next.startsWith('https://') ? data.next : null;
+  }
+  return collected;
+}
+
 export async function fetchAtsBoard(target: ExpandedAtsTarget): Promise<RawJobCandidate[]> {
   switch (target.atsType) {
     case 'greenhouse': return fetchGreenhouseBoard(target.identifier, target.companyName);
@@ -387,5 +425,6 @@ export async function fetchAtsBoard(target: ExpandedAtsTarget): Promise<RawJobCa
     case 'dover': return fetchDoverBoard(target.identifier, target.companyName);
     case 'rippling': return fetchRipplingBoard(target.identifier, target.companyName);
     case 'teamtailor': return fetchTeamtailorBoard(target.identifier, target.companyName);
+    case 'manatal': return fetchManatalBoard(target.identifier, target.companyName);
   }
 }

@@ -192,6 +192,7 @@ export const boards = [
   ['pinpoint', 'atombank', 'Atom Bank'],
   ['pinpoint', 'lendable', 'Lendable'],
   ['teamtailor', 'career.teamtailor.com', 'Teamtailor'],
+  ['manatal', 'manatal', 'Manatal'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -206,6 +207,7 @@ const hosts: Record<string, string[]> = {
   breezy: ['breezy.breezy.hr'],
   pinpoint: ['atombank.pinpointhq.com', 'lendable.pinpointhq.com'],
   teamtailor: ['career.teamtailor.com'],
+  manatal: ['www.careers-page.com'],
 };
 const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
 export function boardFor(source: string, company: string, url: string) {
@@ -283,8 +285,10 @@ export function boardFor(source: string, company: string, url: string) {
                       ? /^\/en\/postings\/[a-f0-9-]{36}$/i.test(u.pathname)
                       : type === 'teamtailor'
                         ? /^\/jobs\/[0-9]+-[a-z0-9-]+$/i.test(u.pathname)
-                        : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
-                          type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
+                        : type === 'manatal'
+                          ? new RegExp('^/' + slug + '/job/[a-z0-9]+$', 'i').test(u.pathname)
+                          : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
+                            type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
     );
   } catch {
     return;
