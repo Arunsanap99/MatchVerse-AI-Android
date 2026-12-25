@@ -12,8 +12,8 @@ export interface PlaywrightSourceRequest {
 }
 
 export const PLAYWRIGHT_DEFAULTS = {
-  maxConcurrency: 1,
-  maxPagesPerRun: 5,
+  maxConcurrency: 2,
+  maxPagesPerRun: 15,
   timeoutMs: 25_000,
   respectRobotsTxt: true,
 } as const;
