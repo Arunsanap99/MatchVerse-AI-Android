@@ -18,6 +18,7 @@ import {
   Terminal,
 } from 'lucide-react-native';
 import { Text } from '@/components/mv/Typography';
+import { COLORS } from '@/constants/mockData';
 import { request, type Data } from '@/lib/adminNative';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
@@ -264,19 +265,19 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
       {/* Registry KPI Grid */}
       <View style={st.kpiGrid}>
-        <Kpi label="Registered" value={sourceStats.total} color="#0f172a" />
-        <Kpi label="Enabled" value={sourceStats.enabled} color="#15803d" />
-        <Kpi label="Disabled" value={sourceStats.disabled} color="#64748b" />
-        <Kpi label="Auth / Blocked" value={sourceStats.blocked} color="#b45309" />
+        <Kpi label="Registered" value={sourceStats.total} color={COLORS.navy} />
+        <Kpi label="Enabled" value={sourceStats.enabled} color={COLORS.greenText} />
+        <Kpi label="Disabled" value={sourceStats.disabled} color={COLORS.slateText} />
+        <Kpi label="Auth / Blocked" value={sourceStats.blocked} color={COLORS.amberText} />
       </View>
 
       {/* Latest Run Totals */}
       <View style={st.kpiGrid}>
-        <Kpi label="Fetched" value={totFetched} color="#2563eb" />
-        <Kpi label="Inserted" value={totInserted} color="#0d9488" />
-        <Kpi label="Updated" value={totUpdated} color="#0f172a" />
-        <Kpi label="Dupes" value={totDupes} color="#64748b" />
-        <Kpi label="Rejected" value={totRejected} color={totRejected > 0 ? '#dc2626' : '#15803d'} />
+        <Kpi label="Fetched" value={totFetched} color={COLORS.blue} />
+        <Kpi label="Inserted" value={totInserted} color={COLORS.teal} />
+        <Kpi label="Updated" value={totUpdated} color={COLORS.navy} />
+        <Kpi label="Dupes" value={totDupes} color={COLORS.slateText} />
+        <Kpi label="Rejected" value={totRejected} color={totRejected > 0 ? COLORS.redText : COLORS.greenText} />
       </View>
 
       {/* Live Terminal Console */}
@@ -336,7 +337,7 @@ function Kpi({ label, value, color }: { label: string; value: number; color: str
 const st = StyleSheet.create({
   wrap: { gap: 12 },
   heroCard: {
-    backgroundColor: '#0f172a',
+    backgroundColor: COLORS.navy,
     borderRadius: 18,
     padding: 16,
     gap: 10,
@@ -346,24 +347,24 @@ const st = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4 },
   badgeTxt: { color: '#99f6e4', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   timerTxt: { color: '#cbd5e1', fontSize: 11, fontWeight: '600' },
-  heroTitle: { color: 'white', fontSize: 19, fontWeight: '700' },
+  heroTitle: { color: COLORS.white, fontSize: 19, fontWeight: '700' },
   heroSub: { color: '#cbd5e1', fontSize: 12.5, marginTop: 2 },
   iconBtn: {
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: '#1e293b',
+    backgroundColor: COLORS.navyMuted,
     alignItems: 'center',
     justifyContent: 'center',
   },
   progressTrack: {
     height: 8,
     borderRadius: 8,
-    backgroundColor: '#1e293b',
+    backgroundColor: COLORS.navyMuted,
     overflow: 'hidden',
     marginTop: 4,
   },
-  progressFill: { height: 8, borderRadius: 8, backgroundColor: '#14b8a6' },
+  progressFill: { height: 8, borderRadius: 8, backgroundColor: COLORS.teal },
   progressLbl: { color: '#94a3b8', fontSize: 11.5 },
   btnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   actionBtn: {
@@ -376,40 +377,40 @@ const st = StyleSheet.create({
     borderRadius: 11,
     minHeight: 40,
   },
-  primaryBtn: { backgroundColor: '#2563eb', flex: 1 },
-  dangerBtn: { backgroundColor: '#dc2626', flex: 1 },
-  warnBtn: { backgroundColor: '#fcd34d' },
-  ghostBtn: { backgroundColor: '#1e293b', flex: 1 },
-  actionTxt: { color: 'white', fontWeight: '700', fontSize: 13 },
+  primaryBtn: { backgroundColor: COLORS.blue, flex: 1 },
+  dangerBtn: { backgroundColor: COLORS.redText, flex: 1 },
+  warnBtn: { backgroundColor: COLORS.amberBg },
+  ghostBtn: { backgroundColor: COLORS.navyMuted, flex: 1 },
+  actionTxt: { color: COLORS.white, fontWeight: '700', fontSize: 13 },
   errBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
     padding: 12,
-    backgroundColor: '#fee2e2',
+    backgroundColor: COLORS.redBg,
     borderRadius: 12,
   },
-  errTxt: { color: '#991b1b', fontSize: 12.5, flex: 1 },
+  errTxt: { color: COLORS.redText, fontSize: 12.5, flex: 1 },
   kpiGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   kpi: {
     flexGrow: 1,
     minWidth: 64,
-    backgroundColor: 'white',
+    backgroundColor: COLORS.white,
     borderRadius: 12,
     paddingVertical: 10,
     paddingHorizontal: 8,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
+    borderColor: COLORS.slateBorder,
   },
   kpiVal: { fontSize: 17, fontWeight: '800' },
-  kpiLbl: { fontSize: 10.5, color: '#64748b', marginTop: 2, fontWeight: '600' },
+  kpiLbl: { fontSize: 10.5, color: COLORS.slateText, marginTop: 2, fontWeight: '600' },
   termCard: {
-    backgroundColor: '#0f172a',
+    backgroundColor: COLORS.navy,
     borderRadius: 14,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#1e293b',
+    borderColor: COLORS.navyMuted,
   },
   termHeader: {
     flexDirection: 'row',
@@ -417,7 +418,7 @@ const st = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    backgroundColor: '#1e293b',
+    backgroundColor: COLORS.navyMuted,
   },
   termTitle: { color: '#e2e8f0', fontSize: 12.5, fontWeight: '700', flex: 1 },
   termBody: { maxHeight: 220, padding: 10 },
