@@ -54,6 +54,19 @@ export const boards = [
   ['ashby', 'opengov', 'OpenGov'],
   ['ashby', 'futureworks', 'FutureWorks'],
   ['greenhouse', 'point72', 'Point72'],
+  ['greenhouse', 'intercom', 'Intercom'],
+  ['greenhouse', 'gusto', 'Gusto'],
+  ['greenhouse', 'mercury', 'Mercury'],
+  ['greenhouse', 'discord', 'Discord'],
+  ['greenhouse', 'airtable', 'Airtable'],
+  ['ashby', 'langchain', 'LangChain'],
+  ['ashby', 'elevenlabs', 'ElevenLabs'],
+  ['ashby', 'replit', 'Replit'],
+  ['ashby', 'merge', 'Merge'],
+  ['ashby', 'posthog', 'PostHog'],
+  ['ashby', 'mintlify', 'Mintlify'],
+  ['ashby', 'zapier', 'Zapier'],
+  ['ashby', 'neon', 'Neon'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -103,7 +116,7 @@ export function boardFor(source: string, company: string, url: string) {
           : type === 'recruitee'
             ? /^\/o\/[a-z0-9-]+$/i.test(u.pathname)
             : new RegExp('^/' + slug + (type === 'greenhouse' ? '/jobs/[0-9]+' :
-              type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$').test(u.pathname)),
+              type === 'smartrecruiters' ? '/[0-9]{12,20}' : '/[a-f0-9-]{36}') + '$', type === 'ashby' ? 'i' : '').test(u.pathname)),
     );
   } catch {
     return;
