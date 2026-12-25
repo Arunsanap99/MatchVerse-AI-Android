@@ -3,27 +3,55 @@ import test from 'node:test';
 
 import {
   classifyJobMetadata,
+  computeTitleSimilarity,
+  isLocationCompatible,
+  normalizeCompanyName,
   parseRelativePostedAt,
+  resolveLeadWithEvidence,
   resolveOfficialApplyUrlFromAtsJobs,
 } from '../src/services/ingestion/leadResolver.js';
 
-test('resolves discovery lead to verified official ATS URL and rejects aggregators', () => {
+test('normalizes corporate suffixes and aliases cleanly', () => {
+  assert.equal(normalizeCompanyName('Stripe Inc.'), 'stripe');
+  assert.equal(normalizeCompanyName('Nexvia Technologies Pvt. Ltd.'), 'nexvia');
+  assert.equal(normalizeCompanyName('AWS'), 'amazon');
+});
+
+test('computes title similarity with role synonym normalization', () => {
+  assert.ok(computeTitleSimilarity('SDE Intern', 'Software Engineer Intern') >= 0.6);
+  assert.ok(computeTitleSimilarity('UX Designer', 'Backend Engineer') < 0.2);
+});
+
+test('checks location compatibility safely', () => {
+  assert.equal(isLocationCompatible('India', 'Bengaluru, India'), true);
+  assert.equal(isLocationCompatible('Remote', 'San Francisco, CA'), true);
+  assert.equal(isLocationCompatible('Pune', 'Berlin, Germany'), false);
+});
+
+test('resolves discovery lead to verified official ATS URL with confidence score and rejects aggregators', () => {
   const verified = [
     {
       companyName: 'Stripe',
-      title: 'Software Engineer',
-      applyUrl: 'https://hiredoor.in/jobs/stripe-software-engineer',
+      title: 'Software Engineer Intern',
+      location: 'Bengaluru, India',
+      applyUrl: 'https://hiredoor.in/jobs/stripe-software-engineer-intern',
+      sourceId: 'hiredoor',
     },
     {
-      companyName: 'Stripe',
-      title: 'Software Engineer, Platform',
+      companyName: 'Stripe Inc.',
+      title: 'Software Engineering Intern',
+      location: 'Bengaluru, India',
       applyUrl: 'https://boards.greenhouse.io/stripe/jobs/12345',
+      sourceId: 'greenhouse',
     },
   ];
-  assert.equal(
-    resolveOfficialApplyUrlFromAtsJobs({ companyName: 'Stripe', title: 'Software Engineer' }, verified),
-    'https://boards.greenhouse.io/stripe/jobs/12345',
+  const res = resolveLeadWithEvidence(
+    { companyName: 'Stripe', title: 'Software Engineer Intern', location: 'India' },
+    verified,
   );
+  assert.equal(res.matched, true);
+  assert.ok(res.confidence >= 75);
+  assert.equal(res.applyUrl, 'https://boards.greenhouse.io/stripe/jobs/12345');
   assert.equal(
     resolveOfficialApplyUrlFromAtsJobs({ companyName: 'UnknownCorp', title: 'Designer' }, verified),
     '',

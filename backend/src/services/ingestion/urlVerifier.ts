@@ -51,6 +51,8 @@ export const boards = [
   ['lever', 'zeta', 'Zeta'],
   ['lever', 'wealthfront', 'Wealthfront'],
   ['ashby', 'coderabbit', 'CodeRabbit'],
+  ['ashby', 'opengov', 'OpenGov'],
+  ['ashby', 'futureworks', 'FutureWorks'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],

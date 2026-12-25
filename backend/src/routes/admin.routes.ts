@@ -454,6 +454,21 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
     res.json({ counts });
   });
+  router.get('/hiredoor/status', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    const publishedCount = admin
+      ? (await admin.from('jobs').select('id', { count: 'exact', head: true }).eq('source_id', 'hiredoor').eq('status', 'published')).count ?? 0
+      : 0;
+    res.json({
+      sourceId: 'hiredoor',
+      status: 'NEEDS_AUTHORIZATION',
+      robotsAllowedPublic: true,
+      publishedOfficialJobs: publishedCount,
+      blocker: sourceBlocker('hiredoor'),
+      note: 'Public /latest-jobs leads are only published when resolved to a verified official employer/ATS apply URL via leadResolver.ts (confidence >= 75).',
+    });
+  });
+
   router.get('/scans/logs', (req, res) => {
     const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : undefined;
     const sinceId = Math.max(0, Number.parseInt(String(req.query.sinceId ?? '0'), 10) || 0);
