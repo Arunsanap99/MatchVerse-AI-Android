@@ -195,55 +195,66 @@ export async function fetchRawFromSource(
         rawBoards.push({ identifier, companyName });
     const jobs: RawJobCandidate[] = [];
     const errors: string[] = [];
+    const validTargets: Array<{ identifier: string; companyName: string }> = [];
 
     for (const entry of rawBoards) {
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as { identifier?: unknown; companyName?: unknown };
       const identifier = typeof obj.identifier === 'string' ? obj.identifier.trim() : '';
-      const verifiedBoard=boards.find(([type,slug])=>type===sourceId&&slug===identifier);
-      if(!verifiedBoard)continue;
-      const companyName=verifiedBoard[2];
-      try {
-        const boardJobs = await withRetry(() =>
-          fetchAtsBoard({
-            atsType: sourceId as SupportedAtsType,
-            identifier,
-            companyName,
-          }),
-        );
-        let invalid = 0;
-        jobs.push(
-          ...boardJobs.filter((j) => {
-            const verified = boardFor(sourceId, j.companyName || '', j.applyUrl || '');
-            if (verified?.[1] !== identifier) {
-              invalid++;
-              return false;
-            }
-            if (
-              [
-                'alphasense', 'anthropic', 'yugabyte', 'newrelic', 'mixpanel', 'druva',
-                'twilio',
-                'deliveroo',
-                'notion','atlan','openai',
-                'stripe',
-                'airbnb',
-                'rubrik',
-                'mongodb',
-                'purestorage',
-                'zscaler',
-                'okta',
-                'gitlab',
-                'datadog',
-              ].includes(identifier)
-            )
-              return /india|mumbai|bengaluru|bangalore|pune|delhi|hyderabad|gurgaon|gurugram|chennai|noida|kolkata/i.test(j.location || '');
-            return true;
-          }),
-        );
-        await pageDone(boardJobs.length, invalid);
-      } catch (err) {
-        errors.push(`${sourceId}/${identifier}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+      const verifiedBoard = boards.find(([type, slug]) => type === sourceId && slug === identifier);
+      if (!verifiedBoard) continue;
+      validTargets.push({ identifier, companyName: verifiedBoard[2] });
+    }
+
+    // Controlled parallel ATS board fetching (concurrency = 4) for fast scanning
+    const BOARD_CONCURRENCY = 4;
+    for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
+      const batch = validTargets.slice(i, i + BOARD_CONCURRENCY);
+      await Promise.all(
+        batch.map(async ({ identifier, companyName }) => {
+          try {
+            const boardJobs = await withRetry(() =>
+              fetchAtsBoard({
+                atsType: sourceId as SupportedAtsType,
+                identifier,
+                companyName,
+              }),
+            );
+            let invalid = 0;
+            jobs.push(
+              ...boardJobs.filter((j) => {
+                const verified = boardFor(sourceId, j.companyName || '', j.applyUrl || '');
+                if (verified?.[1] !== identifier) {
+                  invalid++;
+                  return false;
+                }
+                if (
+                  [
+                    'alphasense', 'anthropic', 'yugabyte', 'newrelic', 'mixpanel', 'druva',
+                    'twilio',
+                    'deliveroo',
+                    'notion', 'atlan', 'openai',
+                    'stripe',
+                    'airbnb',
+                    'rubrik',
+                    'mongodb',
+                    'purestorage',
+                    'zscaler',
+                    'okta',
+                    'gitlab',
+                    'datadog',
+                  ].includes(identifier)
+                )
+                  return /india|mumbai|bengaluru|bangalore|pune|delhi|hyderabad|gurgaon|gurugram|chennai|noida|kolkata/i.test(j.location || '');
+                return true;
+              }),
+            );
+            await pageDone(boardJobs.length, invalid);
+          } catch (err) {
+            errors.push(`${sourceId}/${identifier}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }),
+      );
     }
     const priority = (j: RawJobCandidate) =>
       Number(/india|bengaluru|pune|mumbai|noida|gurugram|hyderabad/i.test(j.location || '')) +

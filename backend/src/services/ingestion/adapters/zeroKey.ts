@@ -33,9 +33,9 @@ function extractXmlTag(block: string, tag: string): string | null {
   return match ? match[1].trim() : null;
 }
 
-function parseRssItems(xml: string, sourceId: string): RawJobCandidate[] {
+function parseRssItems(xml: string, sourceId: string, maxItems = 100): RawJobCandidate[] {
   const items = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
-  return items.slice(0, 50).map((item) => {
+  return items.slice(0, maxItems).map((item) => {
     const rawTitle = extractXmlTag(item, 'title') ?? '';
     const link = extractXmlTag(item, 'link');
     const pubDate = extractXmlTag(item, 'pubDate');
@@ -112,7 +112,7 @@ export async function fetchArbeitnow(): Promise<RawJobCandidate[]> {
 export async function fetchHimalayas(): Promise<RawJobCandidate[]> {
   const collected: RawJobCandidate[] = [];
   const seen = new Set<string>();
-  for (let offset = 0; offset < 100; offset += 20) {
+  for (let offset = 0; offset < 200; offset += 20) {
     const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
       `https://himalayas.app/jobs/api?limit=20&offset=${offset}`
     );
@@ -259,7 +259,7 @@ export async function fetchRemoteOk(): Promise<RawJobCandidate[]> {
   const data = await fetchJson<Array<Record<string, unknown>>>('https://remoteok.com/api');
   return (Array.isArray(data) ? data : [])
     .filter((j) => j && typeof j.position === 'string' && typeof j.company === 'string')
-    .slice(0, 50)
+    .slice(0, 150)
     .map((j) => ({
       sourceId: 'remoteok',
       externalId: String(j.id ?? ''),
@@ -285,7 +285,7 @@ export async function fetchWorkingNomads(): Promise<RawJobCandidate[]> {
   const data = await fetchJson<Array<Record<string, unknown>>>(
     'https://www.workingnomads.com/api/exposed_jobs/'
   );
-  return (Array.isArray(data) ? data : []).slice(0, 50).map((j) => ({
+  return (Array.isArray(data) ? data : []).slice(0, 150).map((j) => ({
     sourceId: 'workingnomads',
     externalId: String(j.id ?? j.url ?? ''),
     companyName: String(j.company_name ?? ''),

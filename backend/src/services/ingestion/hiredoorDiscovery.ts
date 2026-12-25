@@ -1,4 +1,6 @@
 import { chromium } from 'playwright';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import {
   classifyJobMetadata,
@@ -41,7 +43,8 @@ export interface HireDoorDiscoveryResult {
 const SOURCE_ID = 'hiredoor';
 const SOURCE_NAME = 'HireDoor (Public Discovery)';
 const PUBLIC_URL = 'https://hiredoor.in/latest-jobs';
-const MAX_SCROLL_STEPS = 4;
+const MAX_SCROLL_STEPS = 16;
+const UNRESOLVED_QUEUE_PATH = resolve(process.cwd(), '../artifacts/hiredoor-unresolved-leads.json');
 
 async function checkHireDoorRobots(): Promise<boolean> {
   try {
@@ -76,7 +79,7 @@ async function checkHireDoorRobots(): Promise<boolean> {
  *   already present in MatchVerse's Supabase catalog (confidence >= 75).
  * - Never publishes unverified aggregator URLs.
  */
-export async function runHireDoorPublicDiscovery(maxLeads = 100): Promise<HireDoorDiscoveryResult> {
+export async function runHireDoorPublicDiscovery(maxLeads = 500): Promise<HireDoorDiscoveryResult> {
   const checkedAt = new Date().toISOString();
   emitScanLog({ sourceId: SOURCE_ID, sourceName: SOURCE_NAME, message: 'Public discovery started (no login)' });
 
@@ -195,9 +198,17 @@ export async function runHireDoorPublicDiscovery(maxLeads = 100): Promise<HireDo
           added += 1;
         }
       }
+      const loadMoreBtn = page
+        .locator('button:has-text("Load more"), button:has-text("Show more"), a:has-text("Next")')
+        .first();
+      if ((await loadMoreBtn.count()) > 0 && (await loadMoreBtn.isVisible().catch(() => false))) {
+        await loadMoreBtn.click().catch(() => {});
+        await page.waitForTimeout(800);
+        continue;
+      }
       if (added === 0 || rawCards.length >= maxLeads) break;
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      await page.waitForTimeout(700);
+      await page.waitForTimeout(650);
     }
   } finally {
     await browser?.close().catch(() => {});
@@ -269,6 +280,17 @@ export async function runHireDoorPublicDiscovery(maxLeads = 100): Promise<HireDo
     sourceName: SOURCE_NAME,
     message: `Discovered: ${rawCards.length} | Matched official ATS: ${matchedJobs.length} | Unresolved: ${unresolved} | Rejected: ${rejected}`,
   });
+
+  // Persist unresolved leads separately so they can be auto-resolved as ATS coverage grows
+  try {
+    mkdirSync(dirname(UNRESOLVED_QUEUE_PATH), { recursive: true });
+    writeFileSync(
+      UNRESOLVED_QUEUE_PATH,
+      JSON.stringify({ checkedAt, totalUnresolved: unresolved, leads: unresolvedSample }, null, 2),
+    );
+  } catch {
+    // Non-fatal in read-only environments
+  }
 
   return {
     checkedAt,
