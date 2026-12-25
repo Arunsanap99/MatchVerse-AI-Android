@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: matchverse-backend-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "5000"
+      - key: MONETIZATION_ENABLED
+        value: "false"
+      - key: PAYMENT_MODE
+        value: test
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: MV_CREDENTIAL_KEY
+        sync: false
+      - key: MV_OWNER_ID
+        sync: false
+      - key: ENABLE_GEMINI
+        value: "true"
+      - key: GEMINI_API_KEY
+        sync: false

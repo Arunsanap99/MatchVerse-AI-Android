@@ -3,6 +3,7 @@ export const base = (process.env.EXPO_PUBLIC_ADMIN_API || process.env.EXPO_PUBLI
   /\/+$/,
   '',
 );
+export const isAdminApiConfigured = /^https:\/\/[a-z\d.-]+(:\d+)?$/i.test(base);
 export const sections = [
   ['overview', 'Overview', 'overview', 'Insights'],
   ['reports', 'Reports', 'reports', 'Insights'],
@@ -39,7 +40,8 @@ export type Action = {
 };
 export type Row = { title: string; info: string; actions: Action[]; metric?: number };
 export async function request(path: string, method = 'GET', body?: Data) {
-  if (!base || !/^https:\/\/[a-z\d.-]+(:\d+)?$/i.test(base)) throw Error('Admin HTTPS endpoint missing.');
+  if (!isAdminApiConfigured)
+    throw Error('Admin HTTPS endpoint missing (set EXPO_PUBLIC_ADMIN_API in build .env).');
   const token = await getAccessToken();
   if (!token) throw Error('Session expired. Sign in again.');
   const abort = new AbortController(),
@@ -59,7 +61,7 @@ export async function request(path: string, method = 'GET', body?: Data) {
       throw Error(
         'Cannot reach ' +
           base +
-          '. Check the PC server, certificate and Wi-Fi. Refresh before retrying a change.',
+          '. Check your internet connection and backend service status. Refresh before retrying a change.',
       );
     });
     const result = await res.json().catch(() => null);

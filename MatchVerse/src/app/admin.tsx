@@ -24,6 +24,7 @@ import { isVerifiedAdmin } from '@/lib/adminAccess';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import {
   sections,
+  isAdminApiConfigured,
   request,
   loadSection,
   execute,
@@ -170,6 +171,15 @@ function Panel({ section }: { section?: Section }) {
     };
   }, [refresh, section]);
 
+  // Auto-reconnect when disconnected (if HTTPS endpoint is configured)
+  useEffect(() => {
+    if (!error || !isAdminApiConfigured) return;
+    const retry = setInterval(() => {
+      if (!lock.current) void refresh(true);
+    }, 15000);
+    return () => clearInterval(retry);
+  }, [error, refresh]);
+
   // Supabase Realtime sync across jobs, users, tickets, scans
   useEffect(() => {
     if (!isSupabaseConfigured) return;
@@ -314,10 +324,24 @@ function Panel({ section }: { section?: Section }) {
         <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
             <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Control center</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#1e293b', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
-              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: rtLive ? '#14b8a6' : '#f59e0b' }} />
-              <Text style={{ color: '#e2e8f0', fontSize: 11, fontWeight: '700' }}>{rtLive ? 'LIVE' : 'SYNC'}</Text>
-            </View>
+            {(() => {
+              const apiOk = isAdminApiConfigured && !error && !!data;
+              const status = !apiOk
+                ? error || !isAdminApiConfigured
+                  ? 'OFFLINE'
+                  : 'SYNC'
+                : rtLive
+                  ? 'LIVE'
+                  : 'SYNC';
+              const dotColor =
+                status === 'LIVE' ? '#14b8a6' : status === 'OFFLINE' ? '#ef4444' : '#f59e0b';
+              return (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#1e293b', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+                  <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
+                  <Text style={{ color: '#e2e8f0', fontSize: 11, fontWeight: '700' }}>{status}</Text>
+                </View>
+              );
+            })()}
           </View>
           <Text style={{ color: '#b7f5e7' }}>
             {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}

@@ -19,7 +19,7 @@ import {
 } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { COLORS } from '@/constants/mockData';
-import { request, type Data } from '@/lib/adminNative';
+import { isAdminApiConfigured, request, type Data } from '@/lib/adminNative';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 interface LogEntry {
@@ -174,9 +174,18 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         <View style={st.heroTop}>
           <View style={{ flex: 1 }}>
             <View style={st.badgeRow}>
-              <View style={[st.dot, { backgroundColor: rtConnected ? '#14b8a6' : '#f59e0b' }]} />
-              <Text style={st.badgeTxt}>{rtConnected ? 'REALTIME LIVE' : 'SYNCING'}</Text>
-              {isRunning && (
+              {(() => {
+                const online = isAdminApiConfigured && !error;
+                const badge = !online ? 'OFFLINE' : rtConnected ? 'REALTIME LIVE' : 'SYNCING';
+                const dotColor = !online ? '#ef4444' : rtConnected ? '#14b8a6' : '#f59e0b';
+                return (
+                  <>
+                    <View style={[st.dot, { backgroundColor: dotColor }]} />
+                    <Text style={st.badgeTxt}>{badge}</Text>
+                  </>
+                );
+              })()}
+              {isRunning && !error && (
                 <Text style={st.timerTxt}>· {elapsed}s elapsed</Text>
               )}
             </View>
