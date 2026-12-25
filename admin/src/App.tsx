@@ -131,6 +131,9 @@ function DashboardView() {
   const [runs, setRuns] = useState<ScanRunRow[]>([]);
   const [scanErrors, setScanErrors] = useState<ScanErrorRow[]>([]);
   const [scanLogs, setScanLogs] = useState<import('./lib/api').ScanLogEntry[]>([]);
+  const [logQuery, setLogQuery] = useState('');
+  const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
+  const [logPaused, setLogPaused] = useState(false);
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [page, setPage] = useState(0);
   const [usersPage, setUsersPage] = useState(0);
@@ -550,6 +553,34 @@ function DashboardView() {
                     <RefreshCw size={14} /> Refresh Logs
                   </button>
                 </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                  <input
+                    placeholder="Filter terminal logs by source or keyword..."
+                    aria-label="Filter terminal logs"
+                    value={logQuery}
+                    onChange={(e) => setLogQuery(e.target.value)}
+                    style={{ flex: '1 1 200px', minHeight: 34, fontSize: 12.5 }}
+                  />
+                  <select
+                    aria-label="Log level filter"
+                    value={logLevel}
+                    onChange={(e) => setLogLevel(e.target.value as 'all' | 'info' | 'warn' | 'error')}
+                    style={{ minHeight: 34, fontSize: 12.5 }}
+                  >
+                    <option value="all">All levels</option>
+                    <option value="info">Info</option>
+                    <option value="warn">Warn</option>
+                    <option value="error">Error</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ height: 34, fontSize: 12 }}
+                    onClick={() => setLogPaused((p) => !p)}
+                  >
+                    {logPaused ? 'Resume' : 'Pause'}
+                  </button>
+                </div>
                 <div
                   style={{
                     background: '#0f172a',
@@ -563,10 +594,23 @@ function DashboardView() {
                     lineHeight: 1.55,
                   }}
                 >
-                  {scanLogs.length === 0 ? (
-                    <div style={{ color: '#94a3b8' }}>No live scan logs in current server session yet. Start a scan to stream real-time logs.</div>
-                  ) : (
-                    scanLogs.map((l) => (
+                  {(() => {
+                    const q = logQuery.trim().toLowerCase();
+                    const filtered = scanLogs.filter(
+                      (l) =>
+                        (logLevel === 'all' || l.level === logLevel) &&
+                        (!q || `${l.sourceName} ${l.sourceId} ${l.message}`.toLowerCase().includes(q)),
+                    );
+                    if (filtered.length === 0) {
+                      return (
+                        <div style={{ color: '#94a3b8' }}>
+                          {scanLogs.length === 0
+                            ? 'No live scan logs in current server session yet. Start a scan to stream real-time logs.'
+                            : 'No log lines match the current filter.'}
+                        </div>
+                      );
+                    }
+                    return filtered.map((l) => (
                       <div
                         key={l.id}
                         style={{
@@ -578,8 +622,8 @@ function DashboardView() {
                         [{new Date(l.timestamp).toTimeString().slice(0, 8)}] [{l.sourceName}]
                         {l.scanRunId ? ` [scan:${l.scanRunId.slice(0, 8)}]` : ''} {l.message}
                       </div>
-                    ))
-                  )}
+                    ));
+                  })()}
                 </div>
               </div>
 

@@ -17,7 +17,7 @@ import {
   Square,
   Terminal,
 } from 'lucide-react-native';
-import { Text } from '@/components/mv/Typography';
+import { Text, TextInput } from '@/components/mv/Typography';
 import { COLORS } from '@/constants/mockData';
 import { request, type Data } from '@/lib/adminNative';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
@@ -42,6 +42,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [rtConnected, setRtConnected] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [error, setError] = useState('');
+  const [logPaused, setLogPaused] = useState(false);
+  const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
+  const [logQuery, setLogQuery] = useState('');
+  const [clearedAfterId, setClearedAfterId] = useState(0);
   const logScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const startedAtRef = useRef<number | null>(null);
 
@@ -200,7 +204,9 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           <View style={[st.progressFill, { width: `${progress}%` as `${number}%` }]} />
         </View>
         <Text style={st.progressLbl}>
-          {control?.completed ?? 0} / {control?.total ?? 0} sources ({progress}%)
+          {isRunning
+            ? `${control?.completed ?? 0} / ${control?.total ?? 0} sources scanned (${progress}%)`
+            : `Idle · ${sourceStats.enabled} enabled / ${sourceStats.total} registered`}
           {failedList.length ? ` · ${failedList.length} failed` : ''}
         </Text>
 
@@ -296,7 +302,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         </View>
       )}
 
-      {/* Registry KPI Grid */}
+      {/* Registry KPI Grid (clean 2x2) */}
       <View style={st.kpiGrid}>
         <Kpi label="Registered" value={sourceStats.total} color={COLORS.navy} />
         <Kpi label="Enabled" value={sourceStats.enabled} color={COLORS.greenText} />
@@ -304,12 +310,14 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         <Kpi label="Auth / Blocked" value={sourceStats.blocked} color={COLORS.amberText} />
       </View>
 
-      {/* Latest Run Totals */}
+      {/* Latest Run Totals (clean 2-row balanced grid) */}
       <View style={st.kpiGrid}>
         <Kpi label="Fetched" value={totFetched} color={COLORS.blue} />
         <Kpi label="Inserted" value={totInserted} color={COLORS.teal} />
         <Kpi label="Updated" value={totUpdated} color={COLORS.navy} />
-        <Kpi label="Dupes" value={totDupes} color={COLORS.slateText} />
+      </View>
+      <View style={st.kpiGrid}>
+        <Kpi label="Duplicates" value={totDupes} color={COLORS.slateText} />
         <Kpi label="Rejected" value={totRejected} color={totRejected > 0 ? COLORS.redText : COLORS.greenText} />
       </View>
 
@@ -317,21 +325,71 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       <View style={st.termCard}>
         <View style={st.termHeader}>
           <Terminal size={15} color="#14b8a6" />
-          <Text style={st.termTitle}>Live Terminal Logs ({logs.length})</Text>
+          <Text style={st.termTitle}>Live Terminal ({logs.filter((e) => e.id > clearedAfterId).length})</Text>
           {busy && <ActivityIndicator size="small" color="#14b8a6" />}
+          <Pressable
+            accessibilityLabel={logPaused ? 'Resume auto-scroll' : 'Pause auto-scroll'}
+            style={st.termChip}
+            onPress={() => setLogPaused((p) => !p)}
+          >
+            <Text style={st.termChipTxt}>{logPaused ? 'Resume' : 'Pause'}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Clear terminal display"
+            style={st.termChip}
+            onPress={() => setClearedAfterId(logs[logs.length - 1]?.id ?? clearedAfterId)}
+          >
+            <Text style={st.termChipTxt}>Clear</Text>
+          </Pressable>
+        </View>
+        <View style={st.termControls}>
+          <TextInput
+            style={st.termSearch}
+            value={logQuery}
+            onChangeText={setLogQuery}
+            placeholder="Filter logs by source or keyword..."
+            placeholderTextColor="#64748b"
+          />
+          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+            {(['all', 'info', 'warn', 'error'] as const).map((lvl) => (
+              <Pressable
+                key={lvl}
+                style={[st.termChip, logLevel === lvl && { backgroundColor: COLORS.teal }]}
+                onPress={() => setLogLevel(lvl)}
+              >
+                <Text style={[st.termChipTxt, logLevel === lvl && { color: COLORS.navy }]}>
+                  {lvl.toUpperCase()}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
         <ScrollView
           ref={logScrollRef}
           style={st.termBody}
           nestedScrollEnabled
-          onContentSizeChange={() => logScrollRef.current?.scrollToEnd({ animated: false })}
+          onContentSizeChange={() => {
+            if (!logPaused) logScrollRef.current?.scrollToEnd({ animated: false });
+          }}
         >
-          {logs.length === 0 ? (
-            <Text style={st.termMuted}>
-              No logs in current server session yet. Tap &quot;Scan All Enabled&quot; to stream real-time logs.
-            </Text>
-          ) : (
-            logs.slice(-60).map((entry) => (
+          {(() => {
+            const q = logQuery.trim().toLowerCase();
+            const filtered = logs.filter(
+              (e) =>
+                e.id > clearedAfterId &&
+                (logLevel === 'all' || e.level === logLevel) &&
+                (!q || `${e.sourceName} ${e.sourceId} ${e.message}`.toLowerCase().includes(q)),
+            );
+            if (filtered.length === 0) {
+              return (
+                <Text style={st.termMuted}>
+                  {logs.length === 0
+                    ? 'No logs in current server session yet. Tap "Scan All Enabled" to stream real-time logs.'
+                    : 'No log lines match the current filter.'}
+                </Text>
+              );
+            }
+            return filtered.slice(-80).map((entry) => (
               <Text
                 key={entry.id}
                 selectable
@@ -350,8 +408,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
                 [{new Date(entry.timestamp).toTimeString().slice(0, 8)}] [{entry.sourceName}]
                 {entry.scanRunId ? ` [scan:${entry.scanRunId.slice(0, 8)}]` : ''} {entry.message}
               </Text>
-            ))
-          )}
+            ));
+          })()}
         </ScrollView>
       </View>
     </View>
@@ -454,6 +512,29 @@ const st = StyleSheet.create({
     backgroundColor: COLORS.navyMuted,
   },
   termTitle: { color: '#e2e8f0', fontSize: 12.5, fontWeight: '700', flex: 1 },
+  termChip: {
+    backgroundColor: '#1e293b',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  termChipTxt: { color: '#cbd5e1', fontSize: 10.5, fontWeight: '700' },
+  termControls: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 8,
+    backgroundColor: '#0b1220',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.navyMuted,
+  },
+  termSearch: {
+    backgroundColor: '#1e293b',
+    color: '#e2e8f0',
+    fontSize: 12,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
   termBody: { maxHeight: 220, padding: 10 },
   termMuted: { color: '#94a3b8', fontSize: 11.5, lineHeight: 18 },
   termLine: {

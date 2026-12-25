@@ -258,7 +258,19 @@ function Panel({ section }: { section?: Section }) {
         <TextInput
           style={[s.input, { flex: 1 }]}
           value={query}
-          placeholder={remote ? 'Search ' + section : 'Search sections or records'}
+          placeholder={
+            section === 'users'
+              ? 'Search users by name or email...'
+              : section === 'jobs'
+                ? 'Search jobs by title or company...'
+                : section === 'sources'
+                  ? 'Search all 126 job sources...'
+                  : section === 'tickets'
+                    ? 'Search support tickets...'
+                    : section === 'audit'
+                      ? 'Search audit events...'
+                      : 'Search admin sections...'
+          }
           onChangeText={(v) => {
             search(v);
             if (!v) {
