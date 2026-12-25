@@ -2,7 +2,7 @@ import {Contact} from '@/components/mv/Contact';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Check, Eye, EyeOff, KeyRound, Lock, Mail } from 'lucide-react-native';
+import { Check, Circle, Eye, EyeOff, KeyRound, Lock, Mail } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -180,7 +180,6 @@ export default function ForgotPasswordScreen() {
 
         {!codeVerified && (
           <>
-            {' '}
             <View style={styles.card}>
               <Text style={styles.label}>Email Address</Text>
               <View style={styles.inputRow}>
@@ -211,7 +210,11 @@ export default function ForgotPasswordScreen() {
                   <ActivityIndicator color={COLORS.white} size="small" />
                 ) : (
                   <Text style={styles.btnText}>
-                    {seconds > 0 ? `Resend in ${seconds}s` : 'Send Reset Code'}
+                    {seconds > 0
+                      ? `Resend in 00:${String(seconds).padStart(2, '0')}`
+                      : sentAt > 0
+                        ? 'Resend Reset Code'
+                        : 'Send Reset Code'}
                   </Text>
                 )}
               </Pressable>
@@ -255,8 +258,8 @@ export default function ForgotPasswordScreen() {
               <Text style={styles.resendText}>
                 {expired
                   ? 'Code expired. Request another email.'
-                  : seconds > 0
-                    ? `Resend code in 00:${String(seconds).padStart(2, '0')}`
+                  : otpCode.length === 6
+                    ? '6-digit code entered.'
                     : 'Enter the 6-digit code from your recovery email'}
               </Text>
             </View>
@@ -305,24 +308,41 @@ export default function ForgotPasswordScreen() {
               { ok: hasSym, label: '1 symbol' },
             ].map((r) => (
               <View key={r.label} style={[styles.rulePill, r.ok && styles.rulePillOk]}>
-                <Check size={11} color={r.ok ? COLORS.greenText : COLORS.slateText} strokeWidth={3} />
+                {r.ok ? (
+                  <Check size={11} color={COLORS.greenText} strokeWidth={3} />
+                ) : (
+                  <Circle size={9} color={COLORS.slateText} strokeWidth={2.5} />
+                )}
                 <Text style={[styles.ruleText, r.ok && styles.ruleTextOk]}>{r.label}</Text>
               </View>
             ))}
           </View>
         </View>
 
-        <Pressable
-          style={[styles.submitBtn, resetting && styles.btnDisabled]}
-          onPress={handleResetPassword}
-          disabled={resetting || sendingCode}
-        >
-          {resetting ? (
-            <ActivityIndicator color={COLORS.white} size="small" />
-          ) : (
-            <Text style={styles.btnText}>Reset Password</Text>
-          )}
-        </Pressable>
+        {(() => {
+          const canSubmit =
+            !resetting &&
+            !sendingCode &&
+            (codeVerified || (otpCode.length === 6 && !expired)) &&
+            hasLen &&
+            hasNum &&
+            hasSym &&
+            newPwd.length > 0 &&
+            newPwd === confirmPwd;
+          return (
+            <Pressable
+              style={[styles.submitBtn, !canSubmit && styles.btnDisabled]}
+              onPress={handleResetPassword}
+              disabled={!canSubmit}
+            >
+              {resetting ? (
+                <ActivityIndicator color={COLORS.white} size="small" />
+              ) : (
+                <Text style={styles.btnText}>Reset Password</Text>
+              )}
+            </Pressable>
+          );
+        })()}
 
         <View style={styles.bottomLink}>
           <Text style={styles.remember}>Remember your password? </Text>
