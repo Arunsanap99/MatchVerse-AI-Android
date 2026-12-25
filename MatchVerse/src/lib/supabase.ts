@@ -126,11 +126,20 @@ export function getSupabaseClient(): SupabaseClient {
   return cachedClient;
 }
 
-export async function getAccessToken(): Promise<string | null> {
+export async function getAccessToken(forceRefresh = false): Promise<string | null> {
   if (!isSupabaseConfigured) return null;
   try {
-    const { data } = await getSupabaseClient().auth.getSession();
-    return data.session?.access_token ?? null;
+    const client = getSupabaseClient();
+    const { data } = await client.auth.getSession();
+    const session = data.session;
+    if (!session) return null;
+    const expiresSoon =
+      typeof session.expires_at === 'number' && session.expires_at * 1000 - Date.now() < 60_000;
+    if (forceRefresh || expiresSoon) {
+      const refreshed = await client.auth.refreshSession();
+      if (refreshed.data.session?.access_token) return refreshed.data.session.access_token;
+    }
+    return session.access_token ?? null;
   } catch {
     return null;
   }

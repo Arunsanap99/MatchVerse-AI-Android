@@ -39,7 +39,7 @@ export type Action = {
   kind?: string;
 };
 export type Row = { title: string; info: string; actions: Action[]; metric?: number };
-export async function request(path: string, method = 'GET', body?: Data) {
+export async function request(path: string, method = 'GET', body?: Data, retried = false): Promise<Data> {
   if (!isAdminApiConfigured)
     throw Error('Admin HTTPS endpoint missing (set EXPO_PUBLIC_ADMIN_API in build .env).');
   const token = await getAccessToken();
@@ -64,6 +64,10 @@ export async function request(path: string, method = 'GET', body?: Data) {
           '. Check your internet connection and backend service status. Refresh before retrying a change.',
       );
     });
+    if (res.status === 401 && !retried) {
+      const fresh = await getAccessToken(true);
+      if (fresh) return request(path, method, body, true);
+    }
     const result = await res.json().catch(() => null);
     if (!res.ok || !result)
       throw Error(
