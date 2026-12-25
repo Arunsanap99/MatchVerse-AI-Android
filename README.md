@@ -10,16 +10,11 @@
 
 ---
 
-## Product UI Showcase
+## Android App Preview
 
 | Jobs & Explainable AI Matching | Resume Parsing & Candidate Profile |
 | :---: | :---: |
-| ![MatchVerse Jobs and AI Matching](docs/screenshots/mobile-jobs-matching.jpg) | ![MatchVerse Resume and Profile](docs/screenshots/resume-profile.jpg) |
-
-### Admin Dashboard — Live Scraping Control Center
-<p align="center">
-  <img src="docs/screenshots/admin-live-scraping.jpg" alt="MatchVerse Admin Live Scraping Control Center" width="90%" />
-</p>
+| ![MatchVerse Android Jobs and AI Matching](docs/screenshots/mobile-jobs-matching.jpg) | ![MatchVerse Android Resume and Profile](docs/screenshots/resume-profile.jpg) |
 
 ---
 
