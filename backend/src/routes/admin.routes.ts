@@ -17,6 +17,7 @@ import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middl
 import { sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
 import { runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
+import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
@@ -479,6 +480,28 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         error: err instanceof Error ? err.message : 'HireDoor public discovery failed.',
       });
     }
+  });
+
+  router.get('/linkedin/status', async (_req, res) => {
+    const admin = getSupabaseAdminClient();
+    const publishedCount = admin
+      ? (await admin.from('jobs').select('id', { count: 'exact', head: true }).eq('source_id', 'linkedin').eq('status', 'published')).count ?? 0
+      : 0;
+    const auth = checkLinkedInAuthorization();
+    res.json({
+      sourceId: 'linkedin',
+      status: auth.authorized ? 'IMPLEMENTED_UNVERIFIED' : 'NEEDS_AUTHORIZATION',
+      ...auth,
+      publishedOfficialJobs: publishedCount,
+      blocker: sourceBlocker('linkedin'),
+    });
+  });
+
+  router.post('/linkedin/discover', async (req, res) => {
+    const keywords = typeof req.body?.keywords === 'string' ? req.body.keywords : undefined;
+    const location = typeof req.body?.location === 'string' ? req.body.location : undefined;
+    const result = await runLinkedInDiscovery({ keywords, location });
+    res.status(result.blocked ? 403 : 200).json(result);
   });
 
   router.get('/scans/logs', (req, res) => {
