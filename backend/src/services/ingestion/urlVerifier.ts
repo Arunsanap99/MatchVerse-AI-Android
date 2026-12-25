@@ -67,6 +67,25 @@ export const boards = [
   ['ashby', 'mintlify', 'Mintlify'],
   ['ashby', 'zapier', 'Zapier'],
   ['ashby', 'neon', 'Neon'],
+  ['greenhouse', 'braze', 'Braze'],
+  ['greenhouse', 'canonical', 'Canonical'],
+  ['greenhouse', 'affirm', 'Affirm'],
+  ['greenhouse', 'reddit', 'Reddit'],
+  ['greenhouse', 'scaleai', 'Scale AI'],
+  ['greenhouse', 'pagerduty', 'PagerDuty'],
+  ['greenhouse', 'twitch', 'Twitch'],
+  ['greenhouse', 'checkr', 'Checkr'],
+  ['greenhouse', 'chime', 'Chime'],
+  ['ashby', 'harvey', 'Harvey'],
+  ['ashby', 'cognition', 'Cognition'],
+  ['ashby', 'baseten', 'Baseten'],
+  ['ashby', 'temporal', 'Temporal'],
+  ['ashby', 'lovable', 'Lovable'],
+  ['ashby', 'suno', 'Suno'],
+  ['ashby', 'runway', 'Runway'],
+  ['lever', 'zoox', 'Zoox'],
+  ['lever', 'outreach', 'Outreach'],
+  ['smartrecruiters', 'WesternDigital', 'Western Digital'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -91,6 +110,7 @@ export function boardFor(source: string, company: string, url: string) {
         rubrik: 'https://www.rubrik.com/company/careers/departments/job.' + id,
         mongodb: 'https://www.mongodb.com/careers/job/',
         point72: 'https://boards.greenhouse.io/point72/jobs/' + id,
+        chime: 'https://boards.greenhouse.io/chime/jobs/' + id,
       };
       return boards.find(
         ([type, slug, name]) =>
