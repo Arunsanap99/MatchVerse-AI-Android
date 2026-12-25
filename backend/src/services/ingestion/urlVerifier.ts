@@ -295,10 +295,18 @@ export function verifier(fetchBoard = fetchAtsBoard) {
     }
   };
 }
-export async function revalidatePublishedJobs(options?: { limit?: number; applyStatusUpdates?: boolean }) {
+export const BOARDS_VERSION = boards.length;
+
+export async function revalidatePublishedJobs(options?: {
+  limit?: number;
+  applyStatusUpdates?: boolean;
+  allowBulkHide?: boolean;
+  maxHideFraction?: number;
+}) {
   const db = getSupabaseAdminClient();
   if (!db) throw Error('Admin database unavailable');
   const summary = {
+    boardsVersion: BOARDS_VERSION,
     totalChecked: 0,
     liveOk: 0,
     atsDirect: 0,
@@ -306,9 +314,13 @@ export async function revalidatePublishedJobs(options?: { limit?: number; applyS
     blockedOrRateLimited: 0,
     timedOutOrError: 0,
     invalidQuarantined: 0,
+    anomalyGuardTriggered: false,
   };
+  const maxHideFraction = options?.maxHideFraction ?? 0.1;
   const check = verifier();
   let cursor = '';
+  const pendingHideIds: string[] = [];
+  const pendingExpireIds: string[] = [];
   while (summary.totalChecked < (options?.limit ?? Infinity)) {
     let q = db
       .from('jobs')
@@ -331,17 +343,49 @@ export async function revalidatePublishedJobs(options?: { limit?: number; applyS
         summary.liveOk += ids.length;
         continue;
       }
-      if (state === 'dead') summary.expiredDead += ids.length;
-      else if (state === 'error') summary.timedOutOrError += ids.length;
-      else summary.invalidQuarantined += ids.length;
-      if (state!=='error' && options?.applyStatusUpdates !== false) {
+      if (state === 'dead') {
+        summary.expiredDead += ids.length;
+        pendingExpireIds.push(...ids);
+      } else if (state === 'error') {
+        summary.timedOutOrError += ids.length;
+      } else {
+        summary.invalidQuarantined += ids.length;
+        pendingHideIds.push(...ids);
+      }
+    }
+  }
+
+  if (options?.applyStatusUpdates !== false) {
+    // Bulk-status-change anomaly guard prevents stale workers from silently hiding valid jobs
+    const maxSafeHide = Math.max(50, Math.ceil(summary.totalChecked * maxHideFraction));
+    if (pendingHideIds.length > maxSafeHide && options?.allowBulkHide !== true) {
+      summary.anomalyGuardTriggered = true;
+      console.warn(
+        JSON.stringify({
+          event: 'revalidate.anomaly_guard_triggered',
+          boardsVersion: BOARDS_VERSION,
+          totalChecked: summary.totalChecked,
+          pendingHideCount: pendingHideIds.length,
+          maxSafeHide,
+        }),
+      );
+    } else {
+      for (let i = 0; i < pendingHideIds.length; i += 100) {
         const { error } = await db
           .from('jobs')
-          .update({ status: state === 'dead' ? 'expired' : 'hidden' })
+          .update({ status: 'hidden' })
           .eq('status', 'published')
-          .in('id', ids);
+          .in('id', pendingHideIds.slice(i, i + 100));
         if (error) throw error;
       }
+    }
+    for (let i = 0; i < pendingExpireIds.length; i += 100) {
+      const { error } = await db
+        .from('jobs')
+        .update({ status: 'expired' })
+        .eq('status', 'published')
+        .in('id', pendingExpireIds.slice(i, i + 100));
+      if (error) throw error;
     }
   }
   return summary;

@@ -43,6 +43,19 @@ const COMPANY_ALIASES: Record<string, string> = {
   salesforcecom: 'salesforce',
   hpes: 'hewlettpackard',
   tcs: 'tataconsultancy',
+  hcltech: 'hcl',
+  freechargebiz: 'freecharge',
+  gleanwork: 'glean',
+  boschg: 'bosch',
+};
+
+const LOCATION_SYNONYMS: Record<string, string[]> = {
+  bengaluru: ['bangalore', 'blr'],
+  bangalore: ['bengaluru', 'blr'],
+  gurugram: ['gurgaon'],
+  gurgaon: ['gurugram'],
+  mumbai: ['bombay', 'navi mumbai'],
+  delhi: ['new delhi', 'ncr', 'noida', 'gurugram', 'gurgaon'],
 };
 
 export function normalizeCompanyName(value: string | null | undefined): string {
@@ -94,10 +107,13 @@ export function isLocationCompatible(leadLoc: string | null | undefined, jobLoc:
   if (!a || !b || a === 'india' || b.includes('remote') || a.includes('remote')) return true;
   if (a.includes(b) || b.includes(a)) return true;
   const tokA = a.split(/[\s,/-]+/).filter((t) => t.length >= 3);
-  return tokA.some((t) => b.includes(t));
+  return tokA.some((t) => b.includes(t) || (LOCATION_SYNONYMS[t] ?? []).some((syn) => b.includes(syn)));
 }
 
-export const AUTO_PUBLISH_CONFIDENCE_THRESHOLD = 75;
+export const AUTO_PUBLISH_CONFIDENCE_THRESHOLD = Math.max(
+  60,
+  Math.min(100, Number(process.env.HIRED_RESOLVER_MIN_CONFIDENCE || 75)),
+);
 
 /**
  * Evidence-based resolver matching a public discovery lead against already-verified

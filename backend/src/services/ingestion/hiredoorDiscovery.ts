@@ -251,9 +251,26 @@ export async function runHireDoorPublicDiscovery(maxLeads = 2000): Promise<HireD
   let rejected = 0;
 
   for (const card of rawCards) {
-    const companyName = card.lines[0];
-    const postedRaw = card.lines[1];
-    const title = card.lines[2];
+    // Skip leading single-character logo avatar initials (e.g. "A", "C", "G")
+    const cleaned = card.lines.filter((l) => l.trim().length > 0);
+    let offset = 0;
+    while (offset < cleaned.length && cleaned[offset].trim().length <= 2) {
+      offset += 1;
+    }
+    const parts = cleaned.slice(offset);
+    let companyName = parts[0] || '';
+    let postedRaw = '';
+    let title = '';
+    if (parts.length >= 3 && /\bago\b|today|yesterday|just now/i.test(parts[1])) {
+      postedRaw = parts[1];
+      title = parts[2];
+    } else if (parts.length >= 3 && /\bago\b|today|yesterday|just now/i.test(parts[2])) {
+      title = parts[1];
+      postedRaw = parts[2];
+    } else if (parts.length >= 2) {
+      title = parts[1];
+      postedRaw = parts[2] || '';
+    }
     if (!companyName || !title || /sign in|log in|create your account/i.test(title) || !normalizeCompanyName(companyName)) {
       rejected += 1;
       continue;
