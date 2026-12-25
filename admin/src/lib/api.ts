@@ -253,6 +253,29 @@ export const adminApi = {
       body: payload,
     }),
   getScans: () => fetchJson<{ runs: ScanRunRow[]; errors: ScanErrorRow[] }>('/api/v1/admin/scans'),
+  hiredoorStatus: () =>
+    fetchJson<{ sourceId: string; status: string; publishedOfficialJobs: number; blocker: string | null }>(
+      '/api/v1/admin/hiredoor/status',
+    ),
+  hiredoorDiscover: () =>
+    fetchJson<{ discovered: number; matched: number; unresolved: number; rejected: number; blocked: boolean }>(
+      '/api/v1/admin/hiredoor/discover',
+      { method: 'POST', body: {} },
+    ),
+  linkedinStatus: () =>
+    fetchJson<{
+      sourceId: string;
+      status: string;
+      authorized: boolean;
+      missingRequirements: string[];
+      publishedOfficialJobs: number;
+      blocker: string | null;
+    }>('/api/v1/admin/linkedin/status'),
+  linkedinDiscover: (keywords = 'Software Engineer', location = 'India') =>
+    fetchJson<{ discovered: number; matched: number; unresolved: number; blocked: boolean; blockerReason: string | null }>(
+      '/api/v1/admin/linkedin/discover',
+      { method: 'POST', body: { keywords, location } },
+    ),
   getScanLogs: (params?: { sourceId?: string; sinceId?: number; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.sourceId) qs.set('sourceId', params.sourceId);

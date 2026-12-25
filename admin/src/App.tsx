@@ -476,6 +476,51 @@ function DashboardView() {
               </div>
 
               <div className="card">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor &amp; LinkedIn Discovery</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      HireDoor runs permitted no-login public discovery resolved to official ATS URLs. LinkedIn requires written authorization config.
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() =>
+                        adminApi
+                          .hiredoorDiscover()
+                          .then((r) =>
+                            setNotice(
+                              `HireDoor public: ${r.discovered} discovered · ${r.matched} official ATS matched · ${r.unresolved} unresolved`,
+                            ),
+                          )
+                          .catch((e) => setError((e as Error).message))
+                      }
+                    >
+                      Run HireDoor Discovery
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() =>
+                        adminApi
+                          .linkedinStatus()
+                          .then((r) =>
+                            r.authorized
+                              ? setNotice(`LinkedIn authorized (${r.status})`)
+                              : setError(
+                                  `LinkedIn blocked — missing: ${r.missingRequirements.join(', ')}`,
+                                ),
+                          )
+                          .catch((e) => setError((e as Error).message))
+                      }
+                    >
+                      Check LinkedIn Status
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <h2 style={{ fontSize: 15, margin: 0 }}>Live Terminal Scraping Logs ({scanLogs.length})</h2>
                   <button

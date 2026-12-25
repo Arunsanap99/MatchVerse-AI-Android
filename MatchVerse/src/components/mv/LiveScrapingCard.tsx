@@ -131,6 +131,11 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         );
       } else if (path === 'scans/expire') {
         Alert.alert('Expiry Sweep Complete', `${res.expired ?? 0} stale jobs marked expired.`);
+      } else if (path === 'hiredoor/discover') {
+        Alert.alert(
+          'HireDoor Public Discovery',
+          `Discovered: ${res.discovered ?? 0} · Official ATS matched: ${res.matched ?? 0} · Unresolved: ${res.unresolved ?? 0} · Rejected: ${res.rejected ?? 0}`,
+        );
       } else {
         Alert.alert('Action Accepted', label);
       }
@@ -252,6 +257,34 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           >
             <CheckCircle2 size={13} color="#14b8a6" />
             <Text style={[st.actionTxt, { fontSize: 12 }]}>Verify Links</Text>
+          </Pressable>
+        </View>
+
+        <View style={st.btnRow}>
+          <Pressable
+            disabled={!!actionBusy}
+            style={[st.actionBtn, st.ghostBtn]}
+            onPress={() =>
+              void runAction('hiredoor', 'HireDoor public discovery', 'hiredoor/discover', 'POST', {})
+            }
+          >
+            <Text style={[st.actionTxt, { fontSize: 12, color: '#99f6e4' }]}>
+              {actionBusy === 'hiredoor' ? 'Scanning…' : 'HireDoor Public'}
+            </Text>
+          </Pressable>
+          <Pressable
+            disabled={!!actionBusy}
+            style={[st.actionBtn, st.ghostBtn]}
+            onPress={() =>
+              void runAction('linkedin', 'LinkedIn discovery check', 'linkedin/discover', 'POST', {
+                keywords: 'Software Engineer',
+                location: 'India',
+              })
+            }
+          >
+            <Text style={[st.actionTxt, { fontSize: 12, color: '#fcd34d' }]}>
+              {actionBusy === 'linkedin' ? 'Checking…' : 'LinkedIn Status'}
+            </Text>
           </Pressable>
         </View>
       </View>
