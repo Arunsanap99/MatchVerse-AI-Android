@@ -1,12 +1,13 @@
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
+ENV NODE_OPTIONS="--max-old-space-size=384"
 COPY package*.json tsconfig.json ./
-RUN npm ci
+RUN npm ci --no-audit --no-fund
 COPY src ./src
 RUN npm run build && npm prune --omit=dev
 FROM node:24-bookworm-slim
 WORKDIR /app
-ENV NODE_ENV=production PORT=5000
+ENV NODE_ENV=production PORT=5000 NODE_OPTIONS="--max-old-space-size=384"
 COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
