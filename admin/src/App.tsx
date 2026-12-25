@@ -503,6 +503,21 @@ function DashboardView() {
                       className="btn btn-ghost"
                       onClick={() =>
                         adminApi
+                          .linkedinDiscover('Software Engineer', 'India')
+                          .then((r) =>
+                            setNotice(
+                              `LinkedIn discovery: ${r.discovered} discovered · ${r.matched} official ATS matched · ${r.unresolved} unresolved`,
+                            ),
+                          )
+                          .catch((e) => setError((e as Error).message))
+                      }
+                    >
+                      Run LinkedIn Discovery
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() =>
+                        adminApi
                           .linkedinStatus()
                           .then((r) =>
                             r.authorized
