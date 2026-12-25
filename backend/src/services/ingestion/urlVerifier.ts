@@ -53,6 +53,7 @@ export const boards = [
   ['ashby', 'coderabbit', 'CodeRabbit'],
   ['ashby', 'opengov', 'OpenGov'],
   ['ashby', 'futureworks', 'FutureWorks'],
+  ['greenhouse', 'point72', 'Point72'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -76,6 +77,7 @@ export function boardFor(source: string, company: string, url: string) {
         airbnb: 'https://careers.airbnb.com/positions/' + id,
         rubrik: 'https://www.rubrik.com/company/careers/departments/job.' + id,
         mongodb: 'https://www.mongodb.com/careers/job/',
+        point72: 'https://boards.greenhouse.io/point72/jobs/' + id,
       };
       return boards.find(
         ([type, slug, name]) =>
