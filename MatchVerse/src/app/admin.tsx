@@ -19,6 +19,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, Download, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
+import { RazorpayTestCheckoutCard } from '@/components/mv/RazorpayTestCheckoutCard';
 import { useAuth } from '@/providers/AuthProvider';
 import { isVerifiedAdmin } from '@/lib/adminAccess';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
@@ -480,6 +481,9 @@ function Panel({ section }: { section?: Section }) {
             {section !== 'live' && section !== 'automation' && common}
             {(section === 'live' || section === 'automation') && (
               <LiveScrapingCard onChanged={refreshScans} />
+            )}
+            {(section === 'payments' || section === 'subscriptions') && (
+              <RazorpayTestCheckoutCard />
             )}
             {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
             {section === 'sources' && <>

@@ -172,7 +172,11 @@ sandbox.post('/qr',async(req,res)=>{
   const out=await createTestQrForOrder(db,req.user!.id,parsed.data.plan,parsed.data.id,parsed.data.expiresInSeconds??900);
   res.status(out.status).json(out.body);
  }catch{
-  res.status(502).json({error:'Razorpay QR creation unavailable for this test account.'});
+  res.status(502).json({
+   code:'QR_PROVIDER_ERROR',
+   fallbackAvailable:true,
+   error:'Razorpay QR creation failed on the provider side. Use standard Razorpay Checkout fallback or enable UPI QR in your Razorpay Dashboard.',
+  });
  }
 });
 sandbox.get('/qr/:id',async(req,res)=>{
@@ -220,6 +224,26 @@ sandbox.post('/qr/:id/regenerate',async(req,res)=>{
   const out=await createTestQrForOrder(db,req.user!.id,old.plan_id,newId,parsed.data.expiresInSeconds??900);
   res.status(out.status).json(out.body);
  }catch{
-  res.status(502).json({error:'Could not regenerate Razorpay QR code.'});
+  res.status(502).json({
+   code:'QR_PROVIDER_ERROR',
+   fallbackAvailable:true,
+   error:'Could not regenerate Razorpay QR code. Use standard Razorpay Checkout fallback.',
+  });
  }
+});
+sandbox.get('/history',async(_req,res)=>{
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ const [orders,events]=await Promise.all([
+  db.from('mv_test_orders').select('id,user_id,plan_id,amount,provider_id,payment_id,verified_at,created_at').order('created_at',{ascending:false}).limit(25),
+  db.from('mv_test_events').select('id,kind,payment_id,order_id,received_at').order('received_at',{ascending:false}).limit(25),
+ ]);
+ if(orders.error||events.error)return void res.status(503).json({error:'Could not load payment history.'});
+ res.json({
+  mode:'test',
+  monetizationEnabled:false,
+  entitlementsFromTest:false,
+  orders:orders.data,
+  events:events.data,
+ });
 });

@@ -7,8 +7,17 @@ import {
   View,
 } from 'react-native';
 import { Image } from 'expo-image';
-import { CheckCircle2, Clock, QrCode, RefreshCw, ShieldAlert, X } from 'lucide-react-native';
+import {
+  CheckCircle2,
+  Clock,
+  CreditCard,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  X,
+} from 'lucide-react-native';
 import { Text } from '@/components/mv/Typography';
+import { COLORS } from '@/constants/mockData';
 
 export interface QrPaymentSession {
   id: string;
@@ -16,7 +25,7 @@ export interface QrPaymentSession {
   imageUrl: string | null;
   amount: number;
   currency: string;
-  status: 'active' | 'paid' | 'expired' | 'closed' | string;
+  status: 'active' | 'paid' | 'expired' | 'closed' | 'error' | string;
   closeBy: number | null;
   mode: 'test' | string;
   entitlementGranted: boolean;
@@ -27,9 +36,11 @@ interface QrPaymentModalProps {
   session: QrPaymentSession | null;
   busy?: boolean;
   error?: string;
+  fallbackAvailable?: boolean;
   onClose: () => void;
   onRefreshStatus: () => void;
   onRegenerate: () => void;
+  onFallbackCheckout?: () => void;
 }
 
 function formatCountdown(secondsLeft: number): string {
@@ -44,9 +55,11 @@ export function QrPaymentModal({
   session,
   busy = false,
   error = '',
+  fallbackAvailable = false,
   onClose,
   onRefreshStatus,
   onRegenerate,
+  onFallbackCheckout,
 }: QrPaymentModalProps) {
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -73,16 +86,23 @@ export function QrPaymentModal({
         <View style={styles.card}>
           <View style={styles.header}>
             <View style={styles.titleRow}>
-              <QrCode size={18} color="#14b8a6" />
+              <View style={styles.iconPill}>
+                <QrCode size={18} color={COLORS.teal} />
+              </View>
               <Text style={styles.title}>Dynamic UPI QR</Text>
             </View>
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close QR payment">
-              <X size={20} color="#94a3b8" />
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Close QR payment"
+            >
+              <X size={20} color={COLORS.slateDark} />
             </Pressable>
           </View>
 
           <View style={styles.testBanner}>
-            <ShieldAlert size={14} color="#f59e0b" />
+            <ShieldAlert size={14} color={COLORS.amberText} />
             <Text style={styles.testBannerTxt}>
               Test Mode only · Live payments & monetization are disabled
             </Text>
@@ -96,8 +116,10 @@ export function QrPaymentModal({
               <View style={styles.qrFrame}>
                 {isPaid ? (
                   <View style={styles.stateBox}>
-                    <CheckCircle2 size={44} color="#10b981" />
-                    <Text style={[styles.stateTitle, { color: '#10b981' }]}>Payment Captured (Test)</Text>
+                    <CheckCircle2 size={44} color={COLORS.greenText} />
+                    <Text style={[styles.stateTitle, { color: COLORS.greenText }]}>
+                      Payment Captured (Test)
+                    </Text>
                     <Text style={styles.stateSub}>No production entitlement granted.</Text>
                   </View>
                 ) : session.imageUrl && !isExpired ? (
@@ -109,12 +131,12 @@ export function QrPaymentModal({
                   />
                 ) : (
                   <View style={styles.stateBox}>
-                    <Clock size={36} color="#94a3b8" />
+                    <Clock size={36} color={COLORS.slateText} />
                     <Text style={styles.stateTitle}>
                       {isExpired ? 'QR Expired / Closed' : 'QR Unavailable'}
                     </Text>
                     <Text style={styles.stateSub}>
-                      Regenerate a fresh single-use QR to try again.
+                      Regenerate a fresh QR or use standard Razorpay Checkout.
                     </Text>
                   </View>
                 )}
@@ -122,25 +144,33 @@ export function QrPaymentModal({
 
               {!isPaid && session.closeBy ? (
                 <View style={styles.timerRow}>
-                  <Clock size={14} color={isExpired ? '#ef4444' : '#14b8a6'} />
-                  <Text style={[styles.timerTxt, isExpired && { color: '#ef4444' }]}>
+                  <Clock size={14} color={isExpired ? COLORS.redText : COLORS.blue} />
+                  <Text style={[styles.timerTxt, isExpired && { color: COLORS.redText }]}>
                     {isExpired ? 'Expired' : `Expires in ${formatCountdown(secondsLeft)}`}
                   </Text>
                 </View>
               ) : null}
 
-              <View style={styles.badge}>
-                <Text style={styles.badgeTxt}>Status: {isPaid ? 'PAID' : isExpired ? 'EXPIRED' : session.status.toUpperCase()}</Text>
+              <View style={[styles.badge, isPaid && { backgroundColor: COLORS.greenBg }]}>
+                <Text style={[styles.badgeTxt, isPaid && { color: COLORS.greenText }]}>
+                  Status: {isPaid ? 'PAID' : isExpired ? 'EXPIRED' : session.status.toUpperCase()}
+                </Text>
               </View>
             </>
+          ) : error ? (
+            <View style={styles.errorBox}>
+              <ShieldAlert size={28} color={COLORS.redText} />
+              <Text style={styles.errorBoxTitle}>QR Generation Unavailable</Text>
+              <Text style={styles.errorTxt}>{error}</Text>
+            </View>
           ) : (
             <View style={styles.stateBox}>
-              <ActivityIndicator color="#14b8a6" />
-              <Text style={styles.stateSub}>Preparing QR payment session...</Text>
+              <ActivityIndicator color={COLORS.blue} />
+              <Text style={styles.stateSub}>Generating Razorpay UPI QR...</Text>
             </View>
           )}
 
-          {error ? <Text style={styles.errorTxt}>{error}</Text> : null}
+          {session && error ? <Text style={styles.errorTxt}>{error}</Text> : null}
 
           <View style={styles.actions}>
             {!isPaid && !isExpired && session ? (
@@ -150,7 +180,7 @@ export function QrPaymentModal({
                 onPress={onRefreshStatus}
                 accessibilityRole="button"
               >
-                <RefreshCw size={14} color="#042f2e" />
+                <RefreshCw size={14} color={COLORS.white} />
                 <Text style={styles.primaryBtnTxt}>{busy ? 'Checking...' : 'Check Status'}</Text>
               </Pressable>
             ) : null}
@@ -161,11 +191,23 @@ export function QrPaymentModal({
                 onPress={onRegenerate}
                 accessibilityRole="button"
               >
-                <QrCode size={14} color="#99f6e4" />
+                <QrCode size={14} color={COLORS.blue} />
                 <Text style={styles.ghostBtnTxt}>Regenerate QR</Text>
               </Pressable>
             ) : null}
           </View>
+
+          {!isPaid && (fallbackAvailable || Boolean(error)) && onFallbackCheckout ? (
+            <Pressable
+              style={[styles.btn, styles.fallbackBtn]}
+              disabled={busy}
+              onPress={onFallbackCheckout}
+              accessibilityRole="button"
+            >
+              <CreditCard size={14} color={COLORS.white} />
+              <Text style={styles.primaryBtnTxt}>Use Standard Razorpay Checkout (Fallback)</Text>
+            </Pressable>
+          ) : null}
         </View>
       </View>
     </Modal>
@@ -175,7 +217,7 @@ export function QrPaymentModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(2, 6, 23, 0.78)',
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: 20,
@@ -183,10 +225,10 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 380,
-    backgroundColor: '#0f172a',
+    backgroundColor: COLORS.white,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: 'rgba(20, 184, 166, 0.28)',
+    borderColor: COLORS.slateBorder,
     padding: 18,
     gap: 12,
   },
@@ -200,41 +242,52 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
+  iconPill: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#CCFBF1',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#f8fafc',
+    color: COLORS.navy,
   },
   testBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    backgroundColor: COLORS.amberBg,
     borderRadius: 10,
-    paddingVertical: 7,
+    paddingVertical: 8,
     paddingHorizontal: 10,
   },
   testBannerTxt: {
     fontSize: 11,
-    color: '#fcd34d',
+    fontWeight: '600',
+    color: COLORS.amberText,
     flex: 1,
   },
   amount: {
     fontSize: 28,
     fontWeight: '800',
-    color: '#f8fafc',
+    color: COLORS.navy,
     textAlign: 'center',
     marginTop: 2,
   },
   sub: {
     fontSize: 12,
-    color: '#94a3b8',
+    color: COLORS.slateText,
     textAlign: 'center',
   },
   qrFrame: {
     height: 220,
     borderRadius: 14,
-    backgroundColor: '#ffffff',
+    backgroundColor: COLORS.canvas,
+    borderWidth: 1,
+    borderColor: COLORS.slateBorder,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -253,13 +306,25 @@ const styles = StyleSheet.create({
   stateTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#0f172a',
+    color: COLORS.navy,
     textAlign: 'center',
   },
   stateSub: {
     fontSize: 12,
-    color: '#64748b',
+    color: COLORS.slateText,
     textAlign: 'center',
+  },
+  errorBox: {
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.redBg,
+    borderRadius: 12,
+    padding: 16,
+  },
+  errorBoxTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.redText,
   },
   timerRow: {
     flexDirection: 'row',
@@ -270,11 +335,11 @@ const styles = StyleSheet.create({
   timerTxt: {
     fontSize: 13,
     fontWeight: '600',
-    color: '#14b8a6',
+    color: COLORS.blue,
   },
   badge: {
     alignSelf: 'center',
-    backgroundColor: 'rgba(20, 184, 166, 0.14)',
+    backgroundColor: COLORS.blueSoft,
     borderRadius: 999,
     paddingHorizontal: 12,
     paddingVertical: 4,
@@ -282,44 +347,49 @@ const styles = StyleSheet.create({
   badgeTxt: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#5eead4',
+    color: COLORS.blue,
     letterSpacing: 0.4,
   },
   errorTxt: {
     fontSize: 12,
-    color: '#f87171',
+    color: COLORS.redText,
     textAlign: 'center',
   },
   actions: {
     flexDirection: 'row',
     gap: 10,
-    marginTop: 4,
+    marginTop: 2,
   },
   btn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 11,
+    paddingHorizontal: 12,
     borderRadius: 10,
   },
   primaryBtn: {
-    backgroundColor: '#14b8a6',
+    flex: 1,
+    backgroundColor: COLORS.blue,
   },
   primaryBtnTxt: {
-    color: '#042f2e',
+    color: COLORS.white,
     fontSize: 13,
     fontWeight: '700',
   },
   ghostBtn: {
+    flex: 1,
     borderWidth: 1,
-    borderColor: 'rgba(153, 246, 228, 0.35)',
-    backgroundColor: 'rgba(20, 184, 166, 0.08)',
+    borderColor: COLORS.blueBorder,
+    backgroundColor: COLORS.blueSoft,
   },
   ghostBtnTxt: {
-    color: '#99f6e4',
+    color: COLORS.blue,
     fontSize: 13,
     fontWeight: '600',
+  },
+  fallbackBtn: {
+    backgroundColor: COLORS.navy,
   },
 });
