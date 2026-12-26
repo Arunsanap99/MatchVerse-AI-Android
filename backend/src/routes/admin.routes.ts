@@ -14,7 +14,7 @@ import { boards } from '../services/ingestion/urlVerifier.js';
 import { env } from '../config/env.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
-import { sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
+import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
 import { runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
@@ -234,8 +234,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }, {});
     const enriched = MASTER_SOURCE_CATALOG.map((s) => ({
       ...s,
-      available: available(s.id),
-      blocker:sourceBlocker(s.id),
+      available: !credentialBlocker(s.id, stored),
+      blocker: credentialBlocker(s.id, stored),
       envConfigured: stored.has(s.id)
         ? true
         : s.envKeys?.length
@@ -289,6 +289,14 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     ) {
       res.status(403).json({ error: sourceBlocker(id) || 'Provider authorization required' });
       return;
+    }
+    if (parsed.success && parsed.data.enabled && catalog?.requiresKey) {
+      const lookup = await admin.from('source_credentials').select('source_id').eq('source_id', id);
+      const reason = credentialBlocker(id, new Set(lookup.data?.map(row => row.source_id)));
+      if (lookup.error || reason) {
+        res.status(409).json({ error: reason || 'Cannot verify credentials' });
+        return;
+      }
     }
     if (parsed.success && parsed.data.config) {
       const cfg = parsed.data.config;
@@ -464,7 +472,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json({
       sourceId: 'hiredoor',
       status: 'NEEDS_AUTHORIZATION',
-      robotsAllowedPublic: true,
+      robotsAllowedPublic: null,
       publishedOfficialJobs: publishedCount,
       blocker: sourceBlocker('hiredoor'),
       note: 'Public /latest-jobs leads are only published when resolved to a verified official employer/ATS apply URL via leadResolver.ts (confidence >= 75).',
@@ -473,6 +481,11 @@ export function createAdminRouter(verifier?: TokenVerifier) {
 
   router.post('/hiredoor/discover', async (_req, res) => {
     try {
+      const blocker = sourceBlocker('hiredoor');
+      if (blocker) {
+        res.status(403).json({ error: blocker });
+        return;
+      }
       const result = await runHireDoorPublicDiscovery(100);
       res.json(result);
     } catch (err) {
@@ -540,7 +553,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   });
 
   router.get('/scans/control', async (_req, res) => {
-    res.json(await state());
+    const current = await state();
+    res.json({ ...current, ...workerStatus(current) });
   });
   router.post('/scans/stop', async (_req, res) => {
     res.json(await stop());

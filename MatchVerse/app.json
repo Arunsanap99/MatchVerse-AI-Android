@@ -17,7 +17,7 @@
         "monochromeImage": "./assets/mv-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "versionCode": 7,
+      "versionCode": 9,
       "package": "ai.matchverse.careers",
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES"

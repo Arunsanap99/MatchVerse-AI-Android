@@ -18,7 +18,23 @@ export function sourceBlocker(id: string) {
   return null;
 }
 const db = () => getSupabaseAdminClient()!;
-const worker = randomUUID();
+// A Windows worker advertises availability in the existing service-only lease.
+let worker: string = randomUUID();
+let local = false;
+export function workerStatus(s: Pick<State, 'worker' | 'lease_until'>, now = Date.now()) {
+  const leaseActive = !!s.worker && Date.parse(s.lease_until || '') > now;
+  return { leaseActive, workerKind: !leaseActive ? null : s.worker?.startsWith('0043abcd-') ? 'windows' : 'server' };
+}
+export function enableWindowsWorker() {
+  local = true;
+  worker = '0043abcd-' + worker.slice(9);
+}
+export function credentialBlocker(id: string, stored: Set<string>) {
+  const entry = MASTER_SOURCE_CATALOG.find(s => s.id === id);
+  const missing = entry?.requiresKey && !stored.has(id) &&
+    (!entry.envKeys?.length || !entry.envKeys.every(k => process.env[k]?.trim()));
+  return sourceBlocker(id) || (missing ? 'Provider credentials required' : null);
+}
 export const available = (id: string) => sourceBlocker(id) === null;
 type State = {
   revision: number;
@@ -66,9 +82,12 @@ export async function queue(id?: string, retry = false, scheduled = false) {
     const reason = sourceBlocker(id);
     if (reason) throw Error(reason);
   }
-  const ids = r.data.map((x) => String(x.id)).filter(available);
+  const credentials = await db().from('source_credentials').select('source_id');
+  if (credentials.error) throw credentials.error;
+  const stored = new Set<string>(credentials.data.map(x => x.source_id));
+  const ids = r.data.map((x) => String(x.id)).filter(i => !credentialBlocker(i, stored));
   for (const row of r.data) {
-    const reason = sourceBlocker(row.id);
+    const reason = credentialBlocker(row.id, stored);
     if (reason)
       emitScanLog({
         sourceId: row.id,
@@ -88,13 +107,13 @@ export async function queue(id?: string, retry = false, scheduled = false) {
       pending,
       failed: [],
       current_source: null,
-      worker: null,
-      lease_until: null,
+      worker: workerStatus(s).workerKind === 'windows' ? s.worker : null,
+      lease_until: workerStatus(s).workerKind === 'windows' ? s.lease_until : null,
       stop_requested: false,
       next_at: next(s.minutes),
     };
   });
-  void tick();
+  if (local || process.env.EXTERNAL_WORKER !== 'true') void tick();
   return result;
 }
 export function stop() {
@@ -109,6 +128,10 @@ export async function tick() {
   busy = true;
   try {
     let s = await state();
+    if (local && !active(s)) {
+      s = await mutate(r => active(r) || (r.worker !== worker && workerStatus(r).leaseActive)
+        ? null : { worker, lease_until: next(2) });
+    }
     if (!active(s)) {
       if (!s.enabled || Date.parse(s.next_at) > Date.now()) return;
       s = await queue(undefined, false, true);
@@ -133,6 +156,14 @@ export async function tick() {
         60000,
       );
       try {
+        if (!id && s.total === 1) {
+          // A targeted scan should never expire or revalidate unrelated sources.
+          await mutate(r => r.worker === worker ? {
+            phase: r.stop_requested ? 'stopped' : r.failed.length ? 'partial' : 'completed',
+            worker: local ? worker : null, lease_until: local ? next(2) : null, next_at: next(r.minutes),
+          } : null);
+          return;
+        }
         if (!id) {
           const expired = await runExpirySweep();
           emitScanLog({
@@ -167,7 +198,7 @@ export async function tick() {
           });
           return;
         }
-        const result = await runSourceScan(id).catch(() => null);
+        const result = available(id) ? await runSourceScan(id).catch(() => null) : null;
         const failed = !result || result.status === 'failed' || result.errorCount > 0;
         s = await mutate((r) =>
           r.worker !== worker

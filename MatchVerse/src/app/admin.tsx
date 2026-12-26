@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -147,7 +146,7 @@ function Panel({ section }: { section?: Section }) {
         }
       } catch (e) {
         if (n === serial.current) {
-          set(undefined);
+          if (!quiet) set(undefined);
           fail(e instanceof Error ? e.message : 'Could not load data');
         }
       } finally {
@@ -210,6 +209,7 @@ function Panel({ section }: { section?: Section }) {
       void sb.removeChannel(channel);
     };
   }, [section, refresh]);
+  const refreshScans = useCallback(() => void refresh(true), [refresh]);
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
     () =>
@@ -236,8 +236,10 @@ function Panel({ section }: { section?: Section }) {
           if (!Number.isNaN(parsed.getTime())) normalized[k] = parsed.toISOString();
         }
       }
-      if (a.body?.id === 'auto') a.body.id = (await request('request-id')).id;
-      const result = await execute(a, normalized);
+      const submitted = a.body?.id === 'auto'
+        ? { ...a, body: { ...a.body, id: (await request('request-id')).id } }
+        : a;
+      const result = await execute(submitted, normalized);
       edit(undefined);
       form({});
       if (a.route === 'email/verify') setStatusDialog({ title: 'SMTP Status', body: String(result.state) });
@@ -247,7 +249,7 @@ function Panel({ section }: { section?: Section }) {
           body: String(result.summary.liveOk) + ' verified of ' + result.summary.totalChecked,
         });
       else setStatusDialog({ title: 'Action Completed', body: a.label });
-      await refresh();
+      await refresh(true);
     } catch (e) {
       setStatusDialog({
         title: 'Request Failed',
@@ -314,7 +316,7 @@ function Panel({ section }: { section?: Section }) {
           {error}
         </Text>
       )}
-      {busy && !pulling && section !== 'live' && section !== 'automation' && <ActivityIndicator color="#2563eb" />}
+      {!!section && busy && !pulling && section !== 'live' && section !== 'automation' && <ActivityIndicator color="#2563eb" />}
     </>
   );
   if (!section)
@@ -326,7 +328,7 @@ function Panel({ section }: { section?: Section }) {
       >
         <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
-            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Control center</Text>
+            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Admin overview</Text>
             {(() => {
               const apiOk = isAdminApiConfigured && !error && !!data;
               const status = !apiOk
@@ -339,7 +341,7 @@ function Panel({ section }: { section?: Section }) {
               const dotColor =
                 status === 'LIVE' ? '#14b8a6' : status === 'OFFLINE' ? '#ef4444' : '#f59e0b';
               return (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#1e293b', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#11447a', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
                   <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
                   <Text style={{ color: '#e2e8f0', fontSize: 11, fontWeight: '700' }}>{status}</Text>
                 </View>
@@ -357,22 +359,23 @@ function Panel({ section }: { section?: Section }) {
                 ['Sources', overview.activeSources],
                 ['Companies', overview.totalCompanies],
               ].map(([lbl, val]) => (
-                <View key={String(lbl)} style={{ flexGrow: 1, minWidth: 68, backgroundColor: '#1e293b', borderRadius: 12, paddingVertical: 8, paddingHorizontal: 10 }}>
-                  <Text style={{ color: 'white', fontSize: 17, fontWeight: '800' }}>{String(val ?? '—')}</Text>
-                  <Text style={{ color: '#94a3b8', fontSize: 11 }}>{String(lbl)}</Text>
+                <View key={String(lbl)} style={{ flexGrow: 1, minWidth: '45%', backgroundColor: '#174780', borderRadius: 12, paddingVertical: 8, paddingHorizontal: 10 }}>
+                  <Text style={{ color: 'white', fontSize: 21, fontWeight: '800' }}>{String(val ?? '—')}</Text>
+                  <Text style={{ color: '#dbeafe', fontSize: 12 }}>{String(lbl)}</Text>
                 </View>
               ))}
             </View>
           )}
         </View>
         {common}
+        {data && query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
           [...new Set(sections.map((t) => t[3]))].map((group) => {
             const list = sections.filter(
               (t) =>
                 t[3] === group &&
                 visible(data.access.permissions, t[2]) &&
-                t[1].toLowerCase().includes(query.toLowerCase()),
+                t[1].toLowerCase().includes(query.trim().toLowerCase()),
             );
             return list.length ? (
               <View key={group} style={{ gap: 10 }}>
@@ -381,7 +384,8 @@ function Panel({ section }: { section?: Section }) {
                   {list.map(([key, label]) => (
                     <Pressable
                       key={key}
-                      style={[s.tile, { width: width > 680 ? '31%' : width < 350 ? '100%' : '48%' }]}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [s.tile, { backgroundColor: pressed ? '#e0f2fe' : 'white', width: width > 680 ? '31%' : width < 350 ? '100%' : '48%' }]}
                       onPress={() => router.push(('/admin/' + key) as never)}
                     >
                       <Text style={{ color: '#0f172a', fontWeight: '600', flex: 1 }}>{label}</Text>
@@ -415,7 +419,7 @@ function Panel({ section }: { section?: Section }) {
           <View style={{ gap: 10 }}>
             {section !== 'live' && section !== 'automation' && common}
             {(section === 'live' || section === 'automation') && (
-              <LiveScrapingCard onChanged={() => void refresh(true)} />
+              <LiveScrapingCard onChanged={refreshScans} />
             )}
             {filters[section] && (
               <View style={s.row}>
@@ -542,7 +546,7 @@ function Panel({ section }: { section?: Section }) {
                       : k === 'priority' && section === 'tickets'
                         ? 'normal, high, or urgent'
                         : k === 'email'
-                          ? 'matchverseai.support@gmail.com'
+                          ? 'Enter email address'
                           : k === 'applyUrl' || k === 'destination' || k === 'url'
                             ? 'https://...'
                             : 'Enter ' + k.replace(/_/g, ' ')
@@ -584,7 +588,9 @@ function Panel({ section }: { section?: Section }) {
             </Text>
             <View style={s.row}>
               {button('Cancel', () => setPendingConfirm(null))}
-              {button('Confirm', () => void runConfirmed(), true)}
+              <Pressable accessibilityRole="button" disabled={saving} style={[s.button, s.selected]} onPress={runConfirmed}>
+                <Text style={{ color: 'white', fontWeight: '700' }}>Confirm</Text>
+              </Pressable>
             </View>
           </View>
         </View>
@@ -610,12 +616,14 @@ const s = StyleSheet.create({
     backgroundColor: 'white',
     padding: 14,
     borderRadius: 15,
-    minHeight: 70,
+    minHeight: 64,
+    borderColor: '#dbeafe',
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
   },
-  hero: { padding: 20, gap: 8, borderRadius: 20, backgroundColor: '#102749' },
+  hero: { padding: 20, gap: 8, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
   number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
   card: { backgroundColor: 'white', borderRadius: 16, padding: 16, gap: 10 },

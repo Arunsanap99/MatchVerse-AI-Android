@@ -483,14 +483,30 @@ async function persistJobs(
     }
   }
 
-  // 5. Concurrent updates (batch size 12)
-  for (let i = 0; i < toUpdate.length; i += 12) {
-    const batch = toUpdate.slice(i, i + 12);
-    const res = await Promise.all(batch.map((u) => admin.from('jobs').update(u.patch).eq('id', u.id)));
-    for (const r of res) {
-      if (r.error) errors.push(`job update: ${r.error.message}`);
-      else updated += 1;
+  // Collapse repeated IDs before writing to avoid concurrent row locks.
+  const unique = new Map<string, Record<string, unknown>>();
+  for (const { id, patch } of toUpdate) {
+    const prev = unique.get(id);
+    if (prev) {
+      const refs = [...(prev.sources as { applyUrl: string }[]), ...(patch.sources as { applyUrl: string }[])];
+      patch.sources = [...new Map(refs.map(ref => [ref.applyUrl.toLowerCase(), ref])).values()];
+      patch.skills = [...new Set([...(prev.skills as string[]), ...(patch.skills as string[])])].slice(0, 30);
     }
+    unique.set(id, patch);
+  }
+  const writes = [...unique];
+  for (let i = 0; i < writes.length; i += 3) {
+    await Promise.all(writes.slice(i, i + 3).map(async ([id, patch]) => {
+      for (let attempt = 0; ; attempt++) {
+        const { error } = await admin.from('jobs').update(patch).eq('id', id);
+        if (!error) { updated++; return; }
+        if (attempt >= 2 || !['57014', '40001', '40P01', '55P03'].includes(error.code)) {
+          errors.push('job update: ' + error.message);
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt + Math.random() * 250));
+      }
+    }));
   }
 
   return { inserted, updated, skipped, errors };

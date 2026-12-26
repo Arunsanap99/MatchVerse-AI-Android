@@ -14,9 +14,11 @@ export function UpdateCard({compact=false}:{compact?:boolean}){
  const db=getSupabaseClient();
  void db.from('mv_releases').select('code,version,minimum,notes,url,sha256').eq('enabled',true).order('code',{ascending:false}).limit(1).maybeSingle().then(({data,error})=>{
  if(!active)return;
- if(error||!data)return report('No release information available.');
- if(availableRelease(data,Number(nativeBuildVersion)))set(data);
- report(Number(nativeBuildVersion)>=data.code?'Up to date':'');
+ if(error)return report('Update service unavailable.');
+ if(!data)return report('No published updates.');
+ if(Number(nativeBuildVersion)>=data.code)return report('Up to date');
+ if(!availableRelease(data,Number(nativeBuildVersion)))return report('Update metadata could not be verified.');
+ set(data);report('Update available');
  });
  return ()=>{active=false}
  },[]);

@@ -309,61 +309,8 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     }
   }
   if (key === 'live' || key === 'automation') {
-    const [c, logs, logFeed, cat, srcs] = await Promise.all([
-      request('scans/control'),
-      request('scans'),
-      request('scans/logs?limit=80').catch(() => ({ items: [] })),
-      request('catalog').catch(() => ({ total: 0, items: [] })),
-      request('sources').catch(() => ({ items: [] })),
-    ]);
+    const [c, logs] = await Promise.all([request('scans/control'), request('scans')]);
     const running = ['running', 'queued', 'verifying'].includes(c.phase);
-    const totalSources = cat.total || srcs.items?.length || 0;
-    const enabledCount = (srcs.items || []).filter((s: Data) => s.enabled).length;
-    const disabledCount = (srcs.items || []).filter((s: Data) => !s.enabled).length;
-    const blockedCount = (cat.items || []).filter((s: Data) => !s.available).length;
-    const recentRuns = (logs.runs || []).slice(0, 12);
-    const totFetched = recentRuns.reduce((a: number, r: Data) => a + (r.jobs_fetched || 0), 0);
-    const totInserted = recentRuns.reduce((a: number, r: Data) => a + (r.jobs_inserted || 0), 0);
-    const totUpdated = recentRuns.reduce((a: number, r: Data) => a + (r.jobs_updated || 0), 0);
-    const totDupes = recentRuns.reduce((a: number, r: Data) => a + (r.meta?.duplicates || 0), 0);
-    const totRejected = recentRuns.reduce(
-      (a: number, r: Data) => a + (r.meta?.rejectedUrls || 0) + (r.meta?.invalidRows || 0),
-      0,
-    );
-
-    add(
-      'Source Registry Summary',
-      line(
-        totalSources + ' registered',
-        enabledCount + ' enabled',
-        disabledCount + ' disabled',
-        blockedCount + ' auth/restricted',
-      ),
-    );
-    rows.push({
-      title: 'Live Pipeline · ' + String(c.phase).toUpperCase(),
-      info: line(
-        c.completed + '/' + c.total + ' sources',
-        c.current_source ? 'Current: ' + c.current_source : 'Idle',
-        c.failed.length + ' failed',
-        'Fetched ' + totFetched,
-        'Inserted ' + totInserted,
-        'Updated ' + totUpdated,
-        'Duplicates ' + totDupes,
-        'Rejected ' + totRejected,
-      ),
-      metric: c.total > 0 ? Math.min(c.completed, c.total) : 0,
-      actions: [
-        ...(running
-          ? c.stop_requested
-            ? []
-            : [btn('Emergency Stop', 'scans/stop')]
-          : [
-              btn('Scan All Enabled', 'scans/start'),
-              ...(c.failed.length ? [btn('Retry Failed (' + c.failed.length + ')', 'scans/retry')] : []),
-            ]),
-      ],
-    });
     add(
       'Schedule',
       c.enabled ? 'Every ' + c.minutes + ' min · Next: ' + when(c.next_at) : 'Schedule disabled',
@@ -375,25 +322,9 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     if (!running)
       add(
         'Maintenance',
-        'Run expiry sweep or verify official application URLs',
+        'Check for expired jobs',
         btn('Expiry Sweep', 'scans/expire'),
-        btn('Verify Links', 'scans/revalidate'),
       );
-    const liveLogLines = (logFeed.items || [])
-      .slice(-30)
-      .map(
-        (l: Data) =>
-          '[' +
-          new Date(l.timestamp).toTimeString().slice(0, 8) +
-          '] [' +
-          l.sourceName +
-          '] ' +
-          l.message,
-      )
-      .join('\n');
-    if (liveLogLines) {
-      add('Live Terminal Logs (' + logFeed.items.length + ')', liveLogLines);
-    }
     for (const e of logs.errors) add('Error · ' + e.source_id, line(e.stage, when(e.created_at)));
     for (const l of logs.runs) {
       const reasons = l.meta?.rejectionReasons
@@ -644,29 +575,22 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       );
     }
   }
-  if (key === 'settings' || key === 'updates') {
+  if (key === 'settings') add('Help & Support', 'Open Help & Support in Settings to contact the team.');
+  if (key === 'updates') {
     const r = await request('releases');
-    if (key === 'settings')
-      add(
-        'Support contact',
-        r.email,
-        btn('Change address', 'releases/support', 'PUT', { email: r.email }, ['email']),
-      );
-    else {
-      add(
-        'Android releases',
-        'Drafts only. No APK or OTA will be published.',
-        btn('Save APK draft', 'releases', 'POST', {}, [
-          'version',
-          'code',
-          'minimum',
-          'url',
-          'sha256',
-          'notes',
-        ]),
-      );
-      for (const a of r.items) add(a.version, line(a.code, a.enabled ? 'Available' : 'Draft', a.notes));
-    }
+    add(
+      'Android releases',
+      'Drafts only. No APK or OTA will be published.',
+      btn('Save APK draft', 'releases', 'POST', {}, [
+        'version',
+        'code',
+        'minimum',
+        'url',
+        'sha256',
+        'notes',
+      ]),
+    );
+    for (const a of r.items) add(a.version, line(a.code, a.enabled ? 'Available' : 'Draft', a.notes));
   }
   if (key === 'health') {
     const r = await request('diagnostics');

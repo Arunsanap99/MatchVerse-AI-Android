@@ -14,7 +14,7 @@ healthRouter.get('/', (_req, res) => {
   res.json({
     service: 'matchverse-backend',
     status: 'ok',
-    phase: '2-batch-1',
+    phase: '0043',
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
     supabaseHost,

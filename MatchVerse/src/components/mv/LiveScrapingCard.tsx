@@ -10,7 +10,6 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-  AlertTriangle,
   CheckCircle2,
   Maximize2,
   Minimize2,
@@ -27,6 +26,7 @@ import { isAdminApiConfigured, request, type Data } from '@/lib/adminNative';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 interface LogEntry {
+  displayKey?: string;
   id: number;
   timestamp: string;
   sourceId: string;
@@ -40,7 +40,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [control, setControl] = useState<Data | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [runs, setRuns] = useState<Data[]>([]);
-  const [sourceStats, setSourceStats] = useState({ total: 126, enabled: 0, disabled: 0, blocked: 0 });
+  const [sourceStats, setSourceStats] = useState({ total: 0, enabled: 0, disabled: 0, blocked: 0 });
   const [busy, setBusy] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [rtConnected, setRtConnected] = useState(false);
@@ -50,54 +50,76 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
   const [logQuery, setLogQuery] = useState('');
   const [clearedAfterId, setClearedAfterId] = useState(0);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(true);
   const [terminalFull, setTerminalFull] = useState(false);
   const [noticeDialog, setNoticeDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null);
   const logScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const fullScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const startedAtRef = useRef<number | null>(null);
 
+  const latestRequest = useRef(0);
   const loadAll = useCallback(async (quiet = false) => {
+    const requestId = ++latestRequest.current;
     if (!quiet) setBusy(true);
     try {
       const [c, scanData, logData, cat, srcs] = await Promise.all([
         request('scans/control'),
         request('scans'),
-        request('scans/logs?limit=120').catch(() => ({ items: [] })),
-        request('catalog').catch(() => ({ total: 126, items: [] })),
+        request('scans/logs?limit=120').catch(() => ({ items: null })),
+        request('catalog').catch(() => ({ total: 0, items: [] })),
         request('sources').catch(() => ({ items: [] })),
       ]);
+      if (requestId !== latestRequest.current) return;
       setControl(c);
       setRuns(Array.isArray(scanData.runs) ? scanData.runs : []);
-      setLogs(Array.isArray(logData.items) ? logData.items : []);
+      if (Array.isArray(logData.items)) {
+        const entries: LogEntry[] = logData.items.map((entry: LogEntry) => ({
+          ...entry, displayKey: entry.timestamp + '-' + entry.id, id: Date.parse(entry.timestamp),
+        }));
+        // Scan runs are shared across the Render API and separate Windows worker.
+        for (const run of scanData.runs || []) {
+          if (!run.finished_at || entries.some((e) => e.scanRunId === run.id)) continue;
+          entries.push({
+            id: Date.parse(run.finished_at), timestamp: run.finished_at,
+            sourceId: run.source_id, sourceName: run.source_id, scanRunId: run.id,
+            level: run.status === 'failed' ? 'error' : run.error_count ? 'warn' : 'info',
+            message: [run.status, 'Inserted ' + run.jobs_inserted, 'Updated ' + run.jobs_updated].join(' | '),
+          });
+        }
+        entries.sort((a, b) => a.id - b.id);
+        setLogs(entries);
+
+      }
       const items = Array.isArray(srcs.items) ? srcs.items : [];
       const catItems = Array.isArray(cat.items) ? cat.items : [];
       setSourceStats({
-        total: cat.total || items.length || 126,
+        total: cat.total || items.length,
         enabled: items.filter((s: Data) => s.enabled).length,
         disabled: items.filter((s: Data) => !s.enabled).length,
         blocked: catItems.filter((s: Data) => !s.available).length,
       });
-      setError('');
+      setError(logData.items === null ? 'Terminal unavailable. Retrying automatically.' : '');
     } catch (e) {
+      if (requestId !== latestRequest.current) return;
       setError(e instanceof Error ? e.message : 'Could not load live scraping status.');
     } finally {
-      if (!quiet) setBusy(false);
+      if (requestId === latestRequest.current) setBusy(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAll(false);
+    const initial = setTimeout(() => void loadAll(false), 0);
+    return () => clearTimeout(initial);
   }, [loadAll]);
 
   // Adaptive polling: 6s while scanning, 25s while idle; skip when app is backgrounded
   const isRunning = !!control && ['running', 'queued', 'verifying'].includes(String(control.phase));
   useEffect(() => {
-    if (isRunning && !startedAtRef.current) startedAtRef.current = Date.now();
-    if (!isRunning) {
-      startedAtRef.current = null;
+    const resetClock = setTimeout(() => {
+      startedAtRef.current = isRunning ? Date.now() : null;
       setElapsed(0);
-    }
+      if (isRunning) setTerminalOpen(true);
+    }, 0);
     const pollTimer = setInterval(() => {
       if (AppState.currentState === 'active') void loadAll(true);
     }, isRunning ? 6000 : 25000);
@@ -107,6 +129,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         }, 1000)
       : null;
     return () => {
+      clearTimeout(resetClock);
       clearInterval(pollTimer);
       if (clockTimer) clearInterval(clockTimer);
     };
@@ -119,7 +142,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     const channel = sb
       .channel('mv-admin-live-scraping')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_control' }, (payload) => {
-        if (payload.new) setControl(payload.new as Data);
+        if (payload.new) setControl((prev) => ({ ...prev, ...(payload.new as Data) }));
         void loadAll(true);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_runs' }, () => {
@@ -136,7 +159,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
   async function runAction(key: string, label: string, path: string, method = 'POST', body?: Data) {
     setActionBusy(key);
-    if (['all', 'retry', 'hiredoor'].includes(key)) setTerminalOpen(true);
+    if (['all', 'retry'].includes(key)) setTerminalOpen(true);
     try {
       const res = await request(path, method, body);
       if (path === 'scans/revalidate' && res.summary) {
@@ -149,11 +172,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           title: 'Expiry Sweep Complete',
           body: `${res.expired ?? 0} stale jobs marked expired.`,
         });
-      } else if (path === 'hiredoor/discover') {
-        setNoticeDialog({
-          title: 'HireDoor Public Discovery',
-          body: `Discovered: ${res.discovered ?? 0} · Official ATS matched: ${res.matched ?? 0} · Unresolved: ${res.unresolved ?? 0} · Rejected: ${res.rejected ?? 0}`,
-        });
+      } else if (path === 'hiredoor/status') {
+        setNoticeDialog({ title: 'HireDoor access', body: res.blocker || res.status });
       } else if (key !== 'all' && key !== 'retry') {
         setNoticeDialog({ title: 'Action Accepted', body: label });
       }
@@ -227,6 +247,11 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           </Pressable>
         </View>
 
+        <Text style={st.heroSub} accessibilityLiveRegion="polite">
+          {control?.worker && control.leaseActive
+            ? (control.workerKind === 'windows' ? 'Windows worker connected' : 'Worker lease active')
+            : control?.phase === 'queued' ? 'Queued for worker' : 'No active worker lease'}
+        </Text>
         <View style={st.progressTrack}>
           <View style={[st.progressFill, { width: `${progress}%` as `${number}%` }]} />
         </View>
@@ -252,7 +277,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             </Pressable>
           ) : (
             <Pressable
-              disabled={!!actionBusy}
+              disabled={!!actionBusy || !control}
               style={[st.actionBtn, st.primaryBtn]}
               onPress={() => void runAction('all', 'Scan started for all enabled sources', 'scans/start', 'POST', {})}
             >
@@ -287,11 +312,11 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             disabled={!!actionBusy}
             style={[st.actionBtn, st.ghostBtn]}
             onPress={() =>
-              void runAction('hiredoor', 'HireDoor public discovery', 'hiredoor/discover', 'POST', {})
+              void runAction('hiredoor', 'HireDoor access', 'hiredoor/status', 'GET')
             }
           >
-            <Text style={[st.actionTxt, { fontSize: 12, color: '#99f6e4' }]}>
-              {actionBusy === 'hiredoor' ? 'Scanning…' : 'HireDoor Public'}
+            <Text style={[st.actionTxt, { fontSize: 12, color: '#08776c' }]}>
+              {actionBusy === 'hiredoor' ? 'Checking...' : 'HireDoor status'}
             </Text>
           </Pressable>
         </View>
@@ -305,7 +330,13 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       )}
 
       {/* Compact Live Terminal (180-220dp) — auto-opens when scanning starts, never auto-fullscreen */}
-      {(terminalOpen || isRunning || logs.length > 0) && (
+      {!terminalOpen && (
+        <Pressable accessibilityRole="button" style={[st.actionBtn, st.ghostBtn]} onPress={() => setTerminalOpen(true)}>
+          <Terminal size={15} color="#08776c" />
+          <Text style={[st.actionTxt, { color: '#174eb8' }]}>Show live terminal</Text>
+        </Pressable>
+      )}
+      {terminalOpen && (
       <View style={st.termCard}>
         <View style={st.termHeader}>
           <Terminal size={15} color="#14b8a6" />
@@ -391,7 +422,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             }
             return filtered.slice(-80).map((entry) => (
               <Text
-                key={entry.id}
+                key={entry.displayKey ?? entry.scanRunId ?? entry.id}
                 selectable
                 style={[
                   st.termLine,
@@ -426,7 +457,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               <Text style={st.fullSub}>
                 {control?.current_source
                   ? `${control.current_source} (${control.completed}/${control.total}) · ${elapsed}s`
-                  : `${sourceStats.enabled}/${sourceStats.total} sources · Fetched ${totFetched} · Inserted ${totInserted} · Dupes ${totDupes}`}
+                  : `${sourceStats.enabled}/${sourceStats.total} sources · Fetched ${totFetched} · Inserted ${totInserted} · Dupes ${totDupes} | Updated ${totUpdated} | Rejected ${totRejected}`}
               </Text>
             </View>
             {isRunning && (
@@ -502,7 +533,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               .slice(-200)
               .map((entry) => (
                 <Text
-                  key={entry.id}
+                  key={entry.displayKey ?? entry.scanRunId ?? entry.id}
                   selectable
                   style={[
                     st.termLine,
@@ -538,15 +569,6 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           </View>
         </View>
       </Modal>
-    </View>
-  );
-}
-
-function Kpi({ label, value, color }: { label: string; value: number; color: string }) {
-  return (
-    <View style={st.kpi}>
-      <Text style={[st.kpiVal, { color }]}>{value}</Text>
-      <Text style={st.kpiLbl}>{label}</Text>
     </View>
   );
 }
