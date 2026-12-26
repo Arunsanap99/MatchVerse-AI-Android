@@ -38,6 +38,13 @@ interface LogEntry {
 
 export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   const [control, setControl] = useState<Data | null>(null);
+  const [hireDoor, setHireDoor] = useState<Data | null>(null);
+  const [hdCategory, setHdCategory] = useState<'both' | 'Tech' | 'Non-Tech'>('both');
+  const [hdMode, setHdMode] = useState<'incremental' | 'full' | 'pages'>('incremental');
+  const [hdLimit, setHdLimit] = useState('150');
+  const [hdMaxPages, setHdMaxPages] = useState('25');
+  const [hdPages, setHdPages] = useState('1,2');
+  const [hdBusy, setHdBusy] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [runs, setRuns] = useState<Data[]>([]);
   const [sourceStats, setSourceStats] = useState({ total: 0, enabled: 0, disabled: 0, blocked: 0 });
@@ -62,15 +69,17 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     const requestId = ++latestRequest.current;
     if (!quiet) setBusy(true);
     try {
-      const [c, scanData, logData, cat, srcs] = await Promise.all([
+      const [c, scanData, logData, cat, srcs, hd] = await Promise.all([
         request('scans/control'),
         request('scans'),
         request('scans/logs?limit=120').catch(() => ({ items: null })),
         request('catalog').catch(() => ({ total: 0, items: [] })),
         request('sources').catch(() => ({ items: [] })),
+        request('hiredoor/status').catch(() => null),
       ]);
       if (requestId !== latestRequest.current) return;
       setControl(c);
+      if (hd) setHireDoor(hd);
       setRuns(Array.isArray(scanData.runs) ? scanData.runs : []);
       if (Array.isArray(logData.items)) {
         const entries: LogEntry[] = logData.items.map((entry: LogEntry) => ({
@@ -113,7 +122,9 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
   }, [loadAll]);
 
   // Adaptive polling: 6s while scanning, 25s while idle; skip when app is backgrounded
-  const isRunning = !!control && ['running', 'queued', 'verifying'].includes(String(control.phase));
+  const isRunning =
+    (!!control && ['running', 'queued', 'verifying'].includes(String(control.phase))) ||
+    Boolean(hireDoor?.state?.isActive);
   useEffect(() => {
     const resetClock = setTimeout(() => {
       startedAtRef.current = isRunning ? Date.now() : null;
@@ -175,9 +186,6 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           title: 'Expiry Sweep Complete',
           body: `${res.expired ?? 0} stale jobs marked expired.`,
         });
-      } else if (path === 'hiredoor/status') {
-        setNoticeDialog({ title: 'HireDoor access', body: res.blocker || res.status });
-        return;
       } else if (key !== 'all' && key !== 'retry' && key !== 'stop') {
         setNoticeDialog({ title: 'Action Accepted', body: label });
       }
@@ -338,19 +346,151 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             <CheckCircle2 size={13} color="#14b8a6" />
             <Text style={[st.actionTxt, { fontSize: 12 }]}>{actionBusy === 'verify' ? 'Verifying...' : 'Verify Links'}</Text>
           </Pressable>
-          <Pressable
-            disabled={!!actionBusy}
-            style={[st.actionBtn, st.ghostBtn]}
-            onPress={() =>
-              void runAction('hiredoor', 'HireDoor access', 'hiredoor/status', 'GET')
-            }
-          >
-            <Text style={[st.actionTxt, { fontSize: 12, color: '#99f6e4' }]}>
-              {actionBusy === 'hiredoor' ? 'Checking...' : 'HireDoor status'}
-            </Text>
-          </Pressable>
         </View>
       </View>
+
+      {/* HireDoor Chromium Scraper Controls */}
+      {hireDoor && (
+        <View style={st.heroCard}>
+          <View style={st.heroTop}>
+            <View style={{ flex: 1 }}>
+              <Text style={st.heroTitle}>HireDoor Scraper</Text>
+              <Text style={st.heroSub}>
+                {hireDoor.credentialsConfigured
+                  ? `${hireDoor.accountMasked} · ${hireDoor.publishedJobs ?? 0} published`
+                  : 'Configure HIREDOOR_EMAIL / HIREDOOR_PASSWORD in backend .env'}
+              </Text>
+            </View>
+            <Text style={[st.badgeTxt, { color: hireDoor.state?.isActive ? '#5eead4' : '#cbd5e1' }]}>
+              {String(hireDoor.state?.status || 'idle').toUpperCase()}
+            </Text>
+          </View>
+          <View style={st.btnRow}>
+            {([['both', 'Both'], ['Tech', 'Tech'], ['Non-Tech', 'Non-Tech']] as const).map(([val, lbl]) => (
+              <Pressable
+                key={val}
+                style={[st.termChip, hdCategory === val && { backgroundColor: COLORS.teal }]}
+                onPress={() => setHdCategory(val)}
+              >
+                <Text style={[st.termChipTxt, hdCategory === val && { color: COLORS.navy }]}>{lbl}</Text>
+              </Pressable>
+            ))}
+            {([['incremental', 'Incremental'], ['full', 'Full'], ['pages', 'Pages']] as const).map(([val, lbl]) => (
+              <Pressable
+                key={val}
+                style={[st.termChip, hdMode === val && { backgroundColor: COLORS.blue }]}
+                onPress={() => setHdMode(val)}
+              >
+                <Text style={[st.termChipTxt, hdMode === val && { color: COLORS.white }]}>{lbl}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={st.btnRow}>
+            {hdMode === 'pages' ? (
+              <TextInput
+                style={[st.termSearch, { flex: 1 }]}
+                value={hdPages}
+                onChangeText={setHdPages}
+                placeholder="Pages e.g. 1,2,3"
+                placeholderTextColor="#64748b"
+              />
+            ) : (
+              <>
+                <TextInput
+                  style={[st.termSearch, { flex: 1 }]}
+                  value={hdLimit}
+                  onChangeText={setHdLimit}
+                  keyboardType="number-pad"
+                  placeholder="Max jobs (1-500)"
+                  placeholderTextColor="#64748b"
+                />
+                <TextInput
+                  style={[st.termSearch, { flex: 1 }]}
+                  value={hdMaxPages}
+                  onChangeText={setHdMaxPages}
+                  keyboardType="number-pad"
+                  placeholder="Max pages (1-100)"
+                  placeholderTextColor="#64748b"
+                />
+              </>
+            )}
+          </View>
+          <View style={st.progressTrack}>
+            <View
+              style={[
+                st.progressFill,
+                {
+                  width: `${
+                    Number(hireDoor.state?.totalToScrape) > 0
+                      ? Math.min(100, Math.round((Number(hireDoor.state.processedCount || 0) / Number(hireDoor.state.totalToScrape)) * 100))
+                      : 0
+                  }%` as `${number}%`,
+                },
+              ]}
+            />
+          </View>
+          <Text style={st.progressLbl}>
+            {String(hireDoor.state?.currentStep || 'Idle')} · Pages {hireDoor.state?.totalPagesScanned ?? 0}/{hireDoor.state?.maxPages ?? 25} · Jobs {hireDoor.state?.processedCount ?? 0}/{hireDoor.state?.totalToScrape ?? 0} · Saved {hireDoor.state?.savedCount ?? 0} · Dup {hireDoor.state?.duplicateCount ?? 0} · Err {hireDoor.state?.errorsCount ?? 0}
+            {Number(hireDoor.state?.jobsPerMinute) > 0 ? ` · ${hireDoor.state.jobsPerMinute}/min` : ''}
+          </Text>
+          <View style={st.btnRow}>
+            {hireDoor.state?.isActive ? (
+              <Pressable
+                disabled={hdBusy}
+                style={[st.actionBtn, st.dangerBtn]}
+                onPress={async () => {
+                  setHdBusy(true);
+                  try { await request('hiredoor/stop', 'POST'); void loadAll(true); }
+                  catch (e) { setNoticeDialog({ title: 'Stop Failed', body: e instanceof Error ? e.message : 'Try again.', isError: true }); }
+                  finally { setHdBusy(false); }
+                }}
+              >
+                <Square size={14} color="white" />
+                <Text style={st.actionTxt}>Stop HireDoor</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                disabled={hdBusy}
+                style={[st.actionBtn, st.primaryBtn]}
+                onPress={async () => {
+                  setHdBusy(true); setTerminalOpen(true);
+                  try {
+                    const pages = hdPages.split(/[,;\s]+/).map((p) => Number.parseInt(p, 10)).filter((p) => p > 0);
+                    await request('hiredoor/start', 'POST', {
+                      category: hdCategory,
+                      mode: hdMode,
+                      limit: Math.min(500, Math.max(1, Number.parseInt(hdLimit, 10) || 150)),
+                      maxPages: Math.min(100, Math.max(1, Number.parseInt(hdMaxPages, 10) || 25)),
+                      ...(hdMode === 'pages' ? { pages } : {}),
+                    });
+                    void loadAll(true);
+                  } catch (e) {
+                    setNoticeDialog({ title: 'HireDoor Start Failed', body: e instanceof Error ? e.message : 'Try again.', isError: true });
+                  } finally { setHdBusy(false); }
+                }}
+              >
+                <Play size={14} color="white" />
+                <Text style={st.actionTxt}>Start HireDoor</Text>
+              </Pressable>
+            )}
+            {!hireDoor.state?.isActive && hireDoor.state?.canResume && (
+              <Pressable
+                disabled={hdBusy}
+                style={[st.actionBtn, st.warnBtn]}
+                onPress={async () => {
+                  setHdBusy(true); setTerminalOpen(true);
+                  try { await request('hiredoor/resume', 'POST'); void loadAll(true); }
+                  catch (e) { setNoticeDialog({ title: 'Resume Failed', body: e instanceof Error ? e.message : 'Try again.', isError: true }); }
+                  finally { setHdBusy(false); }
+                }}
+              >
+                <RotateCcw size={14} color="#0f172a" />
+                <Text style={[st.actionTxt, { color: '#0f172a' }]}>Resume ({hireDoor.state.remainingCount ?? 0})</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      )}
 
       {!!error && (
         <View style={st.errBox}>
