@@ -77,3 +77,11 @@ test('classifies internship, fresher, remote, and hybrid metadata', () => {
     experienceLevel: 'fresher',
   });
 });
+
+test('India apprenticeship requires compatible location and job type', () => {
+  const lead = {companyName:'NielsenIQ',title:'Apprentice - Data Operations Analyst',location:'India'};
+  const job = {...lead,applyUrl:'https://jobs.smartrecruiters.com/NielsenIQ/744000168468409'};
+  assert.equal(resolveLeadWithEvidence(lead,[{...job,location:'Subang Jaya, MY'}]).matched,false);
+  assert.equal(resolveLeadWithEvidence(lead,[{...job,title:'Data Operations Analyst'}]).matched,false);
+  assert.equal(resolveLeadWithEvidence(lead,[{...job,location:'Pune, IN'}]).matched,true);
+});

@@ -2,6 +2,7 @@ import { ScanSummary } from '@/components/mv/ScanSummary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   KeyboardAvoidingView,
   Modal,
@@ -15,7 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck } from 'lucide-react-native';
+import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, Download, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
 import { useAuth } from '@/providers/AuthProvider';
@@ -26,12 +27,18 @@ import {
   isAdminApiConfigured,
   request,
   loadSection,
+  clearAdminReads,
   execute,
   visible,
   type Action,
   type Row,
   type Section,
 } from '@/lib/adminNative';
+const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs: Briefcase,
+  sources: Database, live: Terminal, automation: Clock, users: Users, roles: KeyRound,
+  tickets: LifeBuoy, ai: Brain, notifications: Bell, content: Building2, promotions: Megaphone,
+  updates: Download, payments: CreditCard, subscriptions: Layers, coupons: Ticket,
+  security: Lock, audit: History, settings: Settings };
 const filters: Record<string, string[]> = {
   jobs: ['published', 'hidden', 'draft', 'expired'],
   sources: ['ready', 'failed', 'disabled', 'blocked'],
@@ -51,6 +58,7 @@ function useAccess() {
       let active = true;
       fail('');
       set('');
+      if (!id) fail('Sign in to access the Admin dashboard.');
       if (id)
         void isVerifiedAdmin(id)
           .then((ok) => {
@@ -86,7 +94,7 @@ export default function NativeAdmin() {
         >
           <ArrowLeft color="#0f172a" />
         </Pressable>
-        <Text style={[s.title, { flex: 1 }]}>{item?.[1] || 'Admin Dashboard'}</Text>
+        <Text style={[s.title, { flex: 1 }]}>{item?.[1] || 'Admin dashboard'}</Text>
         <ShieldCheck color="#0d9488" />
       </View>
       {!verified ? (
@@ -139,7 +147,7 @@ function Panel({ section }: { section?: Section }) {
             .then((o) => {
               if (n === serial.current) setOverview(o);
             })
-            .catch(() => {});
+            .catch(() => { if (n === serial.current) setOverview(null); });
         }
         if (n === serial.current) {
           set(result);
@@ -159,12 +167,12 @@ function Panel({ section }: { section?: Section }) {
   useEffect(() => {
     const initial=setTimeout(()=>void refresh(),0);
     const timer =
-      section === 'live' || section === 'overview'
+      !section || section === 'live' || section === 'overview' || section === 'automation'
         ? setInterval(
             () => {
-              if (!lock.current) void refresh(true);
+              if (!lock.current && AppState.currentState === 'active') void refresh(true);
             },
-            section === 'live' ? 10000 : 60000,
+            section === 'live' || section === 'automation' ? 15000 : 45000,
           )
         : null;
     return () => {
@@ -300,6 +308,7 @@ function Panel({ section }: { section?: Section }) {
             go(0);
           }}
         />
+        {!!query && <Pressable accessibilityLabel="Clear search" accessibilityRole="button" style={s.clear} onPress={() => {search('');apply('');go(0);}}><X size={17} color="#39587a" /></Pressable>}
         {remote &&
           button(
             'Find',
@@ -309,7 +318,7 @@ function Panel({ section }: { section?: Section }) {
             },
             true,
           )}
-        <Pressable accessibilityLabel="Refresh" style={s.button} onPress={() => void refresh()}>
+        <Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); void refresh(); }}>
           <RefreshCw size={19} color="#2563eb" />
         </Pressable>
       </View>
@@ -326,11 +335,11 @@ function Panel({ section }: { section?: Section }) {
       <ScrollView
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => void refresh()} colors={['#2563eb']} />}
+        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => { clearAdminReads(); void refresh(); }} colors={['#2563eb']} />}
       >
-        <View style={s.hero}>
+        {!query && <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
-            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>Admin overview</Text>
+            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>MatchVerse</Text>
             {(() => {
               const apiOk = isAdminApiConfigured && !error && !!data;
               const status = !apiOk
@@ -339,9 +348,9 @@ function Panel({ section }: { section?: Section }) {
                   : 'SYNC'
                 : rtLive
                   ? 'LIVE'
-                  : 'SYNC';
+                  : 'ONLINE';
               const dotColor =
-                status === 'LIVE' ? '#14b8a6' : status === 'OFFLINE' ? '#ef4444' : '#f59e0b';
+                status === 'LIVE' || status === 'ONLINE' ? '#14b8a6' : status === 'OFFLINE' ? '#ef4444' : '#f59e0b';
               return (
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#11447a', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 }}>
                   <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: dotColor }} />
@@ -350,28 +359,35 @@ function Panel({ section }: { section?: Section }) {
               );
             })()}
           </View>
-          <Text style={{ color: '#b7f5e7' }}>
+          <Text style={{ color: '#a5f3e5', fontSize: 12, textTransform: 'capitalize' }}>
             {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
           </Text>
           {overview && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-              {[
-                ['Jobs', overview.totalJobs],
-                ['Users', overview.totalUsers],
-                ['Sources', overview.activeSources],
-                ['Companies', overview.totalCompanies],
-              ].map(([lbl, val]) => (
-                <View key={String(lbl)} style={{ flexGrow: 1, minWidth: '45%', backgroundColor: '#174780', borderRadius: 12, paddingVertical: 8, paddingHorizontal: 10 }}>
-                  <Text style={{ color: 'white', fontSize: 21, fontWeight: '800' }}>{String(val ?? '—')}</Text>
-                  <Text style={{ color: '#dbeafe', fontSize: 12 }}>{String(lbl)}</Text>
-                </View>
-              ))}
+              {([
+                ['Published jobs', overview.totalJobs, 'jobs'],
+                ['Users', overview.totalUsers, 'users'],
+                ['Active sources', overview.activeSources, 'sources'],
+                ['Companies', overview.totalCompanies, 'content'],
+              ] as const).map(([label, value, key]) => {
+                const allowed = data && visible(data.access.permissions, sections.find(t => t[0] === key)![2]);
+                return <Pressable key={key} disabled={!allowed} accessibilityRole={allowed ? 'button' : 'text'}
+                  accessibilityLabel={label + ' ' + String(value ?? 'Unavailable')}
+                  onPress={() => router.push(('/admin/' + key) as never)}
+                  style={({pressed}) => [s.stat, pressed && {backgroundColor:'#205fa5'}]}>
+                  <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between'}}>
+                    <Text style={{color:'white',fontSize:20,fontWeight:'700'}}>{typeof value === 'number' ? value.toLocaleString('en-IN') : '-'}</Text>
+                    {!!allowed && <ChevronRight size={14} color="#91e3dc" />}
+                  </View>
+                  <Text style={{color:'#d5e9ff',fontSize:12}}>{label}</Text>
+                </Pressable>;
+              })}
             </View>
           )}
-        </View>
-        {data && visible(data.access.permissions, 'scans') && <ScanSummary sources={visible(data.access.permissions, 'sources')} />}
+        </View>}
+        {!query && data && visible(data.access.permissions, 'scans') && <ScanSummary sources={visible(data.access.permissions, 'sources')} />}
         {common}
-        {data && query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
+        {data && !!query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
           [...new Set(sections.map((t) => t[3]))].map((group) => {
             const list = sections.filter(
@@ -384,17 +400,22 @@ function Panel({ section }: { section?: Section }) {
               <View key={group} style={{ gap: 10 }}>
                 <Text style={s.title}>{group}</Text>
                 <View style={s.row}>
-                  {list.map(([key, label]) => (
+                  {list.map(([key, label]) => {
+                    const Icon = icons[key];
+                    return (
                     <Pressable
                       key={key}
                       accessibilityRole="button"
+                      accessibilityLabel={label}
                       style={({ pressed }) => [s.tile, { backgroundColor: pressed ? '#e0f2fe' : 'white', width: width > 680 ? '31%' : width < 350 ? '100%' : '48%' }]}
                       onPress={() => router.push(('/admin/' + key) as never)}
                     >
-                      <Text style={{ color: '#0f172a', fontWeight: '600', flex: 1 }}>{label}</Text>
-                      <ChevronRight size={17} color="#2563eb" />
+                      <View style={[s.glyph, group === 'Hiring' && {backgroundColor:'#daf7f0'}]}>
+                        <Icon size={17} color={group === 'Hiring' ? '#077669' : '#225bb8'} />
+                      </View>
+                      <Text style={{ color: '#143354', fontWeight: '600', fontSize: 13, flex: 1 }}>{label}</Text>
                     </Pressable>
-                  ))}
+                  );})}
                 </View>
               </View>
             ) : null;
@@ -412,6 +433,7 @@ function Panel({ section }: { section?: Section }) {
           <RefreshControl
             refreshing={pulling}
             onRefresh={() => {
+              clearAdminReads();
               setPulling(true);
               void refresh(true).finally(() => setPulling(false));
             }}
@@ -425,7 +447,7 @@ function Panel({ section }: { section?: Section }) {
               <LiveScrapingCard onChanged={refreshScans} />
             )}
             {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-            {section === 'sources' && <Text style={s.title}>{rows.length} sources</Text>}
+            {section === 'sources' && <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>}
             {filters[section] && (
               <View style={s.row}>
                 {['', ...filters[section]].map((f) =>
@@ -490,7 +512,7 @@ function Panel({ section }: { section?: Section }) {
       />
       <Modal
         transparent
-        visible={!!action}
+        visible={!!action && !pendingConfirm && !statusDialog}
         animationType="slide"
         onRequestClose={() => {
           if (!saving) edit(undefined);
@@ -581,8 +603,9 @@ function Panel({ section }: { section?: Section }) {
       </Modal>
       <Modal transparent visible={!!pendingConfirm} animationType="fade" onRequestClose={() => setPendingConfirm(null)}>
         <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'center', padding: 24 }}>
-          <View style={s.card}>
+          <View style={[s.card,{maxHeight:'90%'}]}>
             <Text style={s.title}>{pendingConfirm?.a.label}?</Text>
+            <ScrollView>
             <Text style={s.note}>
               {pendingConfirm?.a.secret
                 ? 'Save encrypted credentials on the server?'
@@ -591,6 +614,7 @@ function Panel({ section }: { section?: Section }) {
                     .join('\n')
                     .slice(0, 500) || pendingConfirm?.subject}
             </Text>
+            </ScrollView>
             <View style={s.row}>
               {button('Cancel', () => setPendingConfirm(null))}
               <Pressable accessibilityRole="button" disabled={saving} style={[s.button, s.selected]} onPress={runConfirmed}>
@@ -613,22 +637,25 @@ function Panel({ section }: { section?: Section }) {
   );
 }
 const s = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#f1f5f9' },
+  safe: { flex: 1, backgroundColor: '#f3f7fd' },
+  clear: { height:44, width:36, alignItems:'center', justifyContent:'center' },
+  glyph: { borderRadius:11, backgroundColor:'#eaf2ff', padding:8 },
+  stat: { flexGrow:1, flexBasis:'46%', borderRadius:14, backgroundColor:'#164579', paddingVertical:9, paddingHorizontal:12, gap:2 },
   bar: { flexDirection: 'row', padding: 18, gap: 16, alignItems: 'center', backgroundColor: 'white' },
   list: { padding: 16, paddingBottom: 44, gap: 14 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
   tile: {
     backgroundColor: 'white',
-    padding: 14,
+    padding: 10,
     borderRadius: 15,
-    minHeight: 64,
+    minHeight: 62,
     borderColor: '#dbeafe',
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 8,
   },
-  hero: { padding: 20, gap: 8, borderRadius: 20, backgroundColor: '#103764' },
+  hero: { padding: 16, gap: 4, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
   number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
   card: { backgroundColor: 'white', borderRadius: 16, padding: 16, gap: 10 },

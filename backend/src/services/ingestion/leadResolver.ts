@@ -104,7 +104,8 @@ export function computeTitleSimilarity(a: string | null | undefined, b: string |
 export function isLocationCompatible(leadLoc: string | null | undefined, jobLoc: string | null | undefined): boolean {
   const a = String(leadLoc ?? '').toLowerCase().trim();
   const b = String(jobLoc ?? '').toLowerCase().trim();
-  if (!a || !b || a === 'india' || b.includes('remote') || a.includes('remote')) return true;
+  if (a === 'india') return /\b(india|ind|bengaluru|bangalore|pune|mumbai|delhi|noida|gurugram|gurgaon|chennai|hyderabad|kolkata|ahmedabad|kochi)\b/i.test(b) || /,\s*in$/.test(b);
+  if (!a || !b || b.includes('remote') || a.includes('remote')) return true;
   if (a.includes(b) || b.includes(a)) return true;
   const tokA = a.split(/[\s,/-]+/).filter((t) => t.length >= 3);
   return tokA.some((t) => b.includes(t) || (LOCATION_SYNONYMS[t] ?? []).some((syn) => b.includes(syn)));
@@ -145,6 +146,8 @@ export function resolveLeadWithEvidence(
       (jobComp.includes(leadComp) || leadComp.includes(jobComp));
     if (!exactCompany && !partialCompany) continue;
 
+    const apprenticeship = /\bapprentice(?:ship)?s?\b/i;
+    if (apprenticeship.test(leadTitle) !== apprenticeship.test(job.title ?? String())) continue;
     const companyScore = exactCompany ? 40 : 28;
     const sim = computeTitleSimilarity(leadTitle, job.title);
     if (sim < 0.45) continue;

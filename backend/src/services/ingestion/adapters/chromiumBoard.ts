@@ -22,7 +22,13 @@ export async function readGreenhouse(url: string): Promise<{ jobs: Record<string
       const response = await page.goto(url, {timeout:45000,waitUntil:'domcontentloaded'});
       if (!response || response.url() !== url || !response.ok()) throw Error('Board unavailable');
       if (!response.headers()['content-type']?.includes('application/json')) throw Error('Expected JSON board response');
-      const data = await response.json();
+      // Chromium can evict large bodies from its inspector cache. Read the
+      // already loaded JSON document without issuing a second request.
+      const data = await response.json().catch(async (error: unknown) => {
+        if (!(error instanceof Error) || !/evicted from inspector cache/i.test(error.message)) throw error;
+        const text = await page.locator('pre').first().textContent({timeout:5000});
+        return JSON.parse(text || '');
+      });
       if (!Array.isArray(data?.jobs)) throw Error('Invalid board response');
       return data;
     } finally { await page.close(); }

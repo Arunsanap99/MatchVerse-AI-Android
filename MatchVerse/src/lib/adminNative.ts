@@ -41,7 +41,17 @@ export type Action = {
 export type Row = { title: string; info: string; actions: Action[]; metric?: number };
 const inflightGets = new Map<string, Promise<Data>>();
 const getCache = new Map<string, { data: Data; expiresAt: number }>();
-const GET_CACHE_TTL_MS = 4_000;
+let cachedSession: string | null = null;
+export function clearAdminReads() {
+  getCache.clear();
+  inflightGets.clear();
+}
+function cacheLifetime(path: string) {
+  if (path === 'request-id') return 0;
+  if (path === 'permissions') return 6000;
+  if (path === 'catalog' || path === 'sources') return 10000;
+  return path.startsWith('scans') ? 1500 : 4000;
+}
 
 async function performRequest(
   path: string,
@@ -111,13 +121,24 @@ async function performRequest(
 
 export async function request(path: string, method = 'GET', body?: Data): Promise<Data> {
   if (method === 'GET') {
-    const cached = path.startsWith('scans') || path === 'permissions' ? undefined : getCache.get(path);
+    const token = await getAccessToken();
+    if (token !== cachedSession) {
+      clearAdminReads();
+      cachedSession = token;
+    }
+    if (!token) throw Error('Session expired. Sign in again.');
+    if (path === 'request-id') return performRequest(path, 'GET');
+    const cached = getCache.get(path);
     if (cached && cached.expiresAt > Date.now()) return cached.data;
     const existing = inflightGets.get(path);
     if (existing) return existing;
     const task: Promise<Data> = performRequest(path, 'GET')
       .then((data) => {
-        if (inflightGets.get(path) === task) getCache.set(path, { data, expiresAt: Date.now() + GET_CACHE_TTL_MS });
+        if (inflightGets.get(path) === task) {
+          const now = Date.now();
+          for (const [key, value] of getCache) if (value.expiresAt <= now) getCache.delete(key);
+          getCache.set(path, { data, expiresAt: now + cacheLifetime(path) });
+        }
         return data;
       })
       .finally(() => {
@@ -126,10 +147,9 @@ export async function request(path: string, method = 'GET', body?: Data): Promis
     inflightGets.set(path, task);
     return task;
   }
-  getCache.clear();
-  inflightGets.clear();
+  clearAdminReads();
   try { return await performRequest(path, method, body); }
-  finally { getCache.clear(); inflightGets.clear(); }
+  finally { clearAdminReads(); }
 }
 export function visible(permissions: string[], right: string) {
   return right === 'permissions' || permissions.includes('*') || permissions.includes(right);
@@ -328,7 +348,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         'Check for expired jobs',
         btn('Expiry Sweep', 'scans/expire'),
       );
-    for (const e of logs.errors) add('Error · ' + e.source_id, line(e.stage, when(e.created_at)));
+    for (const e of logs.errors.slice(0, 3)) add('Previous error · ' + e.source_id, line(e.stage, when(e.created_at)));
     for (const l of logs.runs) {
       const reasons = l.meta?.rejectionReasons
         ? Object.entries(l.meta.rejectionReasons)
@@ -336,14 +356,16 @@ export async function loadSection(key: Section, page: number, q: string, days: n
             .map(([k, v]) => k + '=' + v)
             .join(', ')
         : '';
+      const activeRun = running && c.leaseActive && c.current_source === l.source_id && logs.runs.find((r: Data) => r.source_id === l.source_id)?.id === l.id;
+      const interrupted = l.status === 'running' && !activeRun;
       const dur =
         l.meta?.durationMs != null
           ? (l.meta.durationMs / 1000).toFixed(1) + 's'
           : l.finished_at
             ? Math.max(0, Math.round((Date.parse(l.finished_at) - Date.parse(l.started_at)) / 1000)) + 's'
-            : 'running';
+            : interrupted ? 'no finish recorded' : 'running';
       add(
-        l.source_id + ' · ' + l.status + ' (' + dur + ')',
+        l.source_id + ' · ' + (interrupted ? 'Interrupted' : l.status) + ' (' + dur + ')',
         line(
           when(l.started_at),
           'Fetched ' + l.jobs_fetched,
@@ -355,7 +377,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           reasons ? 'Reasons: ' + reasons : '',
           'Errors ' + l.error_count,
         ),
-        ...(l.source_id && l.status === 'failed'
+        ...(!running && l.source_id && (l.status === 'failed' || interrupted)
           ? [btn('Retry ' + l.source_id, 'scans/start', 'POST', { sourceId: l.source_id })]
           : []),
       );

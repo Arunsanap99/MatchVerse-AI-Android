@@ -1,0 +1,125 @@
+import {build} from 'esbuild';
+import {chromium} from 'playwright';
+import {resolve} from 'node:path';
+import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createApp} from '../dist/app.js';
+const root=resolve('../MatchVerse'), output=resolve('../artifacts');
+const token=randomUUID(),id=randomUUID();
+process.env.MV_OWNER_ID=id;
+const stubs = {
+'expo-router':`import React from 'react';
+export const router={push:p=>window.go(p),replace:p=>window.go(p),canGoBack:()=>true,back:()=>window.go('/admin')};
+export function useFocusEffect(cb){React.useEffect(cb,[cb])}
+export function useLocalSearchParams(){return {section:window.section}}`,
+'react-native-safe-area-context':"export {View as SafeAreaView} from 'react-native'",
+  '@/providers/AuthProvider':"export const useAuth=()=>({user:{id:'test'}})",
+  '@/lib/adminAccess':"export const isVerifiedAdmin=async()=>true",
+  '@/lib/supabase':"export const getAccessToken=async()=> 'test';export const getSupabaseClient=()=>null,isSupabaseConfigured=false"
+};
+const bundle=await build({absWorkingDir:root,write:false,bundle:true,jsx:'automatic',platform:'browser',
+ define:{'process.env.NODE_ENV':'"production"','process.env.EXPO_PUBLIC_ADMIN_API':'"https://admin.test"',__DEV__:'false'},
+ alias:{'react-native':resolve(root,'node_modules/react-native-web/dist'),'lucide-react-native':resolve('../admin/node_modules/lucide-react/dist/esm/lucide-react.js'),react:resolve(root,'node_modules/react')},
+ plugins:[{name:'local-fixtures',setup(b){
+ b.onResolve({filter:/.*/},args=>{let name=args.path==='./supabase'?'@/lib/supabase':args.path;if(Object.hasOwn(stubs,name))return {path:name,namespace:'stub'}});
+ b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],resolveDir:root}));
+ }}],
+ stdin:{resolveDir:root,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import Admin from './src/app/admin';import {sections} from './src/lib/adminNative';
+ const root=createRoot(document.getElementById('root'));window.sections=sections;
+ window.go=p=>{window.section=p.split('/')[2];root.render(<Admin key={p}/>)};window.go('/admin');`}});
+const app=createApp({tokenVerifier:async t=>t===token?{id,role:'admin',email:null,fullName:null}:null});
+const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+const browser=await chromium.launch();
+const page=await browser.newPage({viewport:{width:390,height:844}});
+page.setDefaultTimeout(25000);
+const errors=[],writes=[],bad=[],seen=new Set();let simulated=null;
+page.on('pageerror',err=>{errors.push(err.message.slice(0,100));console.log('UI error',errors.at(-1))});
+const fonts=[400,600,700].map(w=>'@font-face{font-family:MV'+w+';src:url(data:font/ttf;base64,'+readFileSync(resolve(root,'assets/fonts/PlusJakartaSans_'+w+(w===400?'Regular':w===600?'SemiBold':'Bold')+'.ttf')).toString('base64')+')}').join('');
+await page.route('**/*',async route=>{
+ const req=route.request(),u=new URL(req.url());
+ if(u.origin!=='https://admin.test')return route.abort();
+ if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><style>body,#root{height:100vh;margin:0;display:flex;flex-direction:column}'+fonts+'</style><div id="root"></div>'});
+ if(!u.pathname.startsWith('/api/v1/admin/'))return route.abort();
+ const path=u.pathname.slice(14);
+ if(req.method()!=='GET'){
+  writes.push([path,req.method()]);console.log('simulated',path);
+  if(path==='scans/start')simulated={phase:'running',completed:0,total:1,failed:[],stop_requested:false};
+  if(path==='scans/stop')simulated={phase:'partial',completed:1,total:1,failed:['greenhouse'],stop_requested:false};
+  if(path==='scans/retry')simulated={phase:'idle',completed:0,total:0,failed:[],stop_requested:false};
+  return route.fulfill({json:{simulated:true}});
+ }
+ if(simulated&&path==='scans/control')return route.fulfill({json:simulated});
+ try{
+ const r=await fetch('http://127.0.0.1:'+server.address().port+u.pathname+u.search,{headers:{authorization:'Bearer '+token}});
+ if(!r.ok)bad.push([path,r.status]);seen.add(path);
+ return route.fulfill({status:r.status,contentType:'application/json',body:await r.text()});
+ }catch{return route.abort()}
+});
+const label=t=>page.getByLabel(t,{exact:true}).first();
+const txt=t=>page.getByText(t,{exact:true}).first();
+const wait=t=>txt(t).waitFor({state:'visible'});
+const click=t=>txt(t).click();
+const snap=async name=>{await page.waitForTimeout(350);await page.screenshot({path:resolve(output,name+'.png')})};
+try{
+ await page.goto('https://admin.test/');
+ await page.addScriptTag({content:bundle.outputFiles[0].text});
+ await wait('Job scanning');await wait('Active sources');
+ await snap('admin45-home');
+ await label('Terminal').click();await page.getByText(/^(Scan All Enabled|Emergency Stop)$/).first().waitFor();await snap('admin45-live');
+ await page.setViewportSize({width:320,height:850});await snap('admin45-live-320');
+ await page.setViewportSize({width:390,height:844});
+ await label('Minimize terminal').click();await click('Show live terminal');
+ await label('Pause auto-scroll').click();await label('Resume auto-scroll').click();
+ for(const level of ['ERROR','WARN','INFO','ALL'])await click(level);
+ await label('Open full-screen terminal').click();
+ await page.getByText(/Live Scraping Terminal/).first().waitFor();
+ await page.getByLabel('Minimize terminal',{exact:true}).last().click();
+ await label('Clear terminal display').click();
+ await click('HireDoor status');await wait('HireDoor access');await click('OK');
+ if(await txt('Emergency Stop').isVisible()){await click('Emergency Stop');await wait('Retry (1)');await page.waitForTimeout(900);await click('Retry (1)');await wait('Scan All Enabled');await page.waitForTimeout(900)}
+ await click('Scan All Enabled');await wait('Emergency Stop');await page.waitForTimeout(800);await click('Emergency Stop');await wait('Retry (1)');await page.waitForTimeout(800);await click('Retry (1)');await wait('Scan All Enabled');
+ await page.waitForTimeout(800);await click('Verify Links');await wait('Action Accepted');await click('OK');
+ simulated=null;await label('Refresh live scraping').click();
+ await label('Go back').click();await wait('Job scanning');
+ for(const [name,destination] of [['Sources','Job sources'],['Schedule','Automation']]){await label(name).click();await wait(destination);await label('Go back').click();await wait('Job scanning')}
+ for(const [name,destination] of [['Published jobs','Jobs'],['Users','Users'],['Active sources','Job sources'],['Companies','Companies & content']]){
+ await page.locator('[aria-label^="'+name+' "]').first().click();await wait(destination);await label('Go back').click();await wait('Job scanning');}
+ const search=page.getByPlaceholder('Search admin sections...');
+ await search.fill('zzzz');await wait('No matching admin tools.');await label('Clear search').click();
+ await search.fill('job sources');await label('Job sources').click();
+ await wait('126 sources');await click('Ready');await wait('25 sources');await click('Disabled');await wait('101 sources');
+ await click('Blocked');await wait('101 sources');await click('All');await wait('126 sources');
+ await page.getByPlaceholder('Search all 126 job sources...').fill('hiredoor');await wait('1 source');
+ await label('Go back').click();await wait('Job scanning');
+ console.log('Navigation, filters, source search, terminal and HireDoor status passed');
+ for(const [k,title] of await page.evaluate(()=>window.sections)){
+  await label(title).click();await wait(title);
+  await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);
+  await page.waitForTimeout(2100);
+  if(k==='jobs'){
+    await click('New draft');await wait('Review');await click('Cancel');
+    await page.getByPlaceholder('Search jobs by title or company...').fill('engineer');await click('Find');await wait('Official posting');
+    await click('Published');await wait('Official posting');
+  }
+  if(k==='sources'){await wait('126 sources');await click('Failed');await page.getByText(/^\d+ sources?$/).first().waitFor();await click('All');await wait('126 sources')}
+  if(k==='users'){await page.getByPlaceholder('Search users by name or email...').fill('no-results-test');await click('Find');await wait('No matching records.');await label('Clear search').click()}
+  if(k==='reports'){for(const days of ['1d','30d','90d','7d']){await click(days);await wait('Share CSV')}}
+  const review=async name=>{await click(name);await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');console.log('reviewed',name)};
+  const cancel=async name=>{await click(name);await wait('Confirm');await click('Cancel');console.log('cancelled',name)};
+  if(k==='ai'){await review('Edit threshold');await review('New article');await cancel('Toggle semantic tie-break')}
+  if(k==='content')await review('Edit company');
+  if(k==='notifications')await review('New announcement');
+  if(k==='promotions')await review('Create disabled campaign');
+  if(k==='coupons'&&await txt('New coupon').isVisible())await review('New coupon');
+  if(k==='subscriptions'&&await txt('New plan').isVisible())await review('New plan');
+  if(k==='tickets'&&await txt('Reply').isVisible())await review('Reply');
+  if(k==='health'&&await txt('Verify SMTP').isVisible())await cancel('Verify SMTP');
+  if(k==='automation'&&await txt('Expiry Sweep').isVisible())await cancel('Expiry Sweep');
+  if(k==='updates'){await click('Save APK draft');await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel')}
+  if(k==='automation'){await click('Set Frequency');await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');await click('Set Frequency');await click('Review');await click('Confirm');await wait('Action Completed');await click('OK')}
+  await label('Go back').click();await wait('Job scanning');console.log('opened',k);
+ }
+ for(const width of [320,430]){await page.setViewportSize({width,height:850});await snap('admin45-home-'+width);if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Overflow')}
+ console.log('GET endpoints',seen.size,'errors',bad,errors,'simulations',writes);
+ if(errors.length||bad.length)process.exitCode=1;
+}catch(e){console.log('Failed on',await page.evaluate(()=>window.section),bad,writes);throw e}finally{await browser.close();server.close()}

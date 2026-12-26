@@ -40,7 +40,7 @@ export function ScanSummary({ sources }: { sources: boolean }) {
       {scan && !error && <>
         <View style={s.track}><View style={[s.fill, {width: `${progress}%`}]} /></View>
         <Text style={s.note}>{scan.completed} of {scan.total} processed   |   {scan.failed?.length || 0} failed{scan.current_source ? '   |   ' + scan.current_source : ''}</Text>
-        <Text style={s.note}>{scan.enabled ? 'Every ' + scan.minutes + ' min   |   Next ' + new Date(scan.next_at).toLocaleString() : 'Schedule disabled'}</Text>
+        <Text style={s.note}>{scan.enabled ? 'Every ' + scan.minutes + ' min   |   Next ' + new Date(scan.next_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : 'Schedule disabled'}</Text>
       </>}
       <View style={[s.row,{flexWrap:'wrap'}]}>
         {([['live','Terminal',Terminal],['sources','Sources',Database],['automation','Schedule',CalendarClock]] as const).map(([key,label,Icon]) =>
@@ -48,8 +48,8 @@ export function ScanSummary({ sources }: { sources: boolean }) {
             <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
               onPress={() => router.push(('/admin/' + key) as never)}
               style={({pressed}) => [s.link, key === 'live' && {backgroundColor:'#2563eb'}, pressed && {opacity:0.7}]}>
-              <Icon size={16} color={key === 'live' ? 'white' : '#174eb8'} />
-              <Text style={{fontWeight:'700',fontSize:12,color:key === 'live' ? 'white' : '#174eb8'}}>{label}</Text>
+              <Icon size={14} color={key === 'live' ? 'white' : '#174eb8'} />
+              <Text style={{fontWeight:'700',fontSize:11,color:key === 'live' ? 'white' : '#174eb8'}}>{label}</Text>
             </Pressable>
           ))}
       </View>
@@ -65,5 +65,5 @@ const s = StyleSheet.create({
   badge: {color:'#08695e',fontWeight:'800',backgroundColor:'#def7f1',fontSize:10,padding:7,borderRadius:9},
   track: {backgroundColor:'#e7eff9',borderRadius:4,height:6,overflow:'hidden'},
   fill: {height:6,backgroundColor:'#0d9488',borderRadius:4},
-  link: {flexGrow:1,minWidth:78,paddingHorizontal:7,minHeight:44,justifyContent:'center',alignItems:'center',gap:4,backgroundColor:'#eaf2ff',borderRadius:12,flexDirection:'row'},
+  link: {flexGrow:1,minWidth:68,paddingHorizontal:5,minHeight:44,justifyContent:'center',alignItems:'center',gap:3,backgroundColor:'#eaf2ff',borderRadius:12,flexDirection:'row'},
 });

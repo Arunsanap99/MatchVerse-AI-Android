@@ -441,9 +441,17 @@ async function persistJobs(
 
   // 4. Batch insert new jobs + job_intelligence
   const intelByFp = new Map(intelQueue.map((i) => [i.fingerprint, i]));
-  for (let i = 0; i < toInsert.length; i += 50) {
-    const chunk = toInsert.slice(i, i + 50);
+  async function insertChunk(chunk: Record<string, unknown>[], depth = 0): Promise<void> {
     const { data, error } = await admin.from('jobs').insert(chunk).select('id, fingerprint');
+    if (error?.code === '57014' && depth < 3 && chunk.length > 1) {
+      // A PostgreSQL statement timeout rolls back this insert. Retry smaller
+      // batches sequentially. Never replay an ambiguous transport failure.
+      const middle = Math.ceil(chunk.length / 2);
+      await new Promise(resolve => setTimeout(resolve, 400 * (depth + 1)));
+      await insertChunk(chunk.slice(0, middle), depth + 1);
+      await insertChunk(chunk.slice(middle), depth + 1);
+      return;
+    }
     if (error) {
       errors.push(`jobs insert batch: ${error.message}`);
     } else {
@@ -464,6 +472,10 @@ async function persistJobs(
         if (iErr) errors.push(`intelligence batch: ${iErr.message}`);
       }
     }
+  }
+
+  for (let i = 0; i < toInsert.length; i += 25) {
+    await insertChunk(toInsert.slice(i, i + 25));
   }
 
   // Collapse repeated IDs before writing to avoid concurrent row locks.

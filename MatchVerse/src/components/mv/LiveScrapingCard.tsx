@@ -22,7 +22,7 @@ import {
 } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { COLORS } from '@/constants/mockData';
-import { isAdminApiConfigured, request, type Data } from '@/lib/adminNative';
+import { clearAdminReads, isAdminApiConfigured, request, type Data } from '@/lib/adminNative';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 interface LogEntry {
@@ -177,11 +177,12 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         });
       } else if (path === 'hiredoor/status') {
         setNoticeDialog({ title: 'HireDoor access', body: res.blocker || res.status });
-      } else if (key !== 'all' && key !== 'retry') {
+        return;
+      } else if (key !== 'all' && key !== 'retry' && key !== 'stop') {
         setNoticeDialog({ title: 'Action Accepted', body: label });
       }
       if (['all','retry','stop'].includes(key) && res.phase) setControl(res);
-      await loadAll(true);
+      void loadAll(true);
       onChanged?.();
     } catch (e) {
       setNoticeDialog({
@@ -195,7 +196,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     }
   }
 
-  const recent = runs.slice(0, 12);
+  const recent = runs.filter((r) => r.finished_at).slice(0, 12);
   const totFetched = recent.reduce((a, r) => a + (Number(r.jobs_fetched) || 0), 0);
   const totInserted = recent.reduce((a, r) => a + (Number(r.jobs_inserted) || 0), 0);
   const totUpdated = recent.reduce((a, r) => a + (Number(r.jobs_updated) || 0), 0);
@@ -210,6 +211,18 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       : 0;
   const failedList: string[] = Array.isArray(control?.failed) ? control.failed : [];
 
+  if (!control) return (
+    <View style={st.heroCard}>
+      <Text style={st.heroTitle}>Job scanning</Text>
+      {error ? (
+        <Pressable accessibilityRole="button" style={[st.actionBtn,st.ghostBtn]} onPress={() => { clearAdminReads(); void loadAll(false); }}>
+          <Text style={st.actionTxt}>{error} Tap to retry.</Text>
+        </Pressable>
+      ) : (
+        <View style={st.btnRow}><ActivityIndicator color="#5eead4" /><Text style={st.heroSub}>Checking worker and schedule...</Text></View>
+      )}
+    </View>
+  );
   return (
     <View style={st.wrap}>
       {/* Live Status Header */}
@@ -219,8 +232,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             <View style={st.badgeRow}>
               {(() => {
                 const online = isAdminApiConfigured && !error;
-                const badge = !online ? 'OFFLINE' : rtConnected ? 'REALTIME LIVE' : 'SYNCING';
-                const dotColor = !online ? '#ef4444' : rtConnected ? '#14b8a6' : '#f59e0b';
+                const badge = !online ? 'OFFLINE' : rtConnected ? 'LIVE' : 'AUTO REFRESH';
+                const dotColor = !online ? '#ef4444' : '#14b8a6';
                 return (
                   <>
                     <View style={[st.dot, { backgroundColor: dotColor }]} />
@@ -233,7 +246,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               )}
             </View>
             <Text style={st.heroTitle}>
-              Pipeline: {String(control?.phase || 'loading').toUpperCase()}
+              Scan {String(control.phase).toLowerCase()}
             </Text>
             <Text style={st.heroSub}>
               {control?.current_source
@@ -267,6 +280,17 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           {failedList.length ? ` · ${failedList.length} failed` : ''}
         </Text>
 
+        {!!recent.length && <>
+          <Text style={st.heroSub}>Latest {recent.length} finished runs</Text>
+          <View style={st.btnRow}>
+            {([['Fetched',totFetched],['Inserted',totInserted],['Updated',totUpdated]] as const).map(([title,n])=>(
+              <View key={title} style={{flex:1,backgroundColor:'#174780',borderRadius:10,padding:9}}>
+                <Text adjustsFontSizeToFit numberOfLines={1} style={{fontSize:16,fontWeight:'700',color:title==='Inserted'?'#99f6e4':'white'}}>{n.toLocaleString('en-IN')}</Text>
+                <Text style={{fontSize:11,color:'#dbeafe'}}>{title}</Text>
+              </View>
+            ))}
+          </View>
+        </>}
         {/* Action Buttons */}
         <View style={st.btnRow}>
           {isRunning ? (
@@ -308,10 +332,11 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           <Pressable
             disabled={!!actionBusy || isRunning}
             style={[st.actionBtn, st.ghostBtn]}
+            accessibilityRole="button"
             onPress={() => void runAction('verify', 'Verify official links', 'scans/revalidate')}
           >
             <CheckCircle2 size={13} color="#14b8a6" />
-            <Text style={[st.actionTxt, { fontSize: 12 }]}>Verify Links</Text>
+            <Text style={[st.actionTxt, { fontSize: 12 }]}>{actionBusy === 'verify' ? 'Verifying...' : 'Verify Links'}</Text>
           </Pressable>
           <Pressable
             disabled={!!actionBusy}
@@ -320,7 +345,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               void runAction('hiredoor', 'HireDoor access', 'hiredoor/status', 'GET')
             }
           >
-            <Text style={[st.actionTxt, { fontSize: 12, color: '#08776c' }]}>
+            <Text style={[st.actionTxt, { fontSize: 12, color: '#99f6e4' }]}>
               {actionBusy === 'hiredoor' ? 'Checking...' : 'HireDoor status'}
             </Text>
           </Pressable>
@@ -336,7 +361,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
       {/* Compact Live Terminal (180-220dp) — auto-opens when scanning starts, never auto-fullscreen */}
       {!terminalOpen && (
-        <Pressable accessibilityRole="button" style={[st.actionBtn, st.ghostBtn]} onPress={() => setTerminalOpen(true)}>
+        <Pressable accessibilityRole="button" style={[st.actionBtn, st.ghostBtn,{backgroundColor:'#e0efff'}]} onPress={() => setTerminalOpen(true)}>
           <Terminal size={15} color="#08776c" />
           <Text style={[st.actionTxt, { color: '#174eb8' }]}>Show live terminal</Text>
         </Pressable>
@@ -344,9 +369,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       {terminalOpen && (
       <View style={st.termCard}>
         <View style={st.termHeader}>
-          <Terminal size={15} color="#14b8a6" />
-          <Text style={st.termTitle}>
-            Live Terminal ({logs.filter((e) => e.id > clearedAfterId).length})
+          <Text numberOfLines={1} style={st.termTitle}>
+            Logs ({logs.filter((e) => e.id > clearedAfterId).length})
           </Text>
           {busy && <ActivityIndicator size="small" color="#14b8a6" />}
           <Pressable
@@ -581,13 +605,13 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 const st = StyleSheet.create({
   wrap: { gap: 12 },
   heroCard: {
-    backgroundColor: COLORS.navy,
+    backgroundColor: '#103764',
     borderRadius: 18,
     padding: 16,
     gap: 10,
   },
   heroTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  badgeRow: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
   dot: { width: 8, height: 8, borderRadius: 4 },
   badgeTxt: { color: '#99f6e4', fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   timerTxt: { color: '#cbd5e1', fontSize: 11, fontWeight: '600' },
@@ -619,12 +643,12 @@ const st = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 11,
-    minHeight: 40,
+    minHeight: 46,
   },
   primaryBtn: { backgroundColor: COLORS.blue, flex: 1 },
   dangerBtn: { backgroundColor: COLORS.redText, flex: 1 },
   warnBtn: { backgroundColor: COLORS.amberBg },
-  ghostBtn: { backgroundColor: COLORS.navyMuted, flex: 1 },
+  ghostBtn: { backgroundColor: '#164579', flexGrow: 1, minWidth: 110 },
   actionTxt: { color: COLORS.white, fontWeight: '700', fontSize: 13 },
   errBox: {
     flexDirection: 'row',
@@ -659,15 +683,16 @@ const st = StyleSheet.create({
   termHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
     backgroundColor: COLORS.navyMuted,
   },
-  termTitle: { color: '#e2e8f0', fontSize: 12.5, fontWeight: '700', flex: 1 },
+  termTitle: { minWidth: 42, color: '#e2e8f0', fontSize: 12.5, fontWeight: '700', flex: 1 },
   termChip: {
-    backgroundColor: '#1e293b',
-    paddingHorizontal: 8,
+    minHeight: 36, minWidth: 34, justifyContent:'center', alignItems:'center',
+    backgroundColor: '#283951',
+    paddingHorizontal: 6,
     paddingVertical: 4,
     borderRadius: 6,
   },
@@ -688,7 +713,7 @@ const st = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
-  termBody: { height: 200, padding: 10 },
+  termBody: { height: 180, padding: 10 },
   termMuted: { color: '#94a3b8', fontSize: 11.5, lineHeight: 18 },
   termLine: {
     fontFamily: 'monospace',
