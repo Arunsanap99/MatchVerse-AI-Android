@@ -193,6 +193,19 @@ export const boards = [
   ['pinpoint', 'lendable', 'Lendable'],
   ['teamtailor', 'career.teamtailor.com', 'Teamtailor'],
   ['manatal', 'manatal', 'Manatal'],
+  ['greenhouse', 'capco', 'Capco'],
+  ['greenhouse', 'nice', 'NICE'],
+  ['pinpoint', 'kpmg', 'KPMG'],
+  ['greenhouse', 'konradgroup', 'Konrad Group'],
+  ['greenhouse', 'guidepoint', 'Guidepoint'],
+  ['greenhouse', 'ethos', 'Ethos'],
+  ['greenhouse', 'karya', 'Karya'],
+  ['greenhouse', 'zetaglobal', 'Zeta Global'],
+  ['greenhouse', 'anaplan', 'Anaplan'],
+  ['greenhouse', 'imc', 'IMC'],
+  ['ashby', 'meraki-labs', 'Meraki Labs'],
+  ['lever', 'neuron7', 'Neuron7'],
+  ['greenhouse', '66degrees', '66degrees'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -205,7 +218,7 @@ const hosts: Record<string, string[]> = {
   personio: ['personio.jobs.personio.de'],
   workday: ['salesforce.wd12.myworkdayjobs.com'],
   breezy: ['breezy.breezy.hr'],
-  pinpoint: ['atombank.pinpointhq.com', 'lendable.pinpointhq.com'],
+  pinpoint: ['atombank.pinpointhq.com', 'lendable.pinpointhq.com', 'kpmg.pinpointhq.com'],
   teamtailor: ['career.teamtailor.com'],
   manatal: ['www.careers-page.com'],
 };
@@ -249,6 +262,8 @@ export function boardFor(source: string, company: string, url: string) {
         snorkelai: 'https://job-boards.greenhouse.io/snorkelai/jobs/' + id,
         samsara: 'https://www.samsara.com/company/careers/roles/' + id,
         nuro: 'https://nuro.ai/careersitem',
+        nice: 'https://boards.eu.greenhouse.io/nice/jobs/' + id,
+        konradgroup: 'https://www.konrad.com/careers/job/' + id,
       };
       return boards.find(
         ([type, slug, name]) =>

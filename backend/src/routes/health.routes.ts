@@ -15,6 +15,7 @@ healthRouter.get('/', (_req, res) => {
     service: 'matchverse-backend',
     status: 'ok',
     phase: '0043',
+    revision: process.env.RENDER_GIT_COMMIT?.match(/^[a-f0-9]{40}$/i)?.[0].slice(0, 8) ?? null,
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
     supabaseHost,
