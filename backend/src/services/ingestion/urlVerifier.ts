@@ -378,6 +378,18 @@ const ATS_DIRECT_HOSTS = new Set([
 ]);
 
 export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
+  if (source === 'hiredoor') {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      if (u.username || u.password || u.port) return false;
+      const host = u.hostname.toLowerCase();
+      if (/(^|\.)(localhost|local|internal)$/i.test(host) || host.includes('hiredoor')) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
   if (!Object.hasOwn(PUBLIC_FEED_HOSTS, source) && source !== 'hackernews') return false;
   try {
     const u = new URL(url);

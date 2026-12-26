@@ -320,7 +320,7 @@ export async function refreshInBatches(ids:string[], write:(ids:string[])=>Promi
   return {updated:0,errors:['Batch refresh: '+result.error.message]};
 }
 
-async function persistJobs(
+export async function persistJobs(
   admin: SupabaseClient,
   jobs: NormalizedJob[],
 ): Promise<{ inserted: number; updated: number; skipped: number; errors: string[] }> {

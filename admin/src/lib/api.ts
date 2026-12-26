@@ -167,6 +167,54 @@ export interface Control {
   stop_requested: boolean;
   next_at: string;
 }
+export interface HireDoorScanState {
+  status: 'idle' | 'running' | 'stopped' | 'completed' | 'failed';
+  isActive: boolean;
+  scanRunId: string | null;
+  category: 'Tech' | 'Non-Tech' | 'both';
+  mode: 'incremental' | 'full' | 'pages';
+  startedAt: string | null;
+  endedAt: string | null;
+  currentStep: string;
+  message: string;
+  currentCategory: 'Tech' | 'Non-Tech' | null;
+  currentPage: number;
+  totalPagesScanned: number;
+  maxPages: number;
+  newUrlsFound: number;
+  totalToScrape: number;
+  processedCount: number;
+  savedCount: number;
+  updatedCount: number;
+  duplicateCount: number;
+  skippedNoApplyCount: number;
+  errorsCount: number;
+  durationMs: number;
+  jobsPerMinute: number;
+  stoppedAtDuplicate: boolean;
+  canResume: boolean;
+  remainingCount: number;
+  lastError: string | null;
+}
+
+export interface HireDoorStatus {
+  sourceId: string;
+  baseUrl: string;
+  credentialsConfigured: boolean;
+  accountMasked: string | null;
+  publishedJobs: number;
+  config?: {
+    maxJobsPerScan: number;
+    maxPages: number;
+    batchSize: number;
+    dailyEnabled: boolean;
+    intervalMinutes: number;
+  };
+  dailySchedulerEnabled?: boolean;
+  nextDailyRunAt?: string | null;
+  state: HireDoorScanState;
+}
+
 export interface ScanLogEntry {
   id: number;
   timestamp: string;
@@ -253,15 +301,6 @@ export const adminApi = {
       body: payload,
     }),
   getScans: () => fetchJson<{ runs: ScanRunRow[]; errors: ScanErrorRow[] }>('/api/v1/admin/scans'),
-  hiredoorStatus: () =>
-    fetchJson<{ sourceId: string; status: string; publishedOfficialJobs: number; blocker: string | null }>(
-      '/api/v1/admin/hiredoor/status',
-    ),
-  hiredoorDiscover: () =>
-    fetchJson<{ discovered: number; matched: number; unresolved: number; rejected: number; blocked: boolean }>(
-      '/api/v1/admin/hiredoor/discover',
-      { method: 'POST', body: {} },
-    ),
   linkedinStatus: () =>
     fetchJson<{
       sourceId: string;
@@ -276,6 +315,16 @@ export const adminApi = {
       '/api/v1/admin/linkedin/discover',
       { method: 'POST', body: { keywords, location } },
     ),
+  hireDoorStatus: () => fetchJson<HireDoorStatus>('/api/v1/admin/hiredoor/status'),
+  hireDoorStart: (payload: {
+    category: 'Tech' | 'Non-Tech' | 'both';
+    mode: 'incremental' | 'full' | 'pages';
+    limit?: number;
+    maxPages?: number;
+    pages?: number[];
+  }) => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/start', { method: 'POST', body: payload }),
+  hireDoorStop: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/stop', { method: 'POST' }),
+  hireDoorResume: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/resume', { method: 'POST' }),
   getScanLogs: (params?: { sourceId?: string; sinceId?: number; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.sourceId) qs.set('sourceId', params.sourceId);

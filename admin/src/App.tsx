@@ -115,6 +115,8 @@ function DashboardView() {
   const [accountQuery,applySearch]=useState('');
   const [loadingUsers,loadUsers]=useState(false);
   const [sourceView,chooseSource]=useState('all');
+  const [urlConfigSource, setUrlConfigSource] = useState<JobSourceRow | null>(null);
+  const [urlConfigText, setUrlConfigText] = useState('');
   useEffect(()=>{
     const changed=()=>{setTab(tabFromHash());setDrawerOpen(false);window.scrollTo(0,0)};
     window.addEventListener('hashchange',changed);
@@ -134,6 +136,13 @@ function DashboardView() {
   const [logQuery, setLogQuery] = useState('');
   const [logLevel, setLogLevel] = useState<'all' | 'info' | 'warn' | 'error'>('all');
   const [logPaused, setLogPaused] = useState(false);
+  const [hireDoor, setHireDoor] = useState<import('./lib/api').HireDoorStatus | null>(null);
+  const [hdCategory, setHdCategory] = useState<'Tech' | 'Non-Tech' | 'both'>('both');
+  const [hdMode, setHdMode] = useState<'incremental' | 'full' | 'pages'>('incremental');
+  const [hdLimit, setHdLimit] = useState('150');
+  const [hdMaxPages, setHdMaxPages] = useState('25');
+  const [hdPages, setHdPages] = useState('1,2');
+  const [hdBusy, setHdBusy] = useState(false);
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [page, setPage] = useState(0);
   const [usersPage, setUsersPage] = useState(0);
@@ -152,17 +161,19 @@ function DashboardView() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadSourcesAndScans = useCallback(async () => {
-    const [srcRes, scanRes, catRes, logRes] = await Promise.all([
+    const [srcRes, scanRes, catRes, logRes, hdRes] = await Promise.all([
       adminApi.getSources(),
       adminApi.getScans(),
       adminApi.getCatalog(),
       adminApi.getScanLogs({ limit: 120 }).catch(() => ({ items: [], lastId: 0 })),
+      adminApi.hireDoorStatus().catch(() => null),
     ]);
     setSources(srcRes.items);
     setRuns(scanRes.runs);
     setScanErrors(scanRes.errors);
     setCatalog(catRes);
     setScanLogs(logRes.items);
+    if (hdRes) setHireDoor(hdRes);
   }, []);
 
   const loadJobs = useCallback(async () => {
@@ -223,28 +234,34 @@ function DashboardView() {
       if(polling || document.hidden)return;
       polling=true;
       try {
-        const c = await adminApi.control();
+        const [c, hd] = await Promise.all([
+          adminApi.control(),
+          adminApi.hireDoorStatus().catch(() => null),
+        ]);
         if (!alive) return;
         update(c);
-        if(['running','verifying','queued'].includes(c.phase)){
+        if (hd) setHireDoor(hd);
+        const hdActive = Boolean(hd?.state.isActive);
+        if(['running','verifying','queued'].includes(c.phase) || hdActive){
           const [latest, logRes] = await Promise.all([
             adminApi.getScans(),
-            adminApi.getScanLogs({ limit: 120 }).catch(() => ({ items: [], lastId: 0 })),
+            adminApi.getScanLogs({ limit: 150 }).catch(() => ({ items: [], lastId: 0 })),
           ]);
           if(!alive)return;
-          setRuns(latest.runs);setScanErrors(latest.errors);setScanLogs(logRes.items);
+          setRuns(latest.runs);setScanErrors(latest.errors);
+          if (!logPaused) setScanLogs(logRes.items);
         }else if(running)await loadSourcesAndScans();
       } catch (e) {
         if (alive) setError((e as Error).message);
       }finally{polling=false;}
     }
     void poll();
-    const timer = setInterval(poll, running ? 3500 : 20000);
+    const timer = setInterval(poll, running || hireDoor?.state.isActive ? 2500 : 20000);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [tab, running, loadSourcesAndScans]);
+  }, [tab, running, hireDoor?.state.isActive, logPaused, loadSourcesAndScans]);
   const handleRunScan = async (sourceId?: string) => {
     setError(null);
     setNotice(null);
@@ -481,61 +498,135 @@ function DashboardView() {
               <div className="card">
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor &amp; LinkedIn Discovery</h2>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>Source Discovery</h2>
                     <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-                      HireDoor runs permitted no-login public discovery resolved to official ATS URLs. LinkedIn requires written authorization config.
+                      Source eligibility is enforced server-side. Eligible feeds run automatically on schedule.
                     </p>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                     <button
                       className="btn btn-ghost"
-                      onClick={() =>
-                        adminApi
-                          .hiredoorDiscover()
-                          .then((r) =>
-                            setNotice(
-                              `HireDoor public: ${r.discovered} discovered · ${r.matched} official ATS matched · ${r.unresolved} unresolved`,
-                            ),
-                          )
-                          .catch((e) => setError((e as Error).message))
-                      }
-                    >
-                      Run HireDoor Discovery
-                    </button>
-                    <button
-                      className="btn btn-ghost"
+                      disabled={!catalog?.items.find((x) => x.id === 'linkedin')?.available}
+                      title={catalog?.items.find((x) => x.id === 'linkedin')?.blocker || 'Run LinkedIn discovery'}
                       onClick={() =>
                         adminApi
                           .linkedinDiscover('Software Engineer', 'India')
                           .then((r) =>
                             setNotice(
-                              `LinkedIn discovery: ${r.discovered} discovered · ${r.matched} official ATS matched · ${r.unresolved} unresolved`,
+                              `LinkedIn: ${r.discovered} discovered · ${r.matched} matched · ${r.unresolved} unresolved`,
                             ),
                           )
                           .catch((e) => setError((e as Error).message))
                       }
                     >
-                      Run LinkedIn Discovery
-                    </button>
-                    <button
-                      className="btn btn-ghost"
-                      onClick={() =>
-                        adminApi
-                          .linkedinStatus()
-                          .then((r) =>
-                            r.authorized
-                              ? setNotice(`LinkedIn authorized (${r.status})`)
-                              : setError(
-                                  `LinkedIn blocked — missing: ${r.missingRequirements.join(', ')}`,
-                                ),
-                          )
-                          .catch((e) => setError((e as Error).message))
-                      }
-                    >
-                      Check LinkedIn Status
+                      LinkedIn Discovery
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      {hireDoor?.credentialsConfigured
+                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ` · Daily sync ON` : ''}`
+                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
+                    </p>
+                  </div>
+                  <span style={{ fontSize: 12, fontWeight: 600, textTransform: 'uppercase', color: hireDoor?.state.isActive ? '#059669' : '#64748b' }}>
+                    {hireDoor?.state.status ?? 'idle'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                  <select aria-label="HireDoor vertical" value={hdCategory} onChange={(e) => setHdCategory(e.target.value as 'Tech' | 'Non-Tech' | 'both')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="both">Tech + Non-Tech</option>
+                    <option value="Tech">Tech only</option>
+                    <option value="Non-Tech">Non-Tech only</option>
+                  </select>
+                  <select aria-label="HireDoor scan mode" value={hdMode} onChange={(e) => setHdMode(e.target.value as 'incremental' | 'full' | 'pages')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="incremental">Incremental</option>
+                    <option value="full">Full scan</option>
+                    <option value="pages">Specific pages</option>
+                  </select>
+                  {hdMode === 'pages' ? (
+                    <input aria-label="Pages" placeholder="Pages e.g. 1,2,3" value={hdPages} onChange={(e) => setHdPages(e.target.value)} style={{ width: 130, minHeight: 34, fontSize: 12.5 }} />
+                  ) : (
+                    <>
+                      <input aria-label="Max jobs" title="Max jobs per vertical (1-500)" type="number" min={1} max={500} value={hdLimit} onChange={(e) => setHdLimit(e.target.value)} style={{ width: 84, minHeight: 34, fontSize: 12.5 }} />
+                      <input aria-label="Max pages" title="Max pages per vertical (1-100)" type="number" min={1} max={100} value={hdMaxPages} onChange={(e) => setHdMaxPages(e.target.value)} style={{ width: 76, minHeight: 34, fontSize: 12.5 }} />
+                    </>
+                  )}
+                  <button
+                    className="btn btn-primary"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive)}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try {
+                        const pages = hdPages.split(/[,;\s]+/).map((p) => Number.parseInt(p, 10)).filter((p) => p > 0);
+                        await adminApi.hireDoorStart({
+                          category: hdCategory,
+                          mode: hdMode,
+                          limit: Math.min(500, Math.max(1, Number.parseInt(hdLimit, 10) || 150)),
+                          maxPages: Math.min(100, Math.max(1, Number.parseInt(hdMaxPages, 10) || 25)),
+                          ...(hdMode === 'pages' ? { pages } : {}),
+                        });
+                        setHireDoor(await adminApi.hireDoorStatus());
+                        setNotice('HireDoor scan started. Watch live logs below.');
+                      } catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Start
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || !hireDoor?.state.isActive}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Resume{hireDoor?.state.remainingCount ? ` (${hireDoor.state.remainingCount})` : ''}
+                  </button>
+                </div>
+                {hireDoor?.state && (
+                  <div style={{ fontSize: 12 }}>
+                    <div style={{ height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginBottom: 6 }}>
+                      <div
+                        style={{
+                          height: '100%',
+                          background: hireDoor.state.status === 'failed' ? '#ef4444' : '#10b981',
+                          width: `${hireDoor.state.totalToScrape > 0 ? Math.min(100, Math.round((hireDoor.state.processedCount / hireDoor.state.totalToScrape) * 100)) : 0}%`,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                    <div className="muted">
+                      {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
+                      Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
+                      Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
+                      Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
+                      Errors: {hireDoor.state.errorsCount}
+                      {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="card">
@@ -746,7 +837,8 @@ function DashboardView() {
                           vault.id,
                           Object.fromEntries([...data].map(([k, v]) => [k, String(v)])),
                         );
-                        setNotice("Credentials stored encrypted. Source permissions unchanged.");openVault(undefined);
+                        setNotice('Credentials saved.');
+                        openVault(undefined);
                         await loadSourcesAndScans();
                       } catch (e) {
                         setError((e as Error).message);
@@ -754,7 +846,6 @@ function DashboardView() {
                     }}
                   >
                     <strong>Store credentials for {vault.name}</strong>
-{vault.integrationStatus==='restricted_or_partner'&&<p role="note">Saving credentials does not enable scans. {vault.blocker} Only enter newly rotated credentials.</p>}
                     {vault.envKeys?.map((k) => (
                       <label key={k}>
                         {k}
@@ -771,6 +862,45 @@ function DashboardView() {
                     <button type="button" onClick={() => openVault(undefined)}>
                       Cancel
                     </button>
+                  </form>
+                )}
+                {urlConfigSource && (
+                  <form
+                    className="card"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      try {
+                        await adminApi.updateSource(urlConfigSource.id, {
+                          config: {
+                            urls: urlConfigText
+                              .split('\n')
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                            maxPages: 5,
+                          },
+                        });
+                        setUrlConfigSource(null);
+                        setNotice('Source URLs updated.');
+                        await loadSourcesAndScans();
+                      } catch (err) {
+                        setError((err as Error).message);
+                      }
+                    }}
+                  >
+                    <strong>Configure URLs for {urlConfigSource.name}</strong>
+                    <textarea
+                      rows={4}
+                      placeholder="One HTTPS URL per line"
+                      value={urlConfigText}
+                      onChange={(e) => setUrlConfigText(e.target.value)}
+                      style={{ width: '100%', marginTop: 8 }}
+                    />
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <button type="submit">Save URLs</button>
+                      <button type="button" onClick={() => setUrlConfigSource(null)}>
+                        Cancel
+                      </button>
+                    </div>
                   </form>
                 )}
                 {sources.length === 0 ? (
@@ -791,68 +921,51 @@ function DashboardView() {
                         {sources
                           .filter(s=>{const available=!!catalog?.items.find(x=>x.id===s.id)?.available;return sourceView==='all'||(sourceView==='disabled'?!s.enabled:sourceView==='ready'?available&&s.enabled:!available)})
                           .filter((s) => (s.id + ' ' + s.name).toLowerCase().includes(filter.toLowerCase()))
-                          .map((src) => (
+                          .map((src) => {
+                            const catItem = catalog?.items.find((x) => x.id === src.id);
+                            const isAvailable = !!catItem?.available;
+                            return (
                             <tr key={src.id}>
                               <td data-label="Source">
                                 <div style={{ fontWeight: 600 }}>{src.name}</div>
-                                {!catalog?.items.find((x) => x.id === src.id)?.available && (
-                                  <small>
-                                    Unavailable -{' '}
-                                    {catalog?.items.find((x) => x.id === src.id)?.blocker ||
-                                      'No active adapter'}
-                                  </small>
-                                )}
-                                {catalog?.items.find((x) => x.id === src.id)?.envKeys?.length ? (
-                                  <button
-                                    onClick={() => openVault(catalog.items.find((x) => x.id === src.id))}
-                                  >
-                                    Credentials
-                                  </button>
-                                ) : null}
-                                {(src.requires_key || src.id==='hiredoor') && (
-                                  <small>
-                                    {catalog?.items.find((x) => x.id === src.id)?.envConfigured
-                                      ? 'Credentials configured'
-                                      : 'Credentials unavailable'}
-                                  </small>
-                                )}
                                 <div className="muted" style={{ fontSize: 11.5 }}>
                                   {src.id}
                                 </div>
-                                {src.id === 'company_careers_jsonld' && (
-                                  <button
-                                    onClick={async () => {
-                                      const urls = prompt(
-                                        'Approved employer HTTPS URLs, one per line. No credentials.',
-                                        Array.isArray(src.config?.urls) ? src.config.urls.join('\n') : '',
-                                      );
-                                      if (urls === null) return;
-                                      try {
-                                        await adminApi.updateSource(src.id, {
-                                          config: {
-                                            urls: urls
-                                              .split('\n')
-                                              .map((s) => s.trim())
-                                              .filter(Boolean),
-                                            maxPages: 5,
-                                          },
-                                        });
-                                        await loadSourcesAndScans();
-                                      } catch (e) {
-                                        setError((e as Error).message);
-                                      }
-                                    }}
-                                  >
-                                    Configure URLs
-                                  </button>
-                                )}
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4, alignItems: 'center' }}>
+                                  {catItem?.envKeys?.length ? (
+                                    <button
+                                      className="btn btn-ghost"
+                                      onClick={() => openVault(catItem)}
+                                    >
+                                      Credentials{catItem.envConfigured ? ' (set)' : ''}
+                                    </button>
+                                  ) : null}
+                                  {src.id === 'company_careers_jsonld' && (
+                                    <button
+                                      className="btn btn-ghost"
+                                      onClick={() => {
+                                        setUrlConfigSource(src);
+                                        setUrlConfigText(
+                                          Array.isArray(src.config?.urls) ? src.config.urls.join('\n') : '',
+                                        );
+                                      }}
+                                    >
+                                      Configure URLs
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td data-label="Kind">
                                 <span className="pill pill-slate">{src.kind}</span>
                               </td>
                               <td data-label="Status">
-                                <span className={`pill ${src.enabled ? 'pill-green' : 'pill-slate'}`}>
-                                  {src.enabled ? 'Enabled' : 'Disabled'}
+                                <span
+                                  className={`pill ${
+                                    !isAvailable ? 'pill-slate' : src.enabled ? 'pill-green' : 'pill-slate'
+                                  }`}
+                                  title={!isAvailable ? catItem?.blocker || 'Unavailable' : undefined}
+                                >
+                                  {!isAvailable ? 'Restricted' : src.enabled ? 'Active' : 'Disabled'}
                                 </span>
                               </td>
                               <td data-label="Last Scan" className="muted">
@@ -888,7 +1001,8 @@ function DashboardView() {
                                 </div>
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>

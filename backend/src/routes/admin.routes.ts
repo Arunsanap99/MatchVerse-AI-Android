@@ -17,8 +17,13 @@ import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
-import { checkHireDoorAuthorization, runHireDoorAuthorizedSync, runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
+import {
+  getHireDoorStatus,
+  resumeHireDoorScan,
+  startHireDoorScan,
+  stopHireDoorScan,
+} from '../services/ingestion/adapters/hiredoor.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
@@ -454,56 +459,6 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
     res.json({ counts });
   });
-  router.get('/hiredoor/status', async (_req, res) => {
-    const admin = getSupabaseAdminClient();
-    const publishedCount = admin
-      ? (await admin.from('jobs').select('id', { count: 'exact', head: true }).eq('source_id', 'hiredoor').eq('status', 'published')).count ?? 0
-      : 0;
-    const auth = checkHireDoorAuthorization();
-    res.json({
-      sourceId: 'hiredoor',
-      status: auth.authorized ? 'AUTHORIZED' : 'NEEDS_AUTHORIZATION',
-      authorized: auth.authorized,
-      hasCredentials: auth.hasCredentials,
-      missingRequirements: auth.missingRequirements,
-      scope: auth.scope,
-      expiresAt: auth.expiresAt,
-      publishedOfficialJobs: publishedCount,
-      blocker: sourceBlocker('hiredoor'),
-      note: 'Credentials alone do not grant scraping permission. HIREDOOR_WRITTEN_PERMISSION_VERIFIED=true and HIREDOOR_ALLOWED_SCOPE are required.',
-    });
-  });
-
-  router.post('/hiredoor/sync', async (req, res) => {
-    const auth = checkHireDoorAuthorization();
-    if (!auth.authorized) {
-      res.status(403).json({
-        error: 'HireDoor automated collection is not authorized.',
-        missingRequirements: auth.missingRequirements,
-      });
-      return;
-    }
-    const category = req.body?.category === 'Non-Tech' ? 'Non-Tech' : 'Tech';
-    const mode = req.body?.mode === 'full' ? 'full' : 'incremental';
-    const result = await runHireDoorAuthorizedSync({ category, mode });
-    res.json(result);
-  });
-
-  router.post('/hiredoor/discover', async (_req, res) => {
-    try {
-      const blocker = sourceBlocker('hiredoor');
-      if (blocker) {
-        res.status(403).json({ error: blocker });
-        return;
-      }
-      const result = await runHireDoorPublicDiscovery(100);
-      res.json(result);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'HireDoor public discovery failed.',
-      });
-    }
-  });
 
   router.get('/linkedin/status', async (_req, res) => {
     const admin = getSupabaseAdminClient();
@@ -525,6 +480,43 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     const location = typeof req.body?.location === 'string' ? req.body.location : undefined;
     const result = await runLinkedInDiscovery({ keywords, location });
     res.status(result.blocked ? 403 : 200).json(result);
+  });
+
+  const hireDoorStartSchema = z.object({
+    category: z.enum(['Tech', 'Non-Tech', 'both']).optional(),
+    mode: z.enum(['incremental', 'full', 'pages']).optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+    maxPages: z.number().int().min(1).max(100).optional(),
+    pages: z.array(z.number().int().min(1).max(500)).max(50).optional(),
+  });
+
+  router.get('/hiredoor/status', async (_req, res) => {
+    res.json(await getHireDoorStatus());
+  });
+
+  router.post('/hiredoor/start', (req, res) => {
+    const parsed = hireDoorStartSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid HireDoor scan options.' });
+      return;
+    }
+    try {
+      res.status(202).json({ state: startHireDoorScan(parsed.data) });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to start HireDoor scan.' });
+    }
+  });
+
+  router.post('/hiredoor/stop', (_req, res) => {
+    res.json({ state: stopHireDoorScan() });
+  });
+
+  router.post('/hiredoor/resume', (_req, res) => {
+    try {
+      res.status(202).json({ state: resumeHireDoorScan() });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to resume HireDoor scan.' });
+    }
   });
 
   router.get('/scans/logs', (req, res) => {
