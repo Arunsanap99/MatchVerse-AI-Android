@@ -360,9 +360,16 @@ function Panel({ section }: { section?: Section }) {
               );
             })()}
           </View>
-          <Text style={{ color: '#a5f3e5', fontSize: 12, textTransform: 'capitalize' }}>
-            {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
-          </Text>
+          <View style={[s.row, { justifyContent: 'space-between' }]}>
+            <Text style={{ color: '#a5f3e5', fontSize: 12, textTransform: 'capitalize' }}>
+              {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
+            </Text>
+            {!!overview?.updatedAt && (
+              <Text style={{ color: '#cbd5e1', fontSize: 11 }}>
+                Updated {new Date(overview.updatedAt).toLocaleTimeString('en-IN', { hour12: true })}
+              </Text>
+            )}
+          </View>
           {overview && (
             <View style={{ gap: 8, marginTop: 8 }}>
               {[
@@ -400,6 +407,44 @@ function Panel({ section }: { section?: Section }) {
                   })}
                 </View>
               ))}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
+                {[
+                  ['Today', overview.jobsToday],
+                  ['Remote', overview.remoteJobs],
+                  ['Intern', overview.internJobs],
+                  ['Hidden', overview.hiddenJobs],
+                  ['Expired', overview.expiredJobs],
+                  ['Tech', overview.techJobs],
+                  ['Non-Tech', overview.nonTechJobs],
+                  ['Apps', overview.applicationsCount],
+                  ['Resumes', overview.resumesCount],
+                  ['Scans OK', overview.completedScans],
+                  ['Failed', overview.failedScans],
+                ]
+                  .filter(([, val]) => typeof val === 'number')
+                  .map(([label, val]) => (
+                    <View
+                      key={String(label)}
+                      style={{
+                        backgroundColor: 'rgba(255,255,255,0.12)',
+                        paddingHorizontal: 8,
+                        paddingVertical: 4,
+                        borderRadius: 8,
+                      }}
+                    >
+                      <Text style={{ color: '#e2e8f0', fontSize: 11, fontWeight: '600' }}>
+                        {String(label)}: {Number(val).toLocaleString('en-IN')}
+                      </Text>
+                    </View>
+                  ))}
+              </View>
+              <Text style={{ color: '#cbd5e1', fontSize: 11 }}>
+                {overview.nextCron?.next_run_at
+                  ? `Next cron: ${overview.nextCron.name} (${new Date(overview.nextCron.next_run_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true })})`
+                  : overview.lastScanAt
+                    ? `Last scan: ${new Date(overview.lastScanAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true })}`
+                    : 'No scans recorded yet'}
+              </Text>
             </View>
           )}
         </View>}
