@@ -60,4 +60,12 @@ test('refresh retries split only rolled back database batches and count each row
   const failed=await refreshInBatches(['a','b'],async()=>{calls++;return {error:{code:'other',message:'unknown outcome'},count:0}});
   assert.equal(calls,1);
   assert.equal(failed.errors.length,1);
+  let singleAttempts=0;
+  const single=await refreshInBatches(['solo'],async ids=>{
+    singleAttempts++;
+    if(singleAttempts<3)return {error:{code:'57014',message:'timeout'},count:0};
+    return {error:null,count:ids.length};
+  });
+  assert.equal(singleAttempts,3);
+  assert.deepEqual(single,{updated:1,errors:[]});
 });

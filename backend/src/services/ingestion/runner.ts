@@ -301,12 +301,19 @@ export async function refreshInBatches(ids:string[], write:(ids:string[])=>Promi
   if(!ids.length)return {updated:0,errors:[]};
   const result=await write(ids);
   if(!result.error)return {updated:result.count,errors:[]};
-  if(depth<5 && ['57014','55P03','40001','40P01'].includes(result.error.code)){
-    await new Promise(resolve=>setTimeout(resolve,250*(depth+1)));
-    const mid=Math.ceil(ids.length/2);
-    const left=await refreshInBatches(ids.slice(0,mid),write,depth+1);
-    const right=await refreshInBatches(ids.slice(mid),write,depth+1);
-    return {updated:left.updated+right.updated,errors:[...left.errors,...right.errors]};
+  if(['57014','55P03','40001','40P01'].includes(result.error.code)){
+    if(ids.length===1){
+      if(depth<3){
+        await new Promise(resolve=>setTimeout(resolve,400*(depth+1)));
+        return refreshInBatches(ids,write,depth+1);
+      }
+    }else if(depth<6){
+      await new Promise(resolve=>setTimeout(resolve,250*(depth+1)));
+      const mid=Math.ceil(ids.length/2);
+      const left=await refreshInBatches(ids.slice(0,mid),write,depth+1);
+      const right=await refreshInBatches(ids.slice(mid),write,depth+1);
+      return {updated:left.updated+right.updated,errors:[...left.errors,...right.errors]};
+    }
   }
   return {updated:0,errors:['Batch refresh: '+result.error.message]};
 }
@@ -524,8 +531,8 @@ async function persistJobs(
   }
   const onlyTouch=[...touches].filter(id=>!unique.has(id));
   const seenAt=new Date().toISOString();
-  for(let i=0;i<onlyTouch.length;i+=20){
-    const result=await refreshInBatches(onlyTouch.slice(i,i+20),async ids=>{
+  for(let i=0;i<onlyTouch.length;i+=10){
+    const result=await refreshInBatches(onlyTouch.slice(i,i+10),async ids=>{
       const {data,error}=await admin.from('jobs').update({last_seen_at:seenAt}).in('id',ids).select('id');
       return {error,count:data?.length||0};
     });
