@@ -28,6 +28,7 @@ import {
   fetchWeWorkRemotely,
   fetchWorkingNomads,
 } from './adapters/zeroKey.js';
+import { fetchDevsUnite } from './adapters/devsunite.js';
 import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
@@ -58,6 +59,7 @@ const ZERO_KEY_FETCHERS: Record<string, () => Promise<RawJobCandidate[]>> = {
   hackernews: fetchHackerNewsWhoIsHiring,
   jobspresso: fetchJobspresso,
   nodesk: fetchNoDesk,
+  devsunite: fetchDevsUnite,
   cryptojobslist: fetchCryptoJobsList,
   jobtech_sweden: fetchJobTechSweden,
 };

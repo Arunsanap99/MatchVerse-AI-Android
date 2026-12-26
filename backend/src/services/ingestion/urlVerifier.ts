@@ -214,6 +214,17 @@ export const boards = [
   ['ashby', 'meraki-labs', 'Meraki Labs'],
   ['lever', 'neuron7', 'Neuron7'],
   ['greenhouse', '66degrees', '66degrees'],
+  ['greenhouse', 'alphasenseindia', 'AlphaSense India'],
+  ['greenhouse', 'insurityindia', 'Insurity India'],
+  ['ashby', 'anyscale', 'Anyscale'],
+  ['greenhouse', 'uberfreight', 'Uber Freight'],
+  ['greenhouse', 'quberesearchandtechnologies', 'Qube Research & Technologies'],
+  ['ashby', 'plaid', 'Plaid'],
+  ['greenhouse', 'andurilindustries', 'Anduril Industries'],
+  ['ashby', 'Snowflake', 'Snowflake'],
+  ['lever', 'scaleway', 'Scaleway'],
+  ['greenhouse', 'coherehealth', 'Cohere Health'],
+  ['workable', 'remote-raven', 'Remote Raven'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
@@ -343,6 +354,7 @@ const PUBLIC_FEED_HOSTS: Record<string, string[]> = {
   jobspresso: ['jobspresso.co', 'www.jobspresso.co'],
   nodesk: ['nodesk.co', 'www.nodesk.co'],
   jobtech_sweden: ['arbetsformedlingen.se', 'jobsearch.api.jobtechdev.se'],
+  devsunite: ['devsunite.com', 'www.devsunite.com'],
 };
 
 const ATS_DIRECT_HOSTS = new Set([
@@ -365,6 +377,7 @@ export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
     if (/(^|\.)(localhost|local|internal)$/i.test(host)) return false;
     if(source==='jobbank_canada')return host==='www.jobbank.gc.ca' && /^\/jobsearch\/jobposting\/\d+$/.test(u.pathname) && !u.search && !u.hash;
     if (source === 'hackernews') return Object.hasOwn(employerHosts,host) && !u.search && !u.hash && /^\/jobs\/[a-z0-9-]+$/.test(u.pathname);
+    if (source === 'devsunite') return (host === 'devsunite.com' || host === 'www.devsunite.com') && !u.search && !u.hash && /^\/jobs\/[a-z0-9-]+$/i.test(u.pathname);
     const allowed = PUBLIC_FEED_HOSTS[source] ?? [];
     if (allowed.includes(host)) return true;
     if (ATS_DIRECT_HOSTS.has(host) || host.endsWith('.myworkdayjobs.com')) return true;
