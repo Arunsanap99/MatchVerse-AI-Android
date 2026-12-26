@@ -25,9 +25,13 @@ export async function deviceCandidate(uid: string) {
     targetRoles: prefs?.target_roles || [],
   };
 }
-let cached: { until: number; items: LiveJob[] } | undefined;
+let cached: { key: string; until: number; items: LiveJob[] } | undefined;
+let scoredCache:
+  | { key: string; until: number; items: { job: LiveJob; match: ReturnType<typeof scoreJobMatch>; relevance: number }[] }
+  | undefined;
 export function invalidateJobCache() {
   cached = undefined;
+  scoredCache = undefined;
 }
 export async function deviceMatches(
   uid: string,
@@ -46,24 +50,40 @@ export async function deviceMatches(
 ) {
   const candidate = await deviceCandidate(uid);
   if (!candidate) return { items: [], total: 0, needsResume: true };
-  if (!cached || cached.until < Date.now()) {
-    const items: LiveJob[] = [];
-    for (let start = 0; ; start += 400) {
-      const r = await getSupabaseClient()
+  const baseKey = JSON.stringify([uid, candidate.resumeId, candidate.remoteOnly, candidate.experienceYears]);
+  const fullKey = JSON.stringify([baseKey, q || '', filter || null]);
+  if (scoredCache && scoredCache.key === fullKey && scoredCache.until > Date.now()) {
+    return {
+      needsResume: false,
+      items: scoredCache.items.slice(offset, offset + 25),
+      total: scoredCache.items.length,
+    };
+  }
+  if (!cached || cached.key !== baseKey || cached.until < Date.now()) {
+    const nowIso = new Date().toISOString();
+    const buildPage = (start: number, end: number) => {
+      let query = getSupabaseClient()
         .from('active_listings')
         .select(
-          'id,title,minYears:min_years,descriptionText:description_text,companyName:company_name,location,remote,skills,sourceId:source_id,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
+          'id,title,minYears:min_years,companyName:company_name,location,remote,skills,sourceId:source_id,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
         )
         .eq('status', 'published')
-        .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
+        .or('expires_at.is.null,expires_at.gt.' + nowIso);
+      if (candidate.remoteOnly) query = query.eq('remote', true);
+      return query
         .order('posted_at', { ascending: false, nullsFirst: false })
-        .order('id')
-        .range(start, start + 399);
+        .range(start, end);
+    };
+    const items: LiveJob[] = [];
+    for (const [s, e] of [[0, 499], [500, 999]] as const) {
+      const r = await buildPage(s, e);
       if (r.error) throw Error(r.error.message);
-      items.push(...(r.data as unknown as LiveJob[]));
-      if (r.data.length < 400) break;
+      for (const row of r.data as unknown as LiveJob[]) {
+        items.push({ ...row, descriptionText: '' });
+      }
+      if (r.data.length < 500) break;
     }
-    cached = { items, until: Date.now() + 60000 };
+    cached = { key: baseKey, items, until: Date.now() + 300_000 };
   }
   const interest = vector([...candidate.skills, ...candidate.targetRoles].join(' '));
   const terms = semantic(q || '')
@@ -151,6 +171,7 @@ export async function deviceMatches(
       });
     if (saved.error) throw Error('Match results could not be saved. Retry after reconnecting.');
   }
+  scoredCache = { key: fullKey, until: Date.now() + 300_000, items };
   return { needsResume: false, items: items.slice(offset, offset + 25), total: items.length };
 }
 

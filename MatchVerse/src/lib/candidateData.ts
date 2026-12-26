@@ -149,6 +149,25 @@ export async function upsertApplication(
   if (error) throw new Error(error.message);
 }
 
+export async function deleteApplication(userId: string, applicationId: string): Promise<void> {
+  const { error } = await sb()
+    .from('job_applications')
+    .delete()
+    .eq('user_id', userId)
+    .eq('id', applicationId);
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteApplications(userId: string, applicationIds: string[]): Promise<void> {
+  if (!applicationIds.length) return;
+  const { error } = await sb()
+    .from('job_applications')
+    .delete()
+    .eq('user_id', userId)
+    .in('id', applicationIds);
+  if (error) throw new Error(error.message);
+}
+
 export async function listInterviews(userId: string): Promise<InterviewItem[]> {
   const { data, error } = await sb()
     .from('interviews')

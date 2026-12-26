@@ -383,8 +383,9 @@ function Panel({ section }: { section?: Section }) {
                         disabled={!allowed}
                         accessibilityRole={allowed ? 'button' : 'text'}
                         accessibilityLabel={label + ' ' + String(value ?? 'Unavailable')}
+                        android_ripple={allowed ? { color: '#205fa5' } : undefined}
                         onPress={() => router.push(('/admin/' + key) as never)}
-                        style={({ pressed }) => [s.stat, pressed && { backgroundColor: '#205fa5' }]}
+                        style={s.stat}
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                           <Text style={{ color: 'white', fontSize: 20, fontWeight: '700' }}>
@@ -429,15 +430,19 @@ function Panel({ section }: { section?: Section }) {
                             key={key}
                             accessibilityRole="button"
                             accessibilityLabel={label}
-                            style={({ pressed }) => [s.tile, { flex: 1, backgroundColor: pressed ? '#e0f2fe' : 'white' }]}
+                            android_ripple={{ color: '#e0f2fe' }}
+                            style={[s.tile, { flex: 1 }]}
                             onPress={() => router.push(('/admin/' + key) as never)}
                           >
                             <View style={[s.glyph, group === 'Hiring' && { backgroundColor: '#daf7f0' }]}>
                               <Icon size={18} color={group === 'Hiring' ? '#077669' : '#225bb8'} />
                             </View>
-                            <Text style={{ color: '#143354', fontWeight: '600', fontSize: 13, flex: 1 }} numberOfLines={2}>
-                              {label}
-                            </Text>
+                            <View style={{ flex: 1, gap: 2 }}>
+                              <Text style={{ color: '#0f172a', fontWeight: '700', fontSize: 13 }} numberOfLines={2}>
+                                {label}
+                              </Text>
+                            </View>
+                            <ChevronRight size={14} color="#94a3b8" />
                           </Pressable>
                         );
                       })}

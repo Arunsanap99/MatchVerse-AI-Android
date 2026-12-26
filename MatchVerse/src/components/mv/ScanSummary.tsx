@@ -74,24 +74,28 @@ export function ScanSummary({ sources }: { sources: boolean }) {
       )}
       <View style={s.actionsGrid}>
         <Pressable accessibilityRole="button" accessibilityLabel="Scan Now" onPress={() => void handleScanNow()}
-          style={({ pressed }) => [s.actionBtn, s.primaryBtn, pressed && { opacity: 0.8 }]}>
+          android_ripple={{ color: '#1d4ed8' }}
+          style={[s.actionBtn, s.primaryBtn]}>
           {triggering ? <ActivityIndicator size="small" color="white" /> : <Play size={14} color="white" />}
           <Text style={s.primaryText}>{triggering ? 'Starting...' : 'Scan Now'}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Terminal" onPress={() => router.push('/admin/live' as never)}
-          style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+          android_ripple={{ color: '#dbeafe' }}
+          style={s.actionBtn}>
           <Terminal size={14} color="#174eb8" />
           <Text style={s.actionText}>Terminal</Text>
         </Pressable>
         {sources && (
           <Pressable accessibilityRole="button" accessibilityLabel="Sources" onPress={() => router.push('/admin/sources' as never)}
-            style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+            android_ripple={{ color: '#dbeafe' }}
+            style={s.actionBtn}>
             <Database size={14} color="#174eb8" />
             <Text style={s.actionText}>Sources</Text>
           </Pressable>
         )}
         <Pressable accessibilityRole="button" accessibilityLabel="Schedule" onPress={() => router.push('/admin/automation' as never)}
-          style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+          android_ripple={{ color: '#dbeafe' }}
+          style={s.actionBtn}>
           <CalendarClock size={14} color="#174eb8" />
           <Text style={s.actionText}>Schedule</Text>
         </Pressable>
@@ -110,7 +114,7 @@ const s = StyleSheet.create({
   track: { backgroundColor: '#e7eff9', borderRadius: 4, height: 6, overflow: 'hidden' },
   fill: { height: 6, backgroundColor: '#0d9488', borderRadius: 4 },
   actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
-  actionBtn: { flexGrow: 1, flexBasis: '46%', minHeight: 40, paddingHorizontal: 10, justifyContent: 'center', alignItems: 'center', gap: 6, backgroundColor: '#eaf2ff', borderRadius: 11, flexDirection: 'row' },
+  actionBtn: { width: '48%', flexGrow: 1, minHeight: 42, paddingHorizontal: 10, justifyContent: 'center', alignItems: 'center', gap: 6, backgroundColor: '#eaf2ff', borderRadius: 11, flexDirection: 'row' },
   primaryBtn: { backgroundColor: '#2563eb' },
   actionText: { fontWeight: '700', fontSize: 12, color: '#174eb8' },
   primaryText: { fontWeight: '700', fontSize: 12, color: 'white' },

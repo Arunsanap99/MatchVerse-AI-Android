@@ -540,8 +540,8 @@ async function persistJobs(
     errors.push(...result.errors);
   }
   const writes = [...unique];
-  for (let i = 0; i < writes.length; i += 3) {
-    await Promise.all(writes.slice(i, i + 3).map(async ([id, patch]) => {
+  for (let i = 0; i < writes.length; i += 8) {
+    await Promise.all(writes.slice(i, i + 8).map(async ([id, patch]) => {
       for (let attempt = 0; ; attempt++) {
         const { error } = await admin.from('jobs').update(patch).eq('id', id);
         if (!error) { updated++; return; }
