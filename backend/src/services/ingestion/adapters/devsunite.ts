@@ -1,8 +1,21 @@
 import type { RawJobCandidate } from '../types.js';
 
 const BASE_URL = 'https://devsunite.com';
-const MAX_PAGES = 4;
-const CONCURRENCY = 4;
+const HUB_FEEDS = [
+  '/jobs.md',
+  '/jobs-in-bangalore.md',
+  '/jobs-in-mumbai-pune.md',
+  '/jobs-in-hyderabad.md',
+  '/jobs-in-delhi-ncr.md',
+  '/jobs-in-chennai.md',
+  '/jobs-in-usa.md',
+  '/jobs-in-uk.md',
+  '/jobs-in-canada.md',
+  '/jobs-in-germany.md',
+  '/jobs-in-australia.md',
+];
+const MAX_JOBS = 150;
+const CONCURRENCY = 5;
 const HEADERS = {
   'User-Agent': 'MatchVerse-Bot/0.1 (+https://matchverse-ai-android.onrender.com)',
   Accept: 'text/markdown, text/html, */*',
@@ -55,28 +68,26 @@ function parseMarkdownListing(md: string, canonicalUrl: string): RawJobCandidate
 
 export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
   const slugs = new Set<string>();
-  for (let page = 1; page <= MAX_PAGES; page++) {
-    const url = page === 1 ? `${BASE_URL}/jobs` : `${BASE_URL}/jobs?page=${page}`;
+  for (const hub of HUB_FEEDS) {
+    if (slugs.size >= MAX_JOBS) break;
     try {
-      const res = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(12_000) });
-      if (!res.ok) break;
-      const html = await res.text();
-      let added = 0;
-      for (const m of html.matchAll(/href=["'](\/jobs\/[a-z0-9-]+)["']/gi)) {
+      const res = await fetch(`${BASE_URL}${hub}`, { headers: HEADERS, signal: AbortSignal.timeout(12_000) });
+      if (!res.ok) continue;
+      const body = await res.text();
+      for (const m of body.matchAll(/https:\/\/devsunite\.com(\/jobs\/[a-z0-9-]+)(?:\.md)?/gi)) {
         const path = m[1];
         if (!slugs.has(path)) {
           slugs.add(path);
-          added++;
+          if (slugs.size >= MAX_JOBS) break;
         }
       }
-      if (added === 0) break;
-      if (page < MAX_PAGES) await new Promise((r) => setTimeout(r, 250));
+      await new Promise((r) => setTimeout(r, 150));
     } catch {
-      break;
+      // Continue across remaining hubs
     }
   }
 
-  const paths = [...slugs].slice(0, 80);
+  const paths = [...slugs].slice(0, MAX_JOBS);
   const jobs: RawJobCandidate[] = [];
   for (let i = 0; i < paths.length; i += CONCURRENCY) {
     const batch = paths.slice(i, i + CONCURRENCY);
