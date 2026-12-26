@@ -31,7 +31,12 @@ function mapJobCard(row: Record<string, unknown>) {
 }
 
 let overviewCache: { value: Record<string, unknown>; expiresAt: number } | null = null;
+let overviewInflight: Promise<Record<string, unknown>> | null = null;
 const OVERVIEW_TTL_MS = 30_000;
+
+const suggestionsCache = new Map<string, { value: string[]; expiresAt: number }>();
+const SUGGESTIONS_TTL_MS = 20_000;
+const SUGGESTIONS_MAX_ENTRIES = 100;
 
 recruitmentRouter.get('/overview', async (_req, res) => {
   if (!env.hasSupabasePublic) {
@@ -40,32 +45,42 @@ recruitmentRouter.get('/overview', async (_req, res) => {
   }
   if (overviewCache && overviewCache.expiresAt > Date.now()) {
     res.setHeader('X-Cache', 'HIT');
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
     res.json(overviewCache.value);
     return;
   }
-  const supabase = getSupabasePublicClient();
-  const countsClient = getSupabaseAdminClient() ?? supabase;
-  const [jobsRes, companiesRes, sourcesRes, lastScanRes] = await Promise.all([
-    supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
-    supabase.from('companies').select('id', { count: 'exact', head: true }),
-    countsClient.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
-    countsClient
-      .from('scan_runs')
-      .select('finished_at')
-      .eq('status', 'completed')
-      .order('finished_at', { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ]);
-
-  const payload = {
-    totalJobs: jobsRes.count ?? 0,
-    totalCompanies: companiesRes.count ?? 0,
-    totalSources: sourcesRes.count ?? 0,
-    lastScanAt: lastScanRes.data?.finished_at ?? null,
-  };
-  overviewCache = { value: payload, expiresAt: Date.now() + OVERVIEW_TTL_MS };
+  if (!overviewInflight) {
+    const supabase = getSupabasePublicClient();
+    const countsClient = getSupabaseAdminClient() ?? supabase;
+    overviewInflight = Promise.all([
+      supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
+      supabase.from('companies').select('id', { count: 'exact', head: true }),
+      countsClient.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
+      countsClient
+        .from('scan_runs')
+        .select('finished_at')
+        .eq('status', 'completed')
+        .order('finished_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ])
+      .then(([jobsRes, companiesRes, sourcesRes, lastScanRes]) => {
+        const payload = {
+          totalJobs: jobsRes.count ?? 0,
+          totalCompanies: companiesRes.count ?? 0,
+          totalSources: sourcesRes.count ?? 0,
+          lastScanAt: lastScanRes.data?.finished_at ?? null,
+        };
+        overviewCache = { value: payload, expiresAt: Date.now() + OVERVIEW_TTL_MS };
+        return payload;
+      })
+      .finally(() => {
+        overviewInflight = null;
+      });
+  }
+  const payload = await overviewInflight;
   res.setHeader('X-Cache', 'MISS');
+  res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
   res.json(payload);
 });
 
@@ -143,6 +158,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     return;
   }
 
+  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
   res.json({
     items: (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
     total: count ?? 0,
@@ -252,6 +268,13 @@ recruitmentRouter.get('/suggestions', async (req, res) => {
     res.json([]);
     return;
   }
+  const key = q.toLowerCase();
+  const cached = suggestionsCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.setHeader('X-Cache', 'HIT');
+    res.json(cached.value);
+    return;
+  }
   const supabase = getSupabasePublicClient();
   const { data } = await supabase
     .from('jobs')
@@ -261,5 +284,11 @@ recruitmentRouter.get('/suggestions', async (req, res) => {
     .limit(10);
 
   const unique = Array.from(new Set((data ?? []).map((r) => String(r.title))));
+  if (suggestionsCache.size >= SUGGESTIONS_MAX_ENTRIES) {
+    const oldest = suggestionsCache.keys().next().value;
+    if (oldest) suggestionsCache.delete(oldest);
+  }
+  suggestionsCache.set(key, { value: unique, expiresAt: Date.now() + SUGGESTIONS_TTL_MS });
+  res.setHeader('X-Cache', 'MISS');
   res.json(unique);
 });
