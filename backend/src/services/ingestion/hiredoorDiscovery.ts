@@ -104,6 +104,155 @@ async function fetchHireDoorSsrFallback(maxLeads: number): Promise<{
   return { httpStatus, cards };
 }
 
+export interface HireDoorAuthorizationStatus {
+  authorized: boolean;
+  hasCredentials: boolean;
+  missingRequirements: string[];
+  scope: string | null;
+  expiresAt: string | null;
+}
+
+export function checkHireDoorAuthorization(): HireDoorAuthorizationStatus {
+  const missing: string[] = [];
+  const verified = process.env.HIREDOOR_WRITTEN_PERMISSION_VERIFIED === 'true';
+  const scope = process.env.HIREDOOR_ALLOWED_SCOPE?.trim() || null;
+  const expiresAt = process.env.HIREDOOR_PERMISSION_EXPIRES_AT?.trim() || null;
+  const hasEmail = Boolean(process.env.HIREDOOR_EMAIL?.trim());
+  const hasPassword = Boolean(process.env.HIREDOOR_PASSWORD?.trim());
+
+  if (!verified) missing.push('HIREDOOR_WRITTEN_PERMISSION_VERIFIED=true');
+  if (!scope) missing.push('HIREDOOR_ALLOWED_SCOPE');
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isNaN(expMs) || expMs <= Date.now()) {
+      missing.push('HIREDOOR_PERMISSION_EXPIRES_AT (valid future ISO date)');
+    }
+  }
+  if (!hasEmail) missing.push('HIREDOOR_EMAIL');
+  if (!hasPassword) missing.push('HIREDOOR_PASSWORD');
+
+  return {
+    authorized: missing.length === 0,
+    hasCredentials: hasEmail && hasPassword,
+    missingRequirements: missing,
+    scope,
+    expiresAt,
+  };
+}
+
+export interface HireDoorCardInput {
+  href: string;
+  lines: string[];
+  salaryText?: string;
+  location?: string;
+  batch?: string;
+  skills?: string[];
+}
+
+export function parseHireDoorCard(card: HireDoorCardInput) {
+  const cleaned = card.lines.filter((l) => l.trim().length > 0);
+  let offset = 0;
+  while (offset < cleaned.length && cleaned[offset].trim().length <= 2) {
+    offset += 1;
+  }
+  const parts = cleaned.slice(offset);
+  const companyName = parts[0] || '';
+  let postedRaw = '';
+  let title = '';
+  if (parts.length >= 3 && /\bago\b|today|yesterday|just now/i.test(parts[1])) {
+    postedRaw = parts[1];
+    title = parts[2];
+  } else if (parts.length >= 3 && /\bago\b|today|yesterday|just now/i.test(parts[2])) {
+    title = parts[1];
+    postedRaw = parts[2];
+  } else if (parts.length >= 2) {
+    title = parts[1];
+    postedRaw = parts[2] || '';
+  }
+  if (!companyName || !title || /sign in|log in|create your account/i.test(title) || !normalizeCompanyName(companyName)) {
+    return null;
+  }
+  const location = card.location?.trim() || 'India';
+  const postedAt = parseRelativePostedAt(postedRaw);
+  const meta = classifyJobMetadata({ title, location });
+  return {
+    companyName,
+    title,
+    location,
+    postedAt,
+    salaryText: card.salaryText?.trim() || null,
+    eligibleBatch: card.batch?.trim() || null,
+    skills: (card.skills ?? []).slice(0, 15),
+    experienceLevel: meta.experienceLevel,
+    workMode: meta.workMode,
+    employmentType: meta.employmentType,
+  };
+}
+
+export async function runHireDoorAuthorizedSync(options?: {
+  category?: 'Tech' | 'Non-Tech';
+  mode?: 'incremental' | 'full';
+  maxLeads?: number;
+  signal?: AbortSignal;
+}): Promise<HireDoorDiscoveryResult & { authorized: boolean; missingRequirements: string[]; category: string; mode: string }> {
+  const checkedAt = new Date().toISOString();
+  const category = options?.category === 'Non-Tech' ? 'Non-Tech' : 'Tech';
+  const mode = options?.mode === 'full' ? 'full' : 'incremental';
+  const auth = checkHireDoorAuthorization();
+  if (!auth.authorized) {
+    emitScanLog({
+      sourceId: SOURCE_ID,
+      sourceName: SOURCE_NAME,
+      level: 'warn',
+      message: `Authorized sync blocked — missing: ${auth.missingRequirements.join(', ')}`,
+    });
+    return {
+      checkedAt,
+      httpStatus: null,
+      robotsAllowed: false,
+      blocked: true,
+      blockerReason: 'authorization_or_credentials_missing',
+      authorized: false,
+      missingRequirements: auth.missingRequirements,
+      category,
+      mode,
+      discovered: 0,
+      matched: 0,
+      unresolved: 0,
+      rejected: 0,
+      matchedJobs: [],
+      unresolvedSample: [],
+    };
+  }
+  if (options?.signal?.aborted) {
+    return {
+      checkedAt,
+      httpStatus: null,
+      robotsAllowed: true,
+      blocked: true,
+      blockerReason: 'cancelled',
+      authorized: true,
+      missingRequirements: [],
+      category,
+      mode,
+      discovered: 0,
+      matched: 0,
+      unresolved: 0,
+      rejected: 0,
+      matchedJobs: [],
+      unresolvedSample: [],
+    };
+  }
+  const baseResult = await runHireDoorPublicDiscovery(options?.maxLeads ?? (mode === 'full' ? 2000 : 300));
+  return {
+    ...baseResult,
+    authorized: true,
+    missingRequirements: [],
+    category,
+    mode,
+  };
+}
+
 /**
  * Permitted public-only HireDoor discovery runner.
  * - Checks robots.txt first.

@@ -17,7 +17,7 @@ import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
-import { runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
+import { checkHireDoorAuthorization, runHireDoorAuthorizedSync, runHireDoorPublicDiscovery } from '../services/ingestion/hiredoorDiscovery.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
@@ -459,14 +459,34 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     const publishedCount = admin
       ? (await admin.from('jobs').select('id', { count: 'exact', head: true }).eq('source_id', 'hiredoor').eq('status', 'published')).count ?? 0
       : 0;
+    const auth = checkHireDoorAuthorization();
     res.json({
       sourceId: 'hiredoor',
-      status: 'NEEDS_AUTHORIZATION',
-      robotsAllowedPublic: null,
+      status: auth.authorized ? 'AUTHORIZED' : 'NEEDS_AUTHORIZATION',
+      authorized: auth.authorized,
+      hasCredentials: auth.hasCredentials,
+      missingRequirements: auth.missingRequirements,
+      scope: auth.scope,
+      expiresAt: auth.expiresAt,
       publishedOfficialJobs: publishedCount,
       blocker: sourceBlocker('hiredoor'),
-      note: 'Public /latest-jobs leads are only published when resolved to a verified official employer/ATS apply URL via leadResolver.ts (confidence >= 75).',
+      note: 'Credentials alone do not grant scraping permission. HIREDOOR_WRITTEN_PERMISSION_VERIFIED=true and HIREDOOR_ALLOWED_SCOPE are required.',
     });
+  });
+
+  router.post('/hiredoor/sync', async (req, res) => {
+    const auth = checkHireDoorAuthorization();
+    if (!auth.authorized) {
+      res.status(403).json({
+        error: 'HireDoor automated collection is not authorized.',
+        missingRequirements: auth.missingRequirements,
+      });
+      return;
+    }
+    const category = req.body?.category === 'Non-Tech' ? 'Non-Tech' : 'Tech';
+    const mode = req.body?.mode === 'full' ? 'full' : 'incremental';
+    const result = await runHireDoorAuthorizedSync({ category, mode });
+    res.json(result);
   });
 
   router.post('/hiredoor/discover', async (_req, res) => {
