@@ -75,8 +75,12 @@ async function mutate(fn: (s: State) => Partial<State> | null) {
 }
 const next = (m: number) => new Date(Date.now() + 60000 * m).toISOString();
 const active = (s: State) => ['queued', 'running', 'verifying'].includes(s.phase);
+export function dueForScan(row:{config?:{intervalMinutes?:number}|null;last_scan_at?:string|null}, now=Date.now()){
+  const interval=row.config?.intervalMinutes;
+  return !interval||!row.last_scan_at||Date.parse(row.last_scan_at)+interval*60000<=now;
+}
 export async function queue(id?: string, retry = false, scheduled = false) {
-  const r = await db().from('job_sources').select('id').eq('enabled', true).order('id');
+  const r = await db().from('job_sources').select('id,config,last_scan_at').eq('enabled', true).order('id');
   if (r.error) throw r.error;
   if (id) {
     const reason = sourceBlocker(id);
@@ -85,7 +89,7 @@ export async function queue(id?: string, retry = false, scheduled = false) {
   const credentials = await db().from('source_credentials').select('source_id');
   if (credentials.error) throw credentials.error;
   const stored = new Set<string>(credentials.data.map(x => x.source_id));
-  const ids = r.data.map((x) => String(x.id)).filter(i => !credentialBlocker(i, stored));
+  const ids = r.data.filter(x=>!scheduled||dueForScan(x)).map((x) => String(x.id)).filter(i => !credentialBlocker(i, stored));
   for (const row of r.data) {
     const reason = credentialBlocker(row.id, stored);
     if (reason)
@@ -95,10 +99,12 @@ export async function queue(id?: string, retry = false, scheduled = false) {
         message: `Blocked: ${reason}`,
       });
   }
+  const preferServer=!local && process.env.EXTERNAL_WORKER!=='true';
   const result = await mutate((s) => {
     if (scheduled && (!s.enabled || Date.parse(s.next_at) > Date.now() || active(s))) return null;
     if (active(s)) throw Error('Another scan is running');
     const pending = retry ? s.failed.filter((i) => ids.includes(i)) : id ? ids.filter((i) => i === id) : ids;
+    if (!pending.length && scheduled) return {next_at:next(s.minutes)};
     if (!pending.length) throw Error('No enabled and authorized sources available');
     return {
       phase: 'queued',
@@ -107,8 +113,8 @@ export async function queue(id?: string, retry = false, scheduled = false) {
       pending,
       failed: [],
       current_source: null,
-      worker: workerStatus(s).workerKind === 'windows' ? s.worker : null,
-      lease_until: workerStatus(s).workerKind === 'windows' ? s.lease_until : null,
+      worker: preferServer ? worker : workerStatus(s).workerKind === 'windows' ? s.worker : null,
+      lease_until: preferServer ? next(1) : workerStatus(s).workerKind === 'windows' ? s.lease_until : null,
       stop_requested: false,
       next_at: next(s.minutes),
     };
@@ -128,6 +134,7 @@ export async function tick() {
   busy = true;
   try {
     let s = await state();
+    if(local && !active(s) && s.enabled && Date.parse(s.next_at)<=Date.now() && Date.parse(s.next_at)>Date.now()-90000)return;
     if (local && !active(s)) {
       s = await mutate(r => active(r) || (r.worker !== worker && workerStatus(r).leaseActive)
         ? null : { worker, lease_until: next(2) });

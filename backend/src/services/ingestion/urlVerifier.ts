@@ -4,6 +4,14 @@ import { fetchAtsBoard } from './adapters/ats.js';
 import type { RawJobCandidate } from './types.js';
 
 export const boards = [
+  ['bamboohr','kiln','Kiln'],
+  ['jazzhr','h2oai','H2O.ai'],
+  ['jazzhr','procdna','ProcDNA'],
+  ['jazzhr','kmkconsultinginc','KMK Consulting, Inc.'],
+  ['jazzhr','arangodb','Arango'],
+  ['jazzhr','firstadvantage','First Advantage'],
+  ['jazzhr','ebizon','Ebizon'],
+  ['jazzhr','serverhubhr','ServerHub'],
   ['greenhouse','alphasense','AlphaSense'],
   ['greenhouse','anthropic','Anthropic'],
   ['greenhouse','yugabyte','Yugabyte'],
@@ -212,6 +220,8 @@ const hosts: Record<string, string[]> = {
   smartrecruiters: ['jobs.smartrecruiters.com'],
   lever: ['jobs.lever.co'],
   ashby: ['jobs.ashbyhq.com'],
+  bamboohr: ['kiln.bamboohr.com'],
+  jazzhr: boards.filter(([type])=>type==='jazzhr').map(([,slug])=>slug+'.applytojob.com'),
   greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
   recruitee: ['careers.bunq.com', 'bunq.recruitee.com'],
   rippling: ['ats.rippling.com'],
@@ -284,7 +294,7 @@ export function boardFor(source: string, company: string, url: string) {
       ([type, slug, name]) =>
         type === source &&
         norm(company) === norm(name) &&
-        (type === 'workable'
+        (type === 'bamboohr' ? u.hostname === slug+'.bamboohr.com' && /^\/careers\/\d+$/.test(u.pathname) : type === 'jazzhr' ? u.hostname === slug+'.applytojob.com' && /^\/apply\/[a-z0-9]+\/[\w%-]+$/i.test(u.pathname) : type === 'workable'
           ? /^\/j\/[A-Z0-9]{10}$/.test(u.pathname)
           : type === 'recruitee'
             ? /^\/o\/[a-z0-9-]+$/i.test(u.pathname)
@@ -310,6 +320,7 @@ export function boardFor(source: string, company: string, url: string) {
   }
 }
 const PUBLIC_FEED_HOSTS: Record<string, string[]> = {
+  jobbank_canada: ['www.jobbank.gc.ca'],
   remotive: ['remotive.com', 'www.remotive.com'],
   arbeitnow: [
     'arbeitnow.com',
@@ -352,6 +363,7 @@ export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
     const host = u.hostname.toLowerCase();
     if (/(^|\.)(localhost|local|internal)$/i.test(host)) return false;
+    if(source==='jobbank_canada')return host==='www.jobbank.gc.ca' && /^\/jobsearch\/jobposting\/\d+$/.test(u.pathname) && !u.search && !u.hash;
     if (source === 'hackernews') return true;
     const allowed = PUBLIC_FEED_HOSTS[source] ?? [];
     if (allowed.includes(host)) return true;

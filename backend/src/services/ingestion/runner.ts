@@ -13,6 +13,7 @@ import {
   type ApiKeySourceId,
 } from './adapters/apiKeySources.js';
 import {
+  fetchCanadaAtom,
   fetchArbeitnow,
   fetchCryptoJobsList,
   fetchHackerNewsWhoIsHiring,
@@ -45,6 +46,7 @@ export interface ScanSummary {
 }
 
 const ZERO_KEY_FETCHERS: Record<string, () => Promise<RawJobCandidate[]>> = {
+  jobbank_canada: fetchCanadaAtom,
   remotive: fetchRemotive,
   arbeitnow: fetchArbeitnow,
   himalayas: fetchHimalayas,
@@ -134,10 +136,16 @@ function slugify(name: string): string {
   );
 }
 
+const priority = (j: RawJobCandidate) =>
+      Number(j.remote||/remote/i.test(j.location||'')) + Number(/software|developer|data|cloud|devops|frontend|backend|cybersecurity/i.test(j.title||'')) +
+      3 * Number(/india|bengaluru|bangalore|pune|mumbai|noida|gurugram|hyderabad|chennai|delhi|kolkata|, in$/i.test(j.location || '')) +
+      2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(j.title || ''));
+
 export async function fetchRawFromSource(
   sourceId: string,
   config?: Record<string, unknown>,
   pageDone: (rows: number, rejected?: number) => Promise<void> = async () => {},
+  consumeBoard?: (rows:RawJobCandidate[])=>Promise<void>,
 ): Promise<{ jobs: RawJobCandidate[]; errors: string[] }> {
   if (!supportedSource(sourceId)) throw Error('Source has no authorized adapter');
   if(sourceId==='company_careers_jsonld'&&!process.env.APPROVED_EMPLOYER_ORIGINS?.trim())throw Error('Employer allowlist missing');
@@ -208,8 +216,9 @@ export async function fetchRawFromSource(
     }
 
     // Controlled parallel ATS board fetching (concurrency = 4) for fast scanning
-    const BOARD_CONCURRENCY = 4;
+    const BOARD_CONCURRENCY = process.env.RENDER_GIT_COMMIT || sourceId==='jazzhr' ? 1 : 4;
     for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
+      if(i)await new Promise(resolve=>setTimeout(resolve,400));
       const batch = validTargets.slice(i, i + BOARD_CONCURRENCY);
       await Promise.all(
         batch.map(async ({ identifier, companyName }) => {
@@ -222,8 +231,7 @@ export async function fetchRawFromSource(
               }),
             );
             let invalid = 0;
-            jobs.push(
-              ...boardJobs.filter((j) => {
+            const accepted = boardJobs.filter((j) => {
                 const verified = boardFor(sourceId, j.companyName || '', j.applyUrl || '');
                 if (verified?.[1] !== identifier) {
                   invalid++;
@@ -231,8 +239,9 @@ export async function fetchRawFromSource(
                 }
                 // Keep every verified location. India and early career jobs are ranked below.
                 return true;
-              }),
-            );
+              });
+            if(consumeBoard) await consumeBoard(accepted.sort((a,b)=>priority(b)-priority(a)));
+            else jobs.push(...accepted);
             await pageDone(boardJobs.length, invalid);
           } catch (err) {
             errors.push(`${sourceId}/${identifier}: ${err instanceof Error ? err.message : String(err)}`);
@@ -240,9 +249,6 @@ export async function fetchRawFromSource(
         }),
       );
     }
-    const priority = (j: RawJobCandidate) =>
-      Number(/india|bengaluru|pune|mumbai|noida|gurugram|hyderabad/i.test(j.location || '')) +
-      2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(j.title || ''));
     jobs.sort((a, b) => priority(b) - priority(a));
     return { jobs, errors };
   }
@@ -316,12 +322,18 @@ async function persistJobs(
     const chunk = companyRows.slice(i, i + 100);
     const { data, error } = await admin
       .from('companies')
-      .upsert(chunk, { onConflict: 'slug', ignoreDuplicates: false })
+      .upsert(chunk, { onConflict: 'slug', ignoreDuplicates: true })
       .select('id, slug');
     if (error) {
       errors.push(`companies batch: ${error.message}`);
     } else {
       for (const row of data ?? []) companyMap.set(String(row.slug), String(row.id));
+      const missing=chunk.filter(row=>!companyMap.has(row.slug)).map(row=>row.slug);
+      if(missing.length){
+        const existing=await admin.from('companies').select('id,slug').in('slug',missing);
+        if(existing.error)throw Error('Company lookup failed');
+        for(const row of existing.data)companyMap.set(row.slug,row.id);
+      }
     }
   }
 
@@ -622,98 +634,104 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
   let status: 'completed' | 'failed' = 'completed';
 
   try {
+    let acceptedCount=0;
+    const ingest=async(rows:RawJobCandidate[])=>{
+      jobsFetched+=rows.length;
+      const normalized: NormalizedJob[] = [];
+      for (const raw of rows) {
+        const result = validateAndNormalizeJobWithReason(raw);
+        if (result.job) normalized.push(result.job);
+        else addRejection(result.reason ?? 'invalid_row');
+      }
+
+      const isAtsBoardSource = boards.some((b) => b[0] === sourceId);
+      const isZeroKeySource = Object.hasOwn(ZERO_KEY_FETCHERS, sourceId);
+
+      // For ATS sources require exact verified board URL.
+      // For authorized zero-key public API/RSS sources accept official source or direct ATS HTTPS URLs.
+      if (!isAtsBoardSource && !isZeroKeySource) {
+        const check = verifier();
+        const keys = [...new Set(normalized.map((j) => j.canonicalKey))];
+        for (let offset = 0; offset < keys.length; offset += 25) {
+          const catalog = await admin
+            .from('jobs')
+            .select('id,canonical_key,source_id,company_name,apply_url,title,expires_at')
+            .eq('status', 'published')
+            .in('canonical_key', keys.slice(offset, offset + 25));
+          if (catalog.error) throw catalog.error;
+          for (const row of catalog.data) {
+            if (catalog.data.filter((r) => r.canonical_key === row.canonical_key).length !== 1) continue;
+            if ((await check(row)) === 'ok') {
+              const updated = await admin
+                .from('jobs')
+                .update({ last_seen_at: new Date().toISOString() })
+                .eq('id', row.id)
+                .eq('status', 'published')
+                .select('id');
+              if (updated.error) errors.push('Unable to refresh verified posting');
+              else jobsUpdated += updated.data.length;
+            }
+          }
+        }
+      }
+      meta.invalidRows += rows.length - normalized.length;
+      const eligible = normalized.filter((j) => {
+        const allowedUrl = isAtsBoardSource
+          ? Boolean(boardFor(sourceId, j.companyName, j.applyUrl))
+          : isZeroKeySource
+            ? isApprovedPublicFeedUrl(sourceId, j.applyUrl)
+            : Boolean(boardFor(sourceId, j.companyName, j.applyUrl));
+        if (!allowedUrl) {
+          meta.rejectedUrls++;
+          addRejection(isAtsBoardSource ? 'unapproved_board_url' : 'unapproved_source_host');
+          return false;
+        }
+        if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) {
+          meta.excludedExpired++;
+          addRejection('expired');
+          return false;
+        }
+        return true;
+      });
+      acceptedCount+=eligible.length;
+      const deduped = deduplicateJobs(eligible);
+      const inBatchDuplicates = eligible.length - deduped.length;
+      meta.duplicates += inBatchDuplicates;
+      if (inBatchDuplicates > 0) {
+        rejectionReasons.duplicate_in_batch = (rejectionReasons.duplicate_in_batch ?? 0) + inBatchDuplicates;
+      }
+      const persisted = await persistJobs(admin, deduped);
+      meta.duplicates += persisted.skipped;
+      if (persisted.skipped > 0) {
+        rejectionReasons.duplicate_existing_unchanged =
+          (rejectionReasons.duplicate_existing_unchanged ?? 0) + persisted.skipped;
+      }
+      jobsInserted += persisted.inserted;
+      jobsUpdated += persisted.updated;
+      errors.push(...persisted.errors);
+      if (persisted.inserted > 0) {
+        const sample = deduped
+          .slice(0, 3)
+          .map((j) => `${j.companyName} — ${j.title}`)
+          .join(' | ');
+        emitScanLog({
+          sourceId,
+          sourceName,
+          scanRunId,
+          message: `New jobs (+${persisted.inserted}): ${sample}`,
+        });
+      }
+    };
     const fetched = await fetchRawFromSource(
       sourceId,
       (sourceRow.config ?? {}) as Record<string, unknown>,
       pageDone,
+      process.env.RENDER_GIT_COMMIT ? ingest : undefined,
     );
-    jobsFetched = fetched.jobs.length;
+    if(fetched.jobs.length)await ingest(fetched.jobs.sort((a,b)=>priority(b)-priority(a)));
     errors.push(...fetched.errors);
 
-    const normalized: NormalizedJob[] = [];
-    for (const raw of fetched.jobs) {
-      const result = validateAndNormalizeJobWithReason(raw);
-      if (result.job) normalized.push(result.job);
-      else addRejection(result.reason ?? 'invalid_row');
-    }
-
-    const isAtsBoardSource = boards.some((b) => b[0] === sourceId);
-    const isZeroKeySource = Object.hasOwn(ZERO_KEY_FETCHERS, sourceId);
-
-    // For ATS sources require exact verified board URL.
-    // For authorized zero-key public API/RSS sources accept official source or direct ATS HTTPS URLs.
-    if (!isAtsBoardSource && !isZeroKeySource) {
-      const check = verifier();
-      const keys = [...new Set(normalized.map((j) => j.canonicalKey))];
-      for (let offset = 0; offset < keys.length; offset += 25) {
-        const catalog = await admin
-          .from('jobs')
-          .select('id,canonical_key,source_id,company_name,apply_url,title,expires_at')
-          .eq('status', 'published')
-          .in('canonical_key', keys.slice(offset, offset + 25));
-        if (catalog.error) throw catalog.error;
-        for (const row of catalog.data) {
-          if (catalog.data.filter((r) => r.canonical_key === row.canonical_key).length !== 1) continue;
-          if ((await check(row)) === 'ok') {
-            const updated = await admin
-              .from('jobs')
-              .update({ last_seen_at: new Date().toISOString() })
-              .eq('id', row.id)
-              .eq('status', 'published')
-              .select('id');
-            if (updated.error) errors.push('Unable to refresh verified posting');
-            else jobsUpdated += updated.data.length;
-          }
-        }
-      }
-    }
-    meta.invalidRows = jobsFetched - normalized.length;
-    const eligible = normalized.filter((j) => {
-      const allowedUrl = isAtsBoardSource
-        ? Boolean(boardFor(sourceId, j.companyName, j.applyUrl))
-        : isZeroKeySource
-          ? isApprovedPublicFeedUrl(sourceId, j.applyUrl)
-          : Boolean(boardFor(sourceId, j.companyName, j.applyUrl));
-      if (!allowedUrl) {
-        meta.rejectedUrls++;
-        addRejection(isAtsBoardSource ? 'unapproved_board_url' : 'unapproved_source_host');
-        return false;
-      }
-      if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) {
-        meta.excludedExpired++;
-        addRejection('expired');
-        return false;
-      }
-      return true;
-    });
-    const deduped = deduplicateJobs(eligible);
-    const inBatchDuplicates = eligible.length - deduped.length;
-    meta.duplicates = inBatchDuplicates;
-    if (inBatchDuplicates > 0) {
-      rejectionReasons.duplicate_in_batch = (rejectionReasons.duplicate_in_batch ?? 0) + inBatchDuplicates;
-    }
-    const persisted = await persistJobs(admin, deduped);
-    meta.duplicates += persisted.skipped;
-    if (persisted.skipped > 0) {
-      rejectionReasons.duplicate_existing_unchanged =
-        (rejectionReasons.duplicate_existing_unchanged ?? 0) + persisted.skipped;
-    }
-    jobsInserted = persisted.inserted;
-    jobsUpdated += persisted.updated;
-    errors.push(...persisted.errors);
-    if (jobsInserted > 0) {
-      const sample = deduped
-        .slice(0, 3)
-        .map((j) => `${j.companyName} — ${j.title}`)
-        .join(' | ');
-      emitScanLog({
-        sourceId,
-        sourceName,
-        scanRunId,
-        message: `New jobs (+${jobsInserted}): ${sample}`,
-      });
-    }
-    jobsExpired = await runExpirySweep(sourceId);
+    if (!errors.length && acceptedCount) jobsExpired = await runExpirySweep(sourceId);
 
     if (errors.length > 0) status = 'failed';
   } catch (err) {

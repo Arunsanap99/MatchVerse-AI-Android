@@ -1,3 +1,4 @@
+import {checkBrowser} from './services/ingestion/renderCheck.js';
 import {startMail} from './services/notifications/mail.js';
 import './config/runtime.js';
 import { startAlerts } from './services/notifications/pushSender.js';
@@ -9,6 +10,7 @@ const app = createApp();
 
 app.listen(env.PORT, () => {
   console.log(`MatchVerse backend listening on http://localhost:${env.PORT}`);
+  if (process.env.RENDER_GIT_COMMIT) void checkBrowser();
   if (env.hasSupabaseAdmin && process.env.EXTERNAL_WORKER !== 'true') {
     if (env.ENABLE_SCHEDULER === 'true')
       void state()
@@ -16,6 +18,8 @@ app.listen(env.PORT, () => {
         .then(() => startWorker())
         .catch(() => startWorker());
     else startWorker();
+  }
+  if (env.hasSupabaseAdmin) {
     startAlerts();
     startMail();
   }

@@ -328,3 +328,24 @@ export async function fetchJobTechSweden(): Promise<RawJobCandidate[]> {
     };
   });
 }
+
+export function parseCanadaAtom(xml:string):RawJobCandidate[] {
+  const jobs:RawJobCandidate[]=[];
+  for(const [block] of xml.matchAll(/<entry>[\s\S]*?<\/entry>/g)){
+    const link=/href="(https:\/\/www\.jobbank\.gc\.ca\/jobsearch\/jobposting\/(\d+))"/.exec(block);
+    const title=/<title[^>]*><!\[CDATA\[([^\]]+)\]\]><\/title>/.exec(block)?.[1]?.trim();
+    const companyName=/Employer:<\/strong>\s*([^<\]]+)/i.exec(block)?.[1]?.trim();
+    if(!link||!companyName||!title)continue;
+    jobs.push({sourceId:'jobbank_canada',externalId:link[2],title,companyName,applyUrl:link[1],
+      location:/Location:<\/strong>\s*([^<\]]+)/i.exec(block)?.[1]?.trim(),country:'Canada',
+      postedAt:/<updated>([^<]+)<\/updated>/.exec(block)?.[1]});
+  }
+  if(!jobs.length)throw Error('Empty or invalid Job Bank Atom response');
+  return jobs;
+}
+export async function fetchCanadaAtom(){
+  const res=await fetch('https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?sort=M',{
+    redirect:'error', headers:{Accept:'application/atom+xml','User-Agent':'MatchVerse-Bot/0.1'},signal:AbortSignal.timeout(25000)});
+  if(!res.ok)throw Error('HTTP '+res.status+' fetching Job Bank feed');
+  return parseCanadaAtom(await res.text());
+}

@@ -1,6 +1,6 @@
 import type { Browser } from 'playwright';
 
-// This transport is only used for approved Greenhouse board IDs on Windows.
+// This transport is only used for approved Greenhouse board IDs on Windows and Render.
 let instance: Promise<Browser> | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let active = 0;
@@ -12,7 +12,7 @@ export async function readGreenhouse(url: string): Promise<{ jobs: Record<string
   clearTimeout(idle);
   active++;
   try {
-    instance ??= import('playwright').then(({chromium}) => chromium.launch({headless:true}))
+    instance ??= import('playwright').then(({chromium}) => chromium.launch({headless:true,args:['--disable-background-networking','--disable-extensions','--disable-dev-shm-usage']}))
       .catch(error => { instance = undefined; throw error; });
     const browser = await instance;
     const page = await browser.newPage({userAgent:'MatchVerse-Bot/0.1', javaScriptEnabled:false, serviceWorkers:'block'});
@@ -40,4 +40,12 @@ export async function readGreenhouse(url: string): Promise<{ jobs: Record<string
       void previous?.then(browser => browser.close()).catch(() => {});
     }, 15000);
   }
+}
+
+export async function closeBoardBrowser(){
+  if(active)return;
+  clearTimeout(idle);
+  const previous=instance;
+  instance=undefined;
+  await previous?.then(browser=>browser.close()).catch(()=>{});
 }

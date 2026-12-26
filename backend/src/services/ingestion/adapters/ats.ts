@@ -272,18 +272,25 @@ export async function fetchPinpointBoard(slug: string, companyName?: string): Pr
   }));
 }
 
+export function parseJazzBoard(html: string, slug: string, companyName: string): RawJobCandidate[] {
+  const jobs: RawJobCandidate[] = [];
+  for (const block of html.split(/<li\b[^>]*class=["']list-group-item["']/i).slice(1)) {
+    const link = /href=["'](https:\/\/[a-z0-9-]+\.applytojob\.com\/apply\/([a-z0-9]+)\/[\w%-]+)["'][^>]*>\s*([^<]+)<\/a>/i.exec(block);
+    if (!link || !link[1].startsWith('https://' + slug + '.applytojob.com/')) continue;
+    const location = /fa-map-marker[^>]*><\/i>\s*([^<]+)/i.exec(block)?.[1]?.trim();
+    jobs.push({sourceId:'jazzhr', externalId:slug+':'+link[2], companyName,
+      title:link[3].trim().replace(/&amp;/g,'&'), location, applyUrl:link[1]});
+  }
+  if (!jobs.length) throw Error('JazzHR board empty or schema changed');
+  return jobs;
+}
 export async function fetchJazzHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
-  const xml = await fetchText(`https://${encodeURIComponent(slug)}.applytojob.com/apply/jobs/rss`);
-  const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
-  return items.map((item) => ({
-    sourceId: 'jazzhr',
-    externalId: `${slug}:${xmlTag(item, 'guid') ?? xmlTag(item, 'link') ?? ''}`,
-    companyName: companyName || slug,
-    title: xmlTag(item, 'title') ?? '',
-    descriptionText: xmlTag(item, 'description'),
-    applyUrl: xmlTag(item, 'link'),
-    postedAt: xmlTag(item, 'pubDate'),
-  }));
+  if (!/^[a-z0-9-]{1,63}$/.test(slug)) throw Error('Invalid JazzHR tenant');
+  const response = await fetch('https://'+slug+'.applytojob.com/apply', {
+    redirect:'error', headers:{...DEFAULT_HEADERS,Accept:'text/html'},signal:AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw Error('HTTP '+response.status+' fetching JazzHR');
+  return parseJazzBoard(await response.text(),slug,companyName||slug);
 }
 
 export async function fetchBambooHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {

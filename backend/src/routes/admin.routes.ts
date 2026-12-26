@@ -1,3 +1,4 @@
+import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
 import {operations,allowed,scope} from './operations.js';
 import {releases} from './releases.js';
 import {intelligence} from './matchy.js';
@@ -23,6 +24,7 @@ import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
 
 const updateSourceSchema = z.object({
+  intervalMinutes:z.union([z.literal(0),z.number().int().min(30).max(10080)]).optional(),
   enabled: z.boolean().optional(),
   config: z
     .object({
@@ -55,7 +57,8 @@ const updateJobStatusSchema = z.object({
 
 function publicSource<T extends { config: { urls?: unknown } | null }>(source: T) {
   const urls = source.config?.urls;
-  return { ...source, config: { urls: Array.isArray(urls)
+  const intervalMinutes=Number((source.config as {intervalMinutes?:number}|null)?.intervalMinutes)||0;
+  return { ...source, config: { intervalMinutes, urls: Array.isArray(urls)
     ? urls.filter((url: unknown) => {
         if (typeof url !== 'string' || /[?@#]/.test(url)) return false;
         try { return Boolean(approvedPortal(url)); } catch { return false; }
@@ -226,27 +229,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
   });
   router.get('/catalog', async (_req, res) => {
-    const records = await getSupabaseAdminClient()?.from('source_credentials').select('source_id');
-    const stored = new Set(records?.data?.map((x) => x.source_id));
-    const counts = MASTER_SOURCE_CATALOG.reduce<Record<string, number>>((acc, s) => {
-      acc[s.integrationStatus] = (acc[s.integrationStatus] ?? 0) + 1;
-      return acc;
-    }, {});
-    const enriched = MASTER_SOURCE_CATALOG.map((s) => ({
-      ...s,
-      available: !credentialBlocker(s.id, stored),
-      blocker: credentialBlocker(s.id, stored),
-      envConfigured: stored.has(s.id)
-        ? true
-        : s.envKeys?.length
-          ? s.envKeys.every((k) => Boolean(process.env[k]?.trim()))
-          : !s.requiresKey,
-    }));
-    res.json({
-      total: enriched.length,
-      counts,
-      items: enriched,
-    });
+    const {items,counts}=await liveCatalog();
+    res.json({total:items.length,items,counts});
   });
 
   router.get('/sources', async (_req, res) => {
@@ -328,9 +312,15 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       return;
     }
 
+    const {intervalMinutes,...patch}=parsed.data;
+    if(intervalMinutes!==undefined){
+      const current=await admin.from('job_sources').select('config').eq('id',id).single();
+      if(current.error)return void res.status(409).json({error:'Cannot read source settings'});
+      Object.assign(patch,{config:{...(current.data.config??{}),...patch.config,intervalMinutes}});
+    }
     const { data, error } = await admin
       .from('job_sources')
-      .update(parsed.data)
+      .update(patch)
       .eq('id', req.params.sourceId)
       .select('id, name, kind, enabled, config, last_scan_at, last_status, last_error')
       .maybeSingle();
