@@ -24,6 +24,11 @@ import {
   startHireDoorScan,
   stopHireDoorScan,
 } from '../services/ingestion/adapters/hiredoor.js';
+import {
+  listCronSchedulesAndHistory,
+  triggerCronNow,
+  updateCronSchedule,
+} from '../services/ingestion/cronScheduler.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
@@ -516,6 +521,51 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       res.status(202).json({ state: resumeHireDoorScan() });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to resume HireDoor scan.' });
+    }
+  });
+
+  const cronPatchSchema = z
+    .object({
+      enabled: z.boolean().optional(),
+      schedule_kind: z.enum(['daily_ist', 'interval']).optional(),
+      hour_ist: z.number().int().min(0).max(23).nullable().optional(),
+      minute_ist: z.number().int().min(0).max(59).nullable().optional(),
+      interval_minutes: z.number().int().min(15).max(10_080).nullable().optional(),
+    })
+    .strict();
+
+  router.get('/cron', async (_req, res) => {
+    try {
+      res.json(await listCronSchedulesAndHistory(40));
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Cron schedules unavailable.' });
+    }
+  });
+
+  router.patch('/cron/:id', async (req, res) => {
+    const id = z.string().regex(/^[a-z0-9_]+$/).safeParse(req.params.id);
+    const parsed = cronPatchSchema.safeParse(req.body ?? {});
+    if (!id.success || !parsed.success) {
+      res.status(400).json({ error: 'Invalid cron schedule update payload.' });
+      return;
+    }
+    try {
+      res.json({ schedule: await updateCronSchedule(id.data, parsed.data) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update schedule.' });
+    }
+  });
+
+  router.post('/cron/:id/run', async (req, res) => {
+    const id = z.string().regex(/^[a-z0-9_]+$/).safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json({ error: 'Invalid cron schedule ID.' });
+      return;
+    }
+    try {
+      res.status(202).json(await triggerCronNow(id.data));
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to trigger schedule.' });
     }
   });
 

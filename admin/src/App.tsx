@@ -143,6 +143,9 @@ function DashboardView() {
   const [hdMaxPages, setHdMaxPages] = useState('25');
   const [hdPages, setHdPages] = useState('1,2');
   const [hdBusy, setHdBusy] = useState(false);
+  const [cronSchedules, setCronSchedules] = useState<import('./lib/api').CronScheduleRow[]>([]);
+  const [cronExecs, setCronExecs] = useState<import('./lib/api').CronExecutionRow[]>([]);
+  const [cronBusy, setCronBusy] = useState<string | null>(null);
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [page, setPage] = useState(0);
   const [usersPage, setUsersPage] = useState(0);
@@ -161,12 +164,13 @@ function DashboardView() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadSourcesAndScans = useCallback(async () => {
-    const [srcRes, scanRes, catRes, logRes, hdRes] = await Promise.all([
+    const [srcRes, scanRes, catRes, logRes, hdRes, cronRes] = await Promise.all([
       adminApi.getSources(),
       adminApi.getScans(),
       adminApi.getCatalog(),
       adminApi.getScanLogs({ limit: 120 }).catch(() => ({ items: [], lastId: 0 })),
       adminApi.hireDoorStatus().catch(() => null),
+      adminApi.cronList().catch(() => null),
     ]);
     setSources(srcRes.items);
     setRuns(scanRes.runs);
@@ -174,6 +178,7 @@ function DashboardView() {
     setCatalog(catRes);
     setScanLogs(logRes.items);
     if (hdRes) setHireDoor(hdRes);
+    if (cronRes) { setCronSchedules(cronRes.schedules); setCronExecs(cronRes.executions); }
   }, []);
 
   const loadJobs = useCallback(async () => {
@@ -624,6 +629,116 @@ function DashboardView() {
                       Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
                       Errors: {hireDoor.state.errorsCount}
                       {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>Centralized Cron Scheduler (IST)</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      Supabase-locked schedules prevent duplicate runs across server &amp; worker instances.
+                    </p>
+                  </div>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() =>
+                      adminApi.cronList().then((r) => { setCronSchedules(r.schedules); setCronExecs(r.executions); }).catch((e) => setError((e as Error).message))
+                    }
+                  >
+                    <RefreshCw size={14} /> Refresh
+                  </button>
+                </div>
+                {cronSchedules.length === 0 ? (
+                  <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+                    No cron schedules loaded yet. Apply migration <code>0014_cron_schedules.sql</code> in Supabase SQL Editor.
+                  </p>
+                ) : (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Schedule</th>
+                          <th>Timing (IST)</th>
+                          <th>Next Run</th>
+                          <th>Last Status</th>
+                          <th>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cronSchedules.map((cs) => (
+                          <tr key={cs.id}>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{cs.name}</div>
+                              <div className="muted" style={{ fontSize: 11.5 }}>{cs.last_summary || cs.description}</div>
+                            </td>
+                            <td style={{ fontSize: 12 }}>
+                              {cs.schedule_kind === 'daily_ist'
+                                ? `${String(cs.hour_ist ?? 0).padStart(2, '0')}:${String(cs.minute_ist ?? 0).padStart(2, '0')} IST`
+                                : `Every ${cs.interval_minutes ?? 180}m`}
+                            </td>
+                            <td style={{ fontSize: 12 }}>
+                              {new Date(cs.next_run_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true })}
+                            </td>
+                            <td>
+                              <span className={`badge ${cs.last_status === 'completed' ? 'badge-ok' : cs.last_status === 'failed' ? 'badge-err' : 'badge-warn'}`}>
+                                {cs.last_status}
+                              </span>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                <button
+                                  className="btn btn-ghost"
+                                  style={{ padding: '4px 8px', fontSize: 12 }}
+                                  disabled={cronBusy === cs.id}
+                                  onClick={async () => {
+                                    setCronBusy(cs.id); setError(null);
+                                    try {
+                                      await adminApi.cronUpdate(cs.id, { enabled: !cs.enabled });
+                                      const r = await adminApi.cronList();
+                                      setCronSchedules(r.schedules); setCronExecs(r.executions);
+                                    } catch (e) { setError((e as Error).message); }
+                                    finally { setCronBusy(null); }
+                                  }}
+                                >
+                                  {cs.enabled ? 'Disable' : 'Enable'}
+                                </button>
+                                <button
+                                  className="btn btn-primary"
+                                  style={{ padding: '4px 8px', fontSize: 12 }}
+                                  disabled={cronBusy === cs.id || cs.last_status === 'running'}
+                                  onClick={async () => {
+                                    setCronBusy(cs.id); setError(null);
+                                    try {
+                                      const res = await adminApi.cronRunNow(cs.id);
+                                      setNotice(res.message);
+                                      const r = await adminApi.cronList();
+                                      setCronSchedules(r.schedules); setCronExecs(r.executions);
+                                    } catch (e) { setError((e as Error).message); }
+                                    finally { setCronBusy(null); }
+                                  }}
+                                >
+                                  Run Now
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {cronExecs.length > 0 && (
+                  <div style={{ marginTop: 12 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>Recent Executions ({cronExecs.length})</div>
+                    <div style={{ maxHeight: 160, overflowY: 'auto', fontSize: 11.5 }}>
+                      {cronExecs.slice(0, 12).map((ex) => (
+                        <div key={ex.id} className="muted" style={{ padding: '3px 0', borderBottom: '1px solid rgba(148,163,184,0.15)' }}>
+                          <strong>{ex.schedule_id}</strong> ({ex.trigger_type}) · {ex.status} · proc {ex.jobs_processed} / ins {ex.jobs_inserted} / upd {ex.jobs_updated} / exp {ex.jobs_expired} · {ex.summary || ''}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

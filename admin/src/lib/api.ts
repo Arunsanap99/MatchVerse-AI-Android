@@ -215,6 +215,42 @@ export interface HireDoorStatus {
   state: HireDoorScanState;
 }
 
+export interface CronScheduleRow {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  schedule_kind: 'daily_ist' | 'interval';
+  hour_ist: number | null;
+  minute_ist: number | null;
+  interval_minutes: number | null;
+  next_run_at: string;
+  last_run_at: string | null;
+  last_finished_at: string | null;
+  last_status: 'idle' | 'running' | 'completed' | 'partial' | 'failed' | 'skipped';
+  last_summary: string | null;
+  last_error: string | null;
+  lock_owner: string | null;
+  lease_until: string | null;
+}
+
+export interface CronExecutionRow {
+  id: string;
+  schedule_id: string;
+  trigger_type: 'scheduled' | 'manual';
+  status: 'running' | 'completed' | 'partial' | 'failed' | 'skipped';
+  worker_id: string;
+  jobs_processed: number;
+  jobs_inserted: number;
+  jobs_updated: number;
+  jobs_expired: number;
+  error_count: number;
+  summary: string | null;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 export interface ScanLogEntry {
   id: number;
   timestamp: string;
@@ -325,6 +361,24 @@ export const adminApi = {
   }) => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/start', { method: 'POST', body: payload }),
   hireDoorStop: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/stop', { method: 'POST' }),
   hireDoorResume: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/resume', { method: 'POST' }),
+  cronList: () =>
+    fetchJson<{ schedules: CronScheduleRow[]; executions: CronExecutionRow[]; workerId: string; schedulerRunning: boolean }>(
+      '/api/v1/admin/cron',
+    ),
+  cronUpdate: (
+    id: string,
+    patch: {
+      enabled?: boolean;
+      schedule_kind?: 'daily_ist' | 'interval';
+      hour_ist?: number | null;
+      minute_ist?: number | null;
+      interval_minutes?: number | null;
+    },
+  ) => fetchJson<{ schedule: CronScheduleRow }>(`/api/v1/admin/cron/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
+  cronRunNow: (id: string) =>
+    fetchJson<{ started: boolean; message: string }>(`/api/v1/admin/cron/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+    }),
   getScanLogs: (params?: { sourceId?: string; sinceId?: number; limit?: number }) => {
     const qs = new URLSearchParams();
     if (params?.sourceId) qs.set('sourceId', params.sourceId);
