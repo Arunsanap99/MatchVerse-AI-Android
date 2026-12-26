@@ -5,7 +5,7 @@ alter table public.promotions
  add column duration integer not null default 5 check(duration between 2 and 60),
  add column image_path text check(image_path ~ '^[0-9a-f-]{36}[.](jpg|png|webp)$'),
  add column creative text not null default 'custom' check(creative in ('custom','skillverse')),
- drop constraint promotions_destination_check,
+ drop constraint if exists promotions_destination_check,
  add constraint promotions_https check(length(destination)<=2048 and destination ~ '^https://([a-zA-Z0-9-]+[.])+[a-zA-Z]{2,63}(/[^[:space:]]*)?$' and position(chr(92) in destination)=0),
  add constraint promotions_brand check(creative <> 'skillverse' or destination='https://skillverse.web.app');
 grant delete on public.promotions to service_role;
