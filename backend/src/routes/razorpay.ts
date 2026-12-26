@@ -11,19 +11,31 @@ export function validSignature(raw:Buffer|string,sig:string,secret:string){
 export function testOnly(){
  return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&process.env.NODE_ENV!=='production'
 }
+export function webhookEnabled(){
+ return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&Boolean(process.env.RAZORPAY_WEBHOOK_SECRET)
+}
 export const webhook=Router();
 webhook.post('/',express.raw({type:'application/json',limit:'256kb',inflate:false}),async(req,res)=>{
  const secret=process.env.RAZORPAY_WEBHOOK_SECRET;
- if(!testOnly()||!secret)return void res.sendStatus(503);
+ if(!webhookEnabled()||!secret)return void res.sendStatus(503);
  if(!Buffer.isBuffer(req.body)||!validSignature(req.body,req.get('x-razorpay-signature')||'',secret))return void res.sendStatus(401);
  let event;
  try{event=JSON.parse(req.body.toString('utf8'))}catch{return void res.sendStatus(400)}
- const result=z.object({event:z.string().max(100),payload:z.object({payment:z.object({entity:z.object({id:z.string().max(80),order_id:z.string().max(80).nullable()})}).optional()})}).safeParse(event);
+ const result=z.object({
+  event:z.string().min(1).max(100),
+  payload:z.object({
+   payment:z.object({entity:z.object({id:z.string().max(80),order_id:z.string().max(80).nullable().optional()})}).optional(),
+   order:z.object({entity:z.object({id:z.string().max(80)})}).optional(),
+  }).passthrough().optional(),
+ }).safeParse(event);
  if(!result.success)return void res.sendStatus(400);
- const p=result.data.payload.payment?.entity;
+ const p=result.data.payload?.payment?.entity;
+ const o=result.data.payload?.order?.entity;
  const id=createHash('sha256').update(req.body).digest('hex');
- const stored=await getSupabaseAdminClient()?.from('mv_test_events').upsert({id,kind:result.data.event,payment_id:p?.id,order_id:p?.order_id},{onConflict:'id',ignoreDuplicates:true});
- res.sendStatus(stored&&!stored.error?200:503)
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ const stored=await db.from('mv_test_events').upsert({id,kind:result.data.event,payment_id:p?.id??null,order_id:p?.order_id??o?.id??null},{onConflict:'id',ignoreDuplicates:true});
+ res.sendStatus(!stored.error?200:503)
 });
 async function api(path:string,body?:object){
  const key=process.env.RAZORPAY_KEY_ID,secret=process.env.RAZORPAY_KEY_SECRET;
