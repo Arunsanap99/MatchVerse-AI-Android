@@ -363,25 +363,41 @@ function Panel({ section }: { section?: Section }) {
             {data?.access.role?.replace(/_/g, ' ') || (error?'Connection unavailable':'Checking permissions')}
           </Text>
           {overview && (
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-              {([
-                ['Published jobs', overview.totalJobs, 'jobs'],
-                ['Users', overview.totalUsers, 'users'],
-                ['Active sources', overview.activeSources, 'sources'],
-                ['Companies', overview.totalCompanies, 'content'],
-              ] as const).map(([label, value, key]) => {
-                const allowed = data && visible(data.access.permissions, sections.find(t => t[0] === key)![2]);
-                return <Pressable key={key} disabled={!allowed} accessibilityRole={allowed ? 'button' : 'text'}
-                  accessibilityLabel={label + ' ' + String(value ?? 'Unavailable')}
-                  onPress={() => router.push(('/admin/' + key) as never)}
-                  style={({pressed}) => [s.stat, pressed && {backgroundColor:'#205fa5'}]}>
-                  <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between'}}>
-                    <Text style={{color:'white',fontSize:20,fontWeight:'700'}}>{typeof value === 'number' ? value.toLocaleString('en-IN') : '-'}</Text>
-                    {!!allowed && <ChevronRight size={14} color="#91e3dc" />}
-                  </View>
-                  <Text style={{color:'#d5e9ff',fontSize:12}}>{label}</Text>
-                </Pressable>;
-              })}
+            <View style={{ gap: 8, marginTop: 8 }}>
+              {[
+                [
+                  ['Published jobs', overview.totalJobs, 'jobs'],
+                  ['Users', overview.totalUsers, 'users'],
+                ],
+                [
+                  ['Active sources', overview.activeSources, 'sources'],
+                  ['Companies', overview.totalCompanies, 'content'],
+                ],
+              ].map((pair, rIdx) => (
+                <View key={rIdx} style={{ flexDirection: 'row', gap: 8 }}>
+                  {pair.map(([label, value, key]) => {
+                    const allowed = data && visible(data.access.permissions, sections.find((t) => t[0] === key)![2]);
+                    return (
+                      <Pressable
+                        key={String(key)}
+                        disabled={!allowed}
+                        accessibilityRole={allowed ? 'button' : 'text'}
+                        accessibilityLabel={label + ' ' + String(value ?? 'Unavailable')}
+                        onPress={() => router.push(('/admin/' + key) as never)}
+                        style={({ pressed }) => [s.stat, pressed && { backgroundColor: '#205fa5' }]}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <Text style={{ color: 'white', fontSize: 20, fontWeight: '700' }}>
+                            {typeof value === 'number' ? value.toLocaleString('en-IN') : '-'}
+                          </Text>
+                          {!!allowed && <ChevronRight size={14} color="#91e3dc" />}
+                        </View>
+                        <Text style={{ color: '#d5e9ff', fontSize: 12 }} numberOfLines={1}>{label}</Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              ))}
             </View>
           )}
         </View>}
@@ -396,29 +412,43 @@ function Panel({ section }: { section?: Section }) {
                 visible(data.access.permissions, t[2]) &&
                 t[1].toLowerCase().includes(query.trim().toLowerCase()),
             );
-            return list.length ? (
+            if (!list.length) return null;
+            const cols = width > 680 ? 3 : width < 340 ? 1 : 2;
+            const gridRows: typeof list[] = [];
+            for (let i = 0; i < list.length; i += cols) gridRows.push(list.slice(i, i + cols));
+            return (
               <View key={group} style={{ gap: 10 }}>
-                <Text style={s.title}>{group}</Text>
-                <View style={s.row}>
-                  {list.map(([key, label]) => {
-                    const Icon = icons[key];
-                    return (
-                    <Pressable
-                      key={key}
-                      accessibilityRole="button"
-                      accessibilityLabel={label}
-                      style={({ pressed }) => [s.tile, { backgroundColor: pressed ? '#e0f2fe' : 'white', width: width > 680 ? '31%' : width < 350 ? '100%' : '48%' }]}
-                      onPress={() => router.push(('/admin/' + key) as never)}
-                    >
-                      <View style={[s.glyph, group === 'Hiring' && {backgroundColor:'#daf7f0'}]}>
-                        <Icon size={17} color={group === 'Hiring' ? '#077669' : '#225bb8'} />
-                      </View>
-                      <Text style={{ color: '#143354', fontWeight: '600', fontSize: 13, flex: 1 }}>{label}</Text>
-                    </Pressable>
-                  );})}
+                <Text style={s.sectionGroupTitle}>{group}</Text>
+                <View style={{ gap: 10 }}>
+                  {gridRows.map((rowItems, rIdx) => (
+                    <View key={rIdx} style={{ flexDirection: 'row', gap: 10 }}>
+                      {rowItems.map(([key, label]) => {
+                        const Icon = icons[key];
+                        return (
+                          <Pressable
+                            key={key}
+                            accessibilityRole="button"
+                            accessibilityLabel={label}
+                            style={({ pressed }) => [s.tile, { flex: 1, backgroundColor: pressed ? '#e0f2fe' : 'white' }]}
+                            onPress={() => router.push(('/admin/' + key) as never)}
+                          >
+                            <View style={[s.glyph, group === 'Hiring' && { backgroundColor: '#daf7f0' }]}>
+                              <Icon size={18} color={group === 'Hiring' ? '#077669' : '#225bb8'} />
+                            </View>
+                            <Text style={{ color: '#143354', fontWeight: '600', fontSize: 13, flex: 1 }} numberOfLines={2}>
+                              {label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                      {Array.from({ length: cols - rowItems.length }).map((_, padIdx) => (
+                        <View key={`pad-${padIdx}`} style={{ flex: 1 }} />
+                      ))}
+                    </View>
+                  ))}
                 </View>
               </View>
-            ) : null;
+            );
           })}
       </ScrollView>
     );
@@ -644,20 +674,22 @@ const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#f3f7fd' },
   clear: { height:44, width:36, alignItems:'center', justifyContent:'center' },
   glyph: { borderRadius:11, backgroundColor:'#eaf2ff', padding:8 },
-  stat: { flexGrow:1, flexBasis:'46%', borderRadius:14, backgroundColor:'#164579', paddingVertical:9, paddingHorizontal:12, gap:2 },
+  stat: { flex: 1, borderRadius: 14, backgroundColor: '#164579', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
+  sectionGroupTitle: { color: '#0f172a', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
   bar: { flexDirection: 'row', padding: 18, gap: 16, alignItems: 'center', backgroundColor: 'white' },
   list: { padding: 16, paddingBottom: 44, gap: 14 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
   tile: {
     backgroundColor: 'white',
-    padding: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 12,
     borderRadius: 15,
-    minHeight: 62,
+    minHeight: 68,
     borderColor: '#dbeafe',
     borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
   },
   hero: { padding: 16, gap: 4, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },

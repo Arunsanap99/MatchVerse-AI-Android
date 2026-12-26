@@ -1,69 +1,117 @@
-import { useEffect, useState } from 'react';
-import { View, Pressable, StyleSheet, AppState } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { View, Pressable, StyleSheet, AppState, ActivityIndicator } from 'react-native';
 import { router } from 'expo-router';
-import { Activity, Database, CalendarClock, Terminal } from 'lucide-react-native';
+import { Activity, Database, CalendarClock, Terminal, Play, RefreshCw } from 'lucide-react-native';
 import { Text } from './Typography';
 import { request, type Data } from '@/lib/adminNative';
 
 export function ScanSummary({ sources }: { sources: boolean }) {
   const [scan, set] = useState<Data>();
   const [error, failed] = useState(false);
+  const [triggering, setTriggering] = useState(false);
+
+  const read = useCallback(async () => {
+    try {
+      const value = await request('scans/control');
+      set(value);
+      failed(false);
+    } catch {
+      failed(true);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
-    async function read() {
+    async function poll() {
       if (!active) return;
-      try {
-        if (AppState.currentState === 'active') {
-          const value = await request('scans/control');
-          if (active) { set(value); failed(false); }
-        }
-      } catch { if (active) failed(true); }
-      finally { if (active) timer = setTimeout(read, 20000); }
+      if (AppState.currentState === 'active') await read();
+      if (active) timer = setTimeout(poll, 20000);
     }
-    timer = setTimeout(read, 0);
+    timer = setTimeout(poll, 0);
     return () => { active = false; clearTimeout(timer); };
-  }, []);
-  const progress = scan?.total ? Math.min(100, 100 * scan.completed / scan.total) : 0;
+  }, [read]);
+
+  const handleScanNow = async () => {
+    if (triggering) return;
+    setTriggering(true);
+    try {
+      await request('scans/run', 'POST', {});
+      await read();
+    } catch {
+      failed(true);
+    } finally {
+      setTriggering(false);
+    }
+  };
+
+  const progress = scan?.total ? Math.min(100, (100 * scan.completed) / scan.total) : 0;
   return (
     <View style={s.panel}>
       <View style={s.row}>
-        <View style={s.icon}><Activity size={21} color="#08776c" /></View>
+        <View style={s.icon}><Activity size={20} color="#08776c" /></View>
         <View style={{ flex: 1 }}>
           <Text style={s.title}>Job scanning</Text>
-          <Text style={s.note}>{error ? 'Status unavailable' : scan?.leaseActive
-            ? scan.workerKind === 'windows' ? 'Windows worker connected' : 'Worker connected'
-            : scan ? 'No active worker lease' : 'Checking worker'}</Text>
+          <Text style={s.note}>{error ? 'Worker status unavailable' : scan?.leaseActive
+            ? scan.workerKind === 'windows' ? 'Windows worker connected' : 'Render worker connected'
+            : scan ? 'Worker idle (no active lease)' : 'Checking worker...'}</Text>
         </View>
-        <Text style={s.badge}>{error ? 'OFFLINE' : String(scan?.phase || 'syncing').toUpperCase()}</Text>
+        <Pressable accessibilityLabel="Refresh scan status" accessibilityRole="button" onPress={() => void read()} style={s.refreshBtn}>
+          <RefreshCw size={14} color="#174eb8" />
+        </Pressable>
+        <Text style={s.badge}>{error ? 'OFFLINE' : String(scan?.phase || 'idle').toUpperCase()}</Text>
       </View>
-      {scan && !error && <>
-        <View style={s.track}><View style={[s.fill, {width: `${progress}%`}]} /></View>
-        <Text style={s.note}>{scan.completed} of {scan.total} processed   |   {scan.failed?.length || 0} failed{scan.current_source ? '   |   ' + scan.current_source : ''}</Text>
-        <Text style={s.note}>{scan.enabled ? 'Every ' + scan.minutes + ' min   |   Next ' + new Date(scan.next_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : 'Schedule disabled'}</Text>
-      </>}
-      <View style={[s.row,{flexWrap:'wrap'}]}>
-        {([['live','Terminal',Terminal],['sources','Sources',Database],['automation','Schedule',CalendarClock]] as const).map(([key,label,Icon]) =>
-          key === 'sources' && !sources ? null : (
-            <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
-              onPress={() => router.push(('/admin/' + key) as never)}
-              style={({pressed}) => [s.link, key === 'live' && {backgroundColor:'#2563eb'}, pressed && {opacity:0.7}]}>
-              <Icon size={14} color={key === 'live' ? 'white' : '#174eb8'} />
-              <Text style={{fontWeight:'700',fontSize:11,color:key === 'live' ? 'white' : '#174eb8'}}>{label}</Text>
-            </Pressable>
-          ))}
+      {scan && !error && (
+        <>
+          <View style={s.track}><View style={[s.fill, { width: `${progress}%` }]} /></View>
+          <Text style={s.note}>
+            {scan.completed} / {scan.total} completed · {scan.failed?.length || 0} failed{scan.current_source ? ` · ${scan.current_source}` : ''}
+          </Text>
+          <Text style={s.note}>
+            {scan.enabled ? `Every ${scan.minutes} min · Next ${new Date(scan.next_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Schedule disabled'}
+          </Text>
+        </>
+      )}
+      <View style={s.actionsGrid}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Scan Now" onPress={() => void handleScanNow()}
+          style={({ pressed }) => [s.actionBtn, s.primaryBtn, pressed && { opacity: 0.8 }]}>
+          {triggering ? <ActivityIndicator size="small" color="white" /> : <Play size={14} color="white" />}
+          <Text style={s.primaryText}>{triggering ? 'Starting...' : 'Scan Now'}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Terminal" onPress={() => router.push('/admin/live' as never)}
+          style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+          <Terminal size={14} color="#174eb8" />
+          <Text style={s.actionText}>Terminal</Text>
+        </Pressable>
+        {sources && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Sources" onPress={() => router.push('/admin/sources' as never)}
+            style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+            <Database size={14} color="#174eb8" />
+            <Text style={s.actionText}>Sources</Text>
+          </Pressable>
+        )}
+        <Pressable accessibilityRole="button" accessibilityLabel="Schedule" onPress={() => router.push('/admin/automation' as never)}
+          style={({ pressed }) => [s.actionBtn, pressed && { opacity: 0.75 }]}>
+          <CalendarClock size={14} color="#174eb8" />
+          <Text style={s.actionText}>Schedule</Text>
+        </Pressable>
       </View>
     </View>
   );
 }
 const s = StyleSheet.create({
-  panel: { backgroundColor:'white', borderRadius:20, padding:15, gap:10, borderColor:'#cce6ed', borderWidth:1 },
-  row: {flexDirection:'row',alignItems:'center',gap:8},
-  title: {fontWeight:'800',fontSize:17,color:'#103764'},
-  icon: {padding:9, backgroundColor:'#def7f1',borderRadius:12},
-  note: {color:'#475569',fontSize:12,lineHeight:17},
-  badge: {color:'#08695e',fontWeight:'800',backgroundColor:'#def7f1',fontSize:10,padding:7,borderRadius:9},
-  track: {backgroundColor:'#e7eff9',borderRadius:4,height:6,overflow:'hidden'},
-  fill: {height:6,backgroundColor:'#0d9488',borderRadius:4},
-  link: {flexGrow:1,minWidth:68,paddingHorizontal:5,minHeight:44,justifyContent:'center',alignItems:'center',gap:3,backgroundColor:'#eaf2ff',borderRadius:12,flexDirection:'row'},
+  panel: { backgroundColor: 'white', borderRadius: 18, padding: 14, gap: 10, borderColor: '#cce6ed', borderWidth: 1 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  title: { fontWeight: '800', fontSize: 16, color: '#103764' },
+  icon: { padding: 9, backgroundColor: '#def7f1', borderRadius: 12 },
+  refreshBtn: { padding: 7, backgroundColor: '#eaf2ff', borderRadius: 9 },
+  note: { color: '#475569', fontSize: 12, lineHeight: 17 },
+  badge: { color: '#08695e', fontWeight: '800', backgroundColor: '#def7f1', fontSize: 10, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8 },
+  track: { backgroundColor: '#e7eff9', borderRadius: 4, height: 6, overflow: 'hidden' },
+  fill: { height: 6, backgroundColor: '#0d9488', borderRadius: 4 },
+  actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },
+  actionBtn: { flexGrow: 1, flexBasis: '46%', minHeight: 40, paddingHorizontal: 10, justifyContent: 'center', alignItems: 'center', gap: 6, backgroundColor: '#eaf2ff', borderRadius: 11, flexDirection: 'row' },
+  primaryBtn: { backgroundColor: '#2563eb' },
+  actionText: { fontWeight: '700', fontSize: 12, color: '#174eb8' },
+  primaryText: { fontWeight: '700', fontSize: 12, color: 'white' },
 });

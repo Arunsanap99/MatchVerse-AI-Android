@@ -1,13 +1,14 @@
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { View, Pressable, ScrollView, FlatList, ActivityIndicator } from 'react-native';
+import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
+import { ExternalLink } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark, Tags } from '@/components/mv/Guide';
-import { verifiedJobUrl, fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
@@ -22,10 +23,25 @@ const categories = [
   'Companies',
   'Saved Jobs',
 ];
+const regions: Array<{ key: 'all' | 'india' | 'international' | 'remote'; label: string }> = [
+  { key: 'all', label: 'All Regions' },
+  { key: 'india', label: 'India' },
+  { key: 'international', label: 'International' },
+  { key: 'remote', label: 'Remote' },
+];
+const formatMeta = (j: LiveJob) => {
+  const emp = j.employmentType ? j.employmentType.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+  const exp = j.experienceLevel ? j.experienceLevel.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+  const loc = [j.location, j.country && !j.location?.toLowerCase().includes(j.country.toLowerCase()) ? j.country : '']
+    .filter(Boolean)
+    .join(', ');
+  return [loc, j.remote ? 'Remote' : '', emp, exp].filter(Boolean).join(' · ') || 'See employer details';
+};
 export default function Jobs() {
   const params = useLocalSearchParams<{ category: string; q: string; company: string }>();
   const { user } = useAuth();
   const [category, choose] = useState(params.category || categories[0]),
+    [region, setRegion] = useState<'all' | 'india' | 'international' | 'remote'>('all'),
     [q, type] = useState(params.q || ''),
     [company, employer] = useState(params.company || ''),
     [location, city] = useState(''),
@@ -46,6 +62,7 @@ export default function Jobs() {
       try {
         const r = await fetchPublishedJobs({
           category,
+          region,
           q,
           company,
           location,
@@ -65,7 +82,7 @@ export default function Jobs() {
         if (seq === sequence.current) setBusy(false);
       }
     },
-    [category, q, company, location, sort, pay, kind],
+    [category, region, q, company, location, sort, pay, kind],
   );
   const invalidate = useCallback(() => {
     sequence.current++;
@@ -77,20 +94,33 @@ export default function Jobs() {
       clearTimeout(timer);
     };
   }, [load, invalidate]);
+  const openDirectApply = async (j: LiveJob) => {
+    try {
+      const url = await resolveApplication(j.id);
+      if (!url) {
+        Alert.alert('Listing closed', 'This role is no longer accepting applications.');
+        return;
+      }
+      await Linking.openURL(url);
+    } catch {
+      Alert.alert('Unable to open', 'Could not open the official application link. Please retry.');
+    }
+  };
   const chip = (s: string, active: boolean, action: () => void) => (
     <Pressable
       key={s}
       accessibilityRole="button"
       onPress={action}
       style={{
-        padding: 10,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
         borderRadius: 18,
         backgroundColor: active ? C.blue : 'white',
         borderWidth: 1,
         borderColor: active ? C.blue : C.slateBorder,
       }}
     >
-      <Text style={[ui.link, { color: active ? 'white' : C.navy }]}>{s}</Text>
+      <Text style={[ui.link, { color: active ? 'white' : C.navy, fontSize: 12 }]}>{s}</Text>
     </Pressable>
   );
   return (
@@ -128,6 +158,14 @@ export default function Jobs() {
             }),
           )}
         </ScrollView>
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={{ gap: 6 }}
+        >
+          {regions.map((r) => chip(r.label, region === r.key, () => setRegion(r.key)))}
+        </ScrollView>
         {filters && (
           <View style={{ gap: 6 }}>
             <View style={ui.row}>
@@ -144,7 +182,7 @@ export default function Jobs() {
                 onChangeText={employer}
               />
             </View>
-            <ScrollView horizontal contentContainerStyle={{ gap: 5 }}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
               {['Newest', 'Company', 'Salary'].map((s) => chip(s, s === sort, () => order(s)))}
               {chip('Pay listed', pay, () => salary(!pay))}
               {chip('Full time', !!kind, () => setKind(kind ? '' : 'full'))}
@@ -154,6 +192,7 @@ export default function Jobs() {
                 city('');
                 salary(false);
                 setKind('');
+                setRegion('all');
                 order('Newest');
                 choose(categories[0]);
               })}
@@ -161,7 +200,7 @@ export default function Jobs() {
           </View>
         )}
         <Text style={ui.muted}>
-          {busy ? 'Checking live jobs...' : total + ' openings'} - No resume required
+          {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} · Verified official links
         </Text>
       </View>
       {error && (
@@ -172,43 +211,65 @@ export default function Jobs() {
       <FlatList
         data={items}
         keyExtractor={(j) => j.id}
-        contentContainerStyle={{ gap: 12, padding: 16, paddingTop: 2 }}
+        contentContainerStyle={{ gap: 12, padding: 16, paddingTop: 4, paddingBottom: 100 }}
         keyboardShouldPersistTaps="handled"
         refreshing={busy && !items.length}
         onRefresh={() => load()}
         ListEmptyComponent={
           !busy && !error ? (
-            <Text style={ui.muted}>No openings match these filters. Try another location or category.</Text>
+            <Text style={ui.muted}>No openings match these filters. Try another location, region or category.</Text>
           ) : undefined
         }
-        renderItem={({ item: j }) => (
-          <Pressable style={ui.box} onPress={() => router.push(('/job/' + j.id) as never)}>
-            <View style={ui.row}>
-              <Mark name={j.companyName} />
-              <View style={{ flex: 1 }}>
-                <Text style={ui.title}>{j.title}</Text>
-                <Text style={ui.muted}>{j.companyName}</Text>
+        renderItem={({ item: j }) => {
+          const available = verifiedJobUrl(j);
+          return (
+            <Pressable style={[ui.box, { gap: 8 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
+              <View style={[ui.row, { alignItems: 'flex-start' }]}>
+                <Mark name={j.companyName} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={ui.title} numberOfLines={2}>{j.title}</Text>
+                  <Text style={[ui.muted, { fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
+                </View>
               </View>
-            </View>
-            <Text style={ui.muted}>
-              {[j.location, j.remote ? 'Remote' : '', j.employmentType, j.experienceLevel]
-                .filter(Boolean)
-                .join(' | ') || 'See employer details'}
-            </Text>
-            <SalaryLabel value={j.salaryText} />
-            {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
-            <View style={[ui.row, { justifyContent: 'space-between' }]}>
-              <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Date unavailable'}</Text>
-              <Text style={ui.link}>{verifiedJobUrl(j)?'View & apply':'Application unavailable'}</Text>
-            </View>
-          </Pressable>
-        )}
+              <Text style={ui.muted} numberOfLines={2}>{formatMeta(j)}</Text>
+              <SalaryLabel value={j.salaryText} />
+              {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
+              <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
+                <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+                {available ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Apply Now to ${j.title}`}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      void openDirectApply(j);
+                    }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 5,
+                      backgroundColor: C.blue,
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply Now</Text>
+                    <ExternalLink size={12} color="white" />
+                  </Pressable>
+                ) : (
+                  <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
+                )}
+              </View>
+            </Pressable>
+          );
+        }}
         ListFooterComponent={
           busy ? (
             <ActivityIndicator color={C.blue} />
           ) : items.length < total ? (
-            <Pressable style={ui.box} onPress={() => void load(items.length)}>
-              <Text style={ui.link}>Load more</Text>
+            <Pressable style={[ui.box, { alignItems: 'center' }]} onPress={() => void load(items.length)}>
+              <Text style={ui.link}>Load more openings</Text>
             </Pressable>
           ) : undefined
         }

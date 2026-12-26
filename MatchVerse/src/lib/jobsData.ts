@@ -78,6 +78,7 @@ export async function fetchPublishedJobs(params?: {
   kind?: string;
   q?: string;
   remote?: boolean;
+  region?: 'all' | 'india' | 'international' | 'remote';
   location?: string;
   companyId?: string;
   limit?: number;
@@ -109,10 +110,9 @@ export async function fetchPublishedJobs(params?: {
     case 'Freshers':
       query = query
         .or(
-          'min_years.eq.0,title.ilike.*junior*,title.ilike.*new grad*,title.ilike.*graduate*,title.ilike.*fresher*,title.ilike.*entry level*,experience_level.ilike.*entry*',
+          'min_years.eq.0,min_years.is.null,title.ilike.*junior*,title.ilike.*new grad*,title.ilike.*graduate*,title.ilike.*fresher*,title.ilike.*entry level*,experience_level.ilike.*entry*',
         )
-        .not('title', 'imatch', 'senior|manager|principal|director|lead|staff')
-        .or('min_years.is.null,min_years.eq.0');
+        .not('title', 'imatch', 'senior|manager|principal|director|lead|staff|architect');
       break;
     case 'Internships':
       query = query.or('title.imatch."(^| )intern(ship|s)?( |$)",employment_type.ilike.*intern*');
@@ -140,6 +140,15 @@ export async function fetchPublishedJobs(params?: {
   }
   if (params?.remote !== undefined) {
     query = query.eq('remote', params.remote);
+  }
+  if (params?.region === 'remote') {
+    query = query.eq('remote', true);
+  } else if (params?.region === 'india') {
+    query = query.or(
+      'country.ilike.%india%,country.eq.IN,location.ilike.%india%,location.ilike.%bangalore%,location.ilike.%bengaluru%,location.ilike.%hyderabad%,location.ilike.%pune%,location.ilike.%mumbai%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%',
+    );
+  } else if (params?.region === 'international') {
+    query = query.not('country', 'ilike', '%india%').neq('country', 'IN');
   }
   if (params?.location?.trim()) {
     query = query.ilike('location', `%${params.location.trim()}%`);
@@ -308,11 +317,28 @@ export function boardFor(source: string, company: string, url: string) {
   }
 }
 
+const BLOCKED_APPLY_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  'example.com',
+  'www.example.com',
+  'forms.gle',
+]);
+
 export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'applyUrl' | 'expiresAt'>) {
-  return (
-    (!j.expiresAt || Date.parse(j.expiresAt) > Date.now()) &&
-    !!boardFor(j.sourceId || '', j.companyName, j.applyUrl)
-  );
+  if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) return false;
+  if (!j.applyUrl || !j.applyUrl.trim()) return false;
+  try {
+    const u = new URL(j.applyUrl.trim());
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    if (!host.includes('.') || BLOCKED_APPLY_HOSTS.has(host)) return false;
+    if (host === 'docs.google.com' && u.pathname.startsWith('/forms')) return false;
+    const hasPathOrJid = u.pathname.length > 1 || /^\?gh_jid=\d+/.test(u.search);
+    return hasPathOrJid;
+  } catch {
+    return false;
+  }
 }
 export async function resolveApplication(id: string) {
   const j = await fetchPublishedJobById(id);
