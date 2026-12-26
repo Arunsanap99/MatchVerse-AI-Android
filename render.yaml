@@ -37,3 +37,15 @@ services:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
+      - key: RAZORPAY_REVIEWER_EMAIL
+        sync: false
+      - key: RAZORPAY_REVIEWER_USER_ID
+        sync: false
+      - key: RAZORPAY_LIVE_APPROVED
+        value: "false"
+      - key: RAZORPAY_LIVE_KEY_ID
+        sync: false
+      - key: RAZORPAY_LIVE_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_LIVE_WEBHOOK_SECRET
+        sync: false

@@ -4,7 +4,7 @@ import { CreditCard, QrCode, RefreshCw, ShieldAlert } from 'lucide-react-native'
 import { Text } from '@/components/mv/Typography';
 import { QrPaymentModal, type QrPaymentSession } from '@/components/mv/QrPaymentModal';
 import { COLORS } from '@/constants/mockData';
-import { base, request } from '@/lib/adminNative';
+import { base } from '@/lib/adminNative';
 import { getAccessToken } from '@/lib/supabase';
 
 async function razorpayRequest(path: string, method: 'GET' | 'POST' = 'GET', body?: Record<string, unknown>) {
@@ -72,15 +72,11 @@ export function RazorpayTestCheckoutCard() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [billingRes, historyRes] = await Promise.all([
-        request('billing').catch(() => ({ items: [], plans: [] })),
+      const [plansRes, historyRes] = await Promise.all([
+        razorpayRequest('plans').catch(() => ({ plans: [] })),
         razorpayRequest('history').catch(() => ({ orders: [], events: [] })),
       ]);
-      const items = Array.isArray(billingRes.items)
-        ? billingRes.items.filter((x: { kind?: string; enabled?: boolean }) => x.kind === 'plan' && x.enabled)
-        : [];
-      const fallbackPlans = Array.isArray(billingRes.plans) ? billingRes.plans : [];
-      const list: BillingPlan[] = items.length ? items : fallbackPlans;
+      const list: BillingPlan[] = Array.isArray(plansRes.plans) ? plansRes.plans : [];
       setPlans(list);
       if (!selectedPlanId && list[0]?.id) setSelectedPlanId(list[0].id);
       setOrders(Array.isArray(historyRes.orders) ? historyRes.orders : []);

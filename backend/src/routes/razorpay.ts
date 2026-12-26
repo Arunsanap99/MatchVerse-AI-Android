@@ -14,6 +14,19 @@ export function testOnly(){
 export function razorpayTestMode(){
  return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&Boolean(process.env.RAZORPAY_KEY_ID?.startsWith('rzp_test_'))&&Boolean(process.env.RAZORPAY_KEY_SECRET)
 }
+export function razorpayLiveMode(){
+ return (process.env.PAYMENT_MODE||'test')==='live'&&(process.env.MONETIZATION_ENABLED||'false')==='true'&&process.env.RAZORPAY_LIVE_APPROVED==='true'&&Boolean(process.env.RAZORPAY_LIVE_KEY_ID?.startsWith('rzp_live_'))&&Boolean(process.env.RAZORPAY_LIVE_KEY_SECRET)&&Boolean(process.env.RAZORPAY_LIVE_WEBHOOK_SECRET)
+}
+export function isReviewerAccount(user:{id:string;email?:string|null}){
+ const reviewerEmail=process.env.RAZORPAY_REVIEWER_EMAIL?.trim().toLowerCase();
+ const reviewerId=process.env.RAZORPAY_REVIEWER_USER_ID?.trim();
+ if(reviewerId&&user.id===reviewerId)return true;
+ if(reviewerEmail&&user.email?.toLowerCase()===reviewerEmail)return true;
+ return false;
+}
+function isFinanceAdmin(user:{id:string;role?:string}){
+ return user.role==='admin'&&['super_admin','finance_manager'].includes(scope(user.id));
+}
 export function webhookEnabled(){
  return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&Boolean(process.env.RAZORPAY_WEBHOOK_SECRET)
 }
@@ -73,10 +86,20 @@ async function api(path:string,body?:object){
  return r.json() as Promise<Record<string,unknown>>
 }
 export const sandbox=Router();
-sandbox.use(createAuthMiddleware(),requireAdmin,(req,res,next)=>{
- if(!['super_admin','finance_manager'].includes(scope(req.user!.id)))return void res.sendStatus(403);
+sandbox.use(createAuthMiddleware(),(req,res,next)=>{
+ const user=req.user!;
+ if(!isFinanceAdmin(user)&&!isReviewerAccount(user))return void res.sendStatus(403);
  if(!razorpayTestMode())return void res.sendStatus(503);
  next()
+});
+sandbox.get('/plans',async(_req,res)=>{
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ const now=new Date().toISOString();
+ const {data,error}=await db.from('billing_items').select('id,name,cadence,amount_minor,currency,starts_at,ends_at').eq('kind','plan').eq('enabled',true).eq('currency','INR').lte('starts_at',now).order('amount_minor');
+ if(error)return void res.status(503).json({error:'Plans unavailable.'});
+ const active=(data??[]).filter((p)=>!p.ends_at||Date.parse(p.ends_at)>Date.now());
+ res.json({mode:'test',monetizationEnabled:false,plans:active});
 });
 sandbox.post('/orders',async(req,res)=>{
  const input=z.object({id:z.string().uuid(),plan:z.string().uuid()}).strict().safeParse(req.body);
@@ -231,7 +254,8 @@ sandbox.post('/qr/:id/regenerate',async(req,res)=>{
   });
  }
 });
-sandbox.get('/history',async(_req,res)=>{
+sandbox.get('/history',requireAdmin,async(req,res)=>{
+ if(!isFinanceAdmin(req.user!))return void res.sendStatus(403);
  const db=getSupabaseAdminClient();
  if(!db)return void res.sendStatus(503);
  const [orders,events]=await Promise.all([
