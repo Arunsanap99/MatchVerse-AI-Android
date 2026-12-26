@@ -6,7 +6,7 @@ import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase
 export const recruitmentRouter = Router();
 
 const CARD_COLUMNS =
-  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
 
 function mapJobCard(row: Record<string, unknown>) {
   return {
@@ -19,6 +19,11 @@ function mapJobCard(row: Record<string, unknown>) {
     remote: Boolean(row.remote),
     employmentType: row.employment_type ?? undefined,
     experienceLevel: row.experience_level ?? undefined,
+    minYears: typeof row.min_years === 'number' ? row.min_years : undefined,
+    maxYears: typeof row.max_years === 'number' ? row.max_years : undefined,
+    salaryMin: typeof row.salary_min === 'number' ? row.salary_min : undefined,
+    salaryMax: typeof row.salary_max === 'number' ? row.salary_max : undefined,
+    salaryCurrency: typeof row.salary_currency === 'string' ? row.salary_currency : undefined,
     salary: row.salary_text ?? undefined,
     applyUrl: row.apply_url,
     source: row.source_id ?? undefined,
@@ -102,6 +107,8 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const skill = typeof req.query.skill === 'string' ? req.query.skill.trim() : '';
   const postedWithinDays = Number.parseInt(String(req.query.postedWithinDays ?? ''), 10);
   const hasSalary = req.query.hasSalary === 'true';
+  const salaryMin = Number(req.query.salaryMin);
+  const salaryMax = Number(req.query.salaryMax);
   const sort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'newest';
   const remote =
     req.query.remote === 'true' || workMode === 'remote'
@@ -147,6 +154,8 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   }
   if (skill) query = query.contains('skills', [skill]);
   if (hasSalary) query = query.not('salary_text', 'is', null);
+  if (Number.isFinite(salaryMin) && salaryMin > 0) query = query.gte('salary_max', salaryMin);
+  if (Number.isFinite(salaryMax) && salaryMax > 0) query = query.lte('salary_min', salaryMax);
   if (!Number.isNaN(postedWithinDays) && postedWithinDays > 0 && postedWithinDays <= 365) {
     const cutoff = new Date(Date.now() - postedWithinDays * 86_400_000).toISOString();
     query = query.gte('posted_at', cutoff);
