@@ -12,6 +12,7 @@ export async function readGreenhouse(url: string): Promise<{ jobs: Record<string
   clearTimeout(idle);
   active++;
   try {
+    if(process.env.RENDER==='true'&&!process.env.PLAYWRIGHT_BROWSERS_PATH)process.env.PLAYWRIGHT_BROWSERS_PATH='0';
     instance ??= import('playwright').then(({chromium}) => chromium.launch({headless:true,args:['--disable-background-networking','--disable-extensions','--disable-dev-shm-usage']}))
       .catch(error => { instance = undefined; throw error; });
     const browser = await instance;

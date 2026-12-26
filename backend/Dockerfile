@@ -1,7 +1,7 @@
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
 ENV NODE_OPTIONS="--max-old-space-size=384"
-COPY package*.json tsconfig.json ./
+COPY package*.json tsconfig.json render-browser.mjs ./
 RUN npm ci --no-audit --no-fund
 COPY src ./src
 RUN npm run build && npm prune --omit=dev

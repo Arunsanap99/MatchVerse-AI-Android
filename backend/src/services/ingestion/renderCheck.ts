@@ -9,6 +9,7 @@ async function memory(name:string){
 }
 export async function checkBrowser(){
   browserCheck.state='checking';
+  if(process.env.RENDER==='true'&&!process.env.PLAYWRIGHT_BROWSERS_PATH)process.env.PLAYWRIGHT_BROWSERS_PATH='0';
   const sample=async()=>{browserCheck.peakMiB=Math.max(browserCheck.peakMiB,await memory('current'))};
   let timer:ReturnType<typeof setInterval>|undefined;
   try {
@@ -20,6 +21,11 @@ export async function checkBrowser(){
     await sample();
     browserCheck.rows=result.jobs.length;
     browserCheck.state=result.jobs.length&&browserCheck.peakMiB<browserCheck.limitMiB-48?'verified':'insufficient margin';
-  }catch{browserCheck.state='unavailable'}
+  }catch(error){
+    const message=error instanceof Error?error.message:'';
+    browserCheck.state=/executable doesn.t exist/i.test(message)?'missing browser':
+      /shared libraries|dependencies/i.test(message)?'missing library':
+      /launch/i.test(message)?'launch failed':/Board unavailable|page.goto/.test(message)?'feed unavailable':'unavailable';
+  }
   finally{clearInterval(timer);await closeBoardBrowser()}
 }
