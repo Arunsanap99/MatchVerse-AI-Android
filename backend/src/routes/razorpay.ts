@@ -1,5 +1,5 @@
 import {scope} from './operations.js';
-import {createHmac,timingSafeEqual,createHash} from 'node:crypto';
+import {createHmac,timingSafeEqual,createHash,randomUUID} from 'node:crypto';
 import express,{Router} from 'express';
 import {z} from 'zod';
 import {getSupabaseAdminClient} from '../lib/supabase.js';
@@ -27,18 +27,43 @@ webhook.post('/',express.raw({type:'application/json',limit:'256kb',inflate:fals
  const result=z.object({
   event:z.string().min(1).max(100),
   payload:z.object({
-   payment:z.object({entity:z.object({id:z.string().max(80),order_id:z.string().max(80).nullable().optional()})}).optional(),
+   payment:z.object({entity:z.object({
+    id:z.string().max(80),
+    order_id:z.string().max(80).nullable().optional(),
+    amount:z.number().int().optional(),
+    currency:z.string().max(10).optional(),
+    status:z.string().max(40).optional(),
+    amount_refunded:z.number().int().optional(),
+   })}).optional(),
    order:z.object({entity:z.object({id:z.string().max(80)})}).optional(),
+   qr_code:z.object({entity:z.object({
+    id:z.string().regex(/^qr_[A-Za-z0-9]+$/),
+    status:z.string().max(40).optional(),
+    payment_amount:z.number().int().optional(),
+    payments_amount_received:z.number().int().optional(),
+    payments_count_received:z.number().int().optional(),
+    close_by:z.number().int().nullable().optional(),
+   })}).optional(),
   }).passthrough().optional(),
  }).safeParse(event);
  if(!result.success)return void res.sendStatus(400);
  const p=result.data.payload?.payment?.entity;
  const o=result.data.payload?.order?.entity;
+ const qr=result.data.payload?.qr_code?.entity;
  const id=createHash('sha256').update(req.body).digest('hex');
  const db=getSupabaseAdminClient();
  if(!db)return void res.sendStatus(503);
- const stored=await db.from('mv_test_events').upsert({id,kind:result.data.event,payment_id:p?.id??null,order_id:p?.order_id??o?.id??null},{onConflict:'id',ignoreDuplicates:true});
- res.sendStatus(!stored.error?200:503)
+ const stored=await db.from('mv_test_events').upsert({id,kind:result.data.event,payment_id:p?.id??null,order_id:p?.order_id??o?.id??qr?.id??null},{onConflict:'id',ignoreDuplicates:true});
+ if(stored.error)return void res.sendStatus(503);
+ // When a signed qr_code.credited webhook arrives, verify amount, ownership & captured status
+ // before marking the test order verified. Live entitlements are never granted in Test Mode.
+ if(result.data.event==='qr_code.credited'&&qr?.id&&p?.id){
+  const {data:ord}=await db.from('mv_test_orders').select('id,amount,verified_at,payment_id').eq('provider_id',qr.id).maybeSingle();
+  if(ord&&!ord.verified_at&&p.status==='captured'&&p.amount===ord.amount&&p.currency==='INR'&&(p.amount_refunded??0)===0){
+   await db.from('mv_test_orders').update({verified_at:new Date().toISOString(),payment_id:p.id}).eq('id',ord.id).is('verified_at',null);
+  }
+ }
+ res.sendStatus(200)
 });
 async function api(path:string,body?:object){
  const key=process.env.RAZORPAY_KEY_ID,secret=process.env.RAZORPAY_KEY_SECRET;
@@ -91,4 +116,110 @@ sandbox.post('/verify',async(req,res)=>{
  }else if(o.payment_id!==payment)return void res.sendStatus(409);
  res.json({verified:true,mode:'test',entitlementGranted:false})
  }catch{res.sendStatus(502)}
+});
+async function createTestQrForOrder(db:NonNullable<ReturnType<typeof getSupabaseAdminClient>>,userId:string,planId:string,orderId:string,expiresInSeconds:number){
+ const {data:p,error}=await db.from('billing_items').select('*').eq('id',planId).eq('kind','plan').eq('enabled',true).maybeSingle();
+ if(error||!p||p.currency!=='INR'||p.amount_minor<100||Date.parse(p.starts_at)>Date.now()||(p.ends_at&&Date.parse(p.ends_at)<=Date.now())){
+  return {status:409 as const,body:{error:'Plan unavailable or invalid for INR QR payment.'}};
+ }
+ const inserted=await db.from('mv_test_orders').insert({id:orderId,user_id:userId,plan_id:planId,amount:p.amount_minor});
+ if(inserted.error){
+  if(inserted.error.code!=='23505')return {status:503 as const,body:{error:'Could not persist QR payment attempt.'}};
+  const {data:existing}=await db.from('mv_test_orders').select('id,provider_id,amount,verified_at').eq('id',orderId).eq('user_id',userId).eq('plan_id',planId).maybeSingle();
+  if(!existing?.provider_id?.startsWith('qr_'))return {status:409 as const,body:{error:'Attempt already exists without an active QR code.'}};
+  const qr=await api('payments/qr_codes/'+existing.provider_id);
+  return {status:200 as const,body:{id:existing.id,qrId:existing.provider_id,imageUrl:qr.image_url??null,amount:existing.amount,currency:'INR',status:existing.verified_at?'paid':String(qr.status||'active'),closeBy:typeof qr.close_by==='number'?qr.close_by:null,mode:'test',entitlementGranted:false}};
+ }
+ const closeBy=Math.floor(Date.now()/1000)+expiresInSeconds;
+ const qr=await api('payments/qr_codes',{
+  type:'upi_qr',
+  name:'MatchVerse AI',
+  usage:'single_use',
+  fixed_amount:true,
+  payment_amount:p.amount_minor,
+  description:`MatchVerse plan ${p.name??'Test'}`,
+  close_by:closeBy,
+  notes:{mv_order_id:orderId,mv_user_id:userId,mv_plan_id:planId,mode:'test'},
+ });
+ if(typeof qr.id!=='string'||!/^qr_[A-Za-z0-9]+$/.test(qr.id)||qr.payment_amount!==p.amount_minor)throw Error('Invalid QR response');
+ const saved=await db.from('mv_test_orders').update({provider_id:qr.id}).eq('id',orderId).select('id').single();
+ if(saved.error)throw Error('Failed to link QR to order');
+ return {
+  status:201 as const,
+  body:{
+   id:orderId,
+   qrId:qr.id,
+   imageUrl:typeof qr.image_url==='string'?qr.image_url:null,
+   amount:p.amount_minor,
+   currency:'INR',
+   status:String(qr.status||'active'),
+   closeBy:typeof qr.close_by==='number'?qr.close_by:closeBy,
+   mode:'test',
+   entitlementGranted:false,
+  },
+ };
+}
+sandbox.post('/qr',async(req,res)=>{
+ const parsed=z.object({
+  id:z.string().uuid(),
+  plan:z.string().uuid(),
+  expiresInSeconds:z.number().int().min(120).max(3600).optional(),
+ }).strict().safeParse(req.body);
+ if(!parsed.success)return void res.sendStatus(400);
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ try{
+  const out=await createTestQrForOrder(db,req.user!.id,parsed.data.plan,parsed.data.id,parsed.data.expiresInSeconds??900);
+  res.status(out.status).json(out.body);
+ }catch{
+  res.status(502).json({error:'Razorpay QR creation unavailable for this test account.'});
+ }
+});
+sandbox.get('/qr/:id',async(req,res)=>{
+ if(!z.string().uuid().safeParse(req.params.id).success)return void res.sendStatus(400);
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ const {data:ord}=await db.from('mv_test_orders').select('id,user_id,plan_id,amount,provider_id,payment_id,verified_at').eq('id',req.params.id).eq('user_id',req.user!.id).maybeSingle();
+ if(!ord?.provider_id?.startsWith('qr_'))return void res.sendStatus(404);
+ try{
+  const qr=await api('payments/qr_codes/'+ord.provider_id);
+  const closeBy=typeof qr.close_by==='number'?qr.close_by:null;
+  const expired=Boolean(closeBy&&closeBy<=Math.floor(Date.now()/1000)&&!ord.verified_at);
+  const status=ord.verified_at?'paid':expired?'expired':String(qr.status||'active');
+  res.json({
+   id:ord.id,
+   qrId:ord.provider_id,
+   imageUrl:typeof qr.image_url==='string'?qr.image_url:null,
+   amount:ord.amount,
+   currency:'INR',
+   status,
+   closeBy,
+   paymentId:ord.payment_id??null,
+   verifiedAt:ord.verified_at??null,
+   mode:'test',
+   entitlementGranted:false,
+  });
+ }catch{
+  res.status(502).json({error:'Could not fetch QR payment status.'});
+ }
+});
+sandbox.post('/qr/:id/regenerate',async(req,res)=>{
+ if(!z.string().uuid().safeParse(req.params.id).success)return void res.sendStatus(400);
+ const parsed=z.object({expiresInSeconds:z.number().int().min(120).max(3600).optional()}).strict().safeParse(req.body??{});
+ if(!parsed.success)return void res.sendStatus(400);
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ const {data:old}=await db.from('mv_test_orders').select('id,plan_id,provider_id,verified_at').eq('id',req.params.id).eq('user_id',req.user!.id).maybeSingle();
+ if(!old)return void res.sendStatus(404);
+ if(old.verified_at)return void res.status(409).json({error:'Order already paid; cannot regenerate QR.'});
+ if(old.provider_id?.startsWith('qr_')){
+  await api('payments/qr_codes/'+old.provider_id+'/close',{}).catch(()=>null);
+ }
+ try{
+  const newId=randomUUID();
+  const out=await createTestQrForOrder(db,req.user!.id,old.plan_id,newId,parsed.data.expiresInSeconds??900);
+  res.status(out.status).json(out.body);
+ }catch{
+  res.status(502).json({error:'Could not regenerate Razorpay QR code.'});
+ }
 });

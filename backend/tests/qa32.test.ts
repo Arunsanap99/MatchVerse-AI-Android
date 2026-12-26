@@ -28,6 +28,11 @@ test('payment and webhook signatures, live disabled',async()=>{
  const response=await fetch(url+'webhook',{method:'POST',body,headers:{'content-type':'application/json','x-razorpay-signature':sign('{ }')}});
  assert.equal(response.status,status)}
  assert.equal((await fetch(url+'orders',{method:'POST'})).status,401)
+ assert.equal((await fetch(url+'qr',{method:'POST'})).status,401)
+ assert.equal((await fetch(url+'qr/'+randomUUID())).status,401)
+ assert.equal((await fetch(url+'qr/'+randomUUID()+'/regenerate',{method:'POST'})).status,401)
+ const qrClosed=JSON.stringify({event:'qr_code.closed',payload:{qr_code:{entity:{id:'qr_Test1234',status:'closed',close_by:1700000000}}}});
+ assert.equal((await fetch(url+'webhook',{method:'POST',body:qrClosed,headers:{'content-type':'application/json','x-razorpay-signature':'0'.repeat(64)}})).status,401);
  process.env.NODE_ENV='production';
  process.env.PAYMENT_MODE='test';
  process.env.MONETIZATION_ENABLED='false';
