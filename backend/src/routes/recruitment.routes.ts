@@ -1,7 +1,7 @@
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
-import { getSupabasePublicClient } from '../lib/supabase.js';
+import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 
 export const recruitmentRouter = Router();
 
@@ -44,17 +44,25 @@ recruitmentRouter.get('/overview', async (_req, res) => {
     return;
   }
   const supabase = getSupabasePublicClient();
-  const [jobsRes, companiesRes, sourcesRes] = await Promise.all([
+  const countsClient = getSupabaseAdminClient() ?? supabase;
+  const [jobsRes, companiesRes, sourcesRes, lastScanRes] = await Promise.all([
     supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
     supabase.from('companies').select('id', { count: 'exact', head: true }),
-    supabase.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
+    countsClient.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
+    countsClient
+      .from('scan_runs')
+      .select('finished_at')
+      .eq('status', 'completed')
+      .order('finished_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
   ]);
 
   const payload = {
     totalJobs: jobsRes.count ?? 0,
     totalCompanies: companiesRes.count ?? 0,
-    totalSources: sourcesRes.count ?? 18,
-    lastScanAt: null,
+    totalSources: sourcesRes.count ?? 0,
+    lastScanAt: lastScanRes.data?.finished_at ?? null,
   };
   overviewCache = { value: payload, expiresAt: Date.now() + OVERVIEW_TTL_MS };
   res.setHeader('X-Cache', 'MISS');
