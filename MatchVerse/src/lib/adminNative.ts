@@ -160,6 +160,7 @@ export async function execute(action: Action, fields: Record<string, string>) {
     if (
       [
         'minutes',
+        'intervalMinutes',
         'priority',
         'duration',
         'gap_threshold',
@@ -173,6 +174,7 @@ export async function execute(action: Action, fields: Record<string, string>) {
       !(key === 'priority' && action.route.startsWith('support/'))
     ) {
       if (!/^\d+$/.test(value)) throw Error('Enter a whole number for ' + key);
+      if(key === 'intervalMinutes' && Number(value)!==0 && (Number(value)<30 || Number(value)>10080))throw Error('Use 0 or 30 to 10080 minutes');
       body[key] = Number(value);
     } else if (key === 'placements') body[key] = value.split(',').map((t) => t.trim());
     else if (key === 'starts_at' || key === 'ends_at')
@@ -299,6 +301,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     for (const s of r.items) {
       const m = c.items.find((i: Data) => i.id === s.id);
       if (
+        (filter === 'operational' && m?.classification !== 'operational') ||
         (filter === 'failed' && s.last_status !== 'failed') ||
         (filter === 'ready' && !(m?.available && s.enabled)) ||
         (filter === 'blocked' && m?.available) ||
@@ -312,6 +315,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         );
       if (s.enabled && m?.available)
         actions.push(btn('Start scan', 'scans/start', 'POST', { sourceId: s.id }));
+      if (m?.available) actions.push(btn('Scan interval', 'sources/'+s.id, 'PATCH', {intervalMinutes:s.config?.intervalMinutes||0}, ['intervalMinutes']));
       if (owner && m?.envKeys?.length && m.integrationStatus !== 'restricted_or_partner' && m.permitsAutomatedFetch !== 'no')
         actions.push({
           ...btn('Set credentials', 'sources/' + s.id + '/credentials', 'PUT', {}, m.envKeys),
@@ -323,7 +327,11 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           s.id,
           s.kind,
           s.enabled ? 'Enabled' : 'Disabled',
-          m?.blocker || (m?.available ? 'Adapter ready' : 'Access not verified'),
+          m?.classification,
+          m?.blocker,
+          m?.fetched != null ? m.fetched+' fetched, '+m.inserted+' inserted, '+m.errors+' errors' : '',
+          s.last_error?.slice(0,160),
+          m?.available ? (s.config?.intervalMinutes ? 'Minimum '+s.config.intervalMinutes+' min' : 'Global schedule') : '',
           s.last_status,
           when(s.last_scan_at),
         ),

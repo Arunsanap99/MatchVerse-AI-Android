@@ -364,7 +364,7 @@ export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
     const host = u.hostname.toLowerCase();
     if (/(^|\.)(localhost|local|internal)$/i.test(host)) return false;
     if(source==='jobbank_canada')return host==='www.jobbank.gc.ca' && /^\/jobsearch\/jobposting\/\d+$/.test(u.pathname) && !u.search && !u.hash;
-    if (source === 'hackernews') return true;
+    if (source === 'hackernews') return Object.hasOwn(employerHosts,host) && !u.search && !u.hash && /^\/jobs\/[a-z0-9-]+$/.test(u.pathname);
     const allowed = PUBLIC_FEED_HOSTS[source] ?? [];
     if (allowed.includes(host)) return true;
     if (ATS_DIRECT_HOSTS.has(host) || host.endsWith('.myworkdayjobs.com')) return true;
@@ -372,6 +372,19 @@ export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
   } catch {
     return false;
   }
+}
+
+// A community comment is a lead. Only approved boards or confirmed employer pages can publish.
+const employerHosts:Record<string,string> = {'spendai.com':'SpendAi'};
+export async function checkCommunityPosting(company:string,title:string,url:string){
+  if(!isApprovedPublicFeedUrl('hackernews',url))return false;
+  const u=new URL(url);
+  const employer=employerHosts[u.hostname];
+  if(!employer||norm(employer)!==norm(company))return false;
+  const response=await fetch(url,{redirect:'error',headers:{'User-Agent':'MatchVerse-Bot/0.1'},signal:AbortSignal.timeout(10000)});
+  if(!response.ok||!response.headers.get('content-type')?.includes('text/html'))return false;
+  const label=/<title[^>]*>([^<]+)<\/title>/i.exec(await response.text())?.[1]||'';
+  return norm(label).includes(norm(employer))&&norm(label.split('|')[0])===norm(title);
 }
 
 export function verifier(fetchBoard = fetchAtsBoard) {
@@ -390,11 +403,11 @@ export function verifier(fetchBoard = fetchAtsBoard) {
     }
   }
   // Bound simultaneous board requests while sharing a single result per board.
-  const slots: Promise<void>[] = Array.from({length: 4}, () => Promise.resolve());
+  const slots: Promise<void>[] = Array.from({length: process.env.RENDER_GIT_COMMIT ? 1 : 4}, () => Promise.resolve());
   let nextSlot = 0;
   function scheduled(target: Parameters<typeof fetchAtsBoard>[0]) {
     const index = nextSlot++ % slots.length;
-    const result = slots[index].then(() => readFeed(target));
+    const result = slots[index].then(() => readFeed(target)).then(rows=>rows.map(({sourceId,title,applyUrl})=>({sourceId,title,applyUrl})));
     slots[index] = result.then(() => undefined, () => undefined);
     return result.catch((error: unknown) => {
       const reason = error instanceof Error ? (/^HTTP [0-9]{3}/.exec(error.message)?.[0] ||
@@ -414,6 +427,10 @@ export function verifier(fetchBoard = fetchAtsBoard) {
     const b = boardFor(row.source_id, row.company_name, row.apply_url);
     if (!b) {
       if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'dead';
+      if(row.source_id==='hackernews'){
+        const ok=await checkCommunityPosting(row.company_name,row.title,row.apply_url).catch(()=>false);
+        return ok?'ok':'error';
+      }
       if (isApprovedPublicFeedUrl(row.source_id, row.apply_url)) return 'ok';
       return 'invalid';
     }

@@ -32,7 +32,7 @@ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listeni
 const browser=await chromium.launch();
 const page=await browser.newPage({viewport:{width:390,height:844}});
 page.setDefaultTimeout(25000);
-const errors=[],writes=[],bad=[],seen=new Set();let simulated=null;
+const errors=[],writes=[],bad=[],seen=new Set();let simulated=null, registry=[],catalog=[];
 page.on('pageerror',err=>{errors.push(err.message.slice(0,100));console.log('UI error',errors.at(-1))});
 const fonts=[400,600,700].map(w=>'@font-face{font-family:MV'+w+';src:url(data:font/ttf;base64,'+readFileSync(resolve(root,'assets/fonts/PlusJakartaSans_'+w+(w===400?'Regular':w===600?'SemiBold':'Bold')+'.ttf')).toString('base64')+')}').join('');
 await page.route('**/*',async route=>{
@@ -52,7 +52,10 @@ await page.route('**/*',async route=>{
  try{
  const r=await fetch('http://127.0.0.1:'+server.address().port+u.pathname+u.search,{headers:{authorization:'Bearer '+token}});
  if(!r.ok)bad.push([path,r.status]);seen.add(path);
- return route.fulfill({status:r.status,contentType:'application/json',body:await r.text()});
+ const body=await r.text();
+ if(path==='sources')registry=JSON.parse(body).items;
+ if(path==='catalog')catalog=JSON.parse(body).items;
+ return route.fulfill({status:r.status,contentType:'application/json',body});
  }catch{return route.abort()}
 });
 const label=t=>page.getByLabel(t,{exact:true}).first();
@@ -87,8 +90,13 @@ try{
  const search=page.getByPlaceholder('Search admin sections...');
  await search.fill('zzzz');await wait('No matching admin tools.');await label('Clear search').click();
  await search.fill('job sources');await label('Job sources').click();
- await wait('126 sources');await click('Ready');await wait('25 sources');await click('Disabled');await wait('101 sources');
- await click('Blocked');await wait('101 sources');await click('All');await wait('126 sources');
+ await wait('126 sources');const count=v=>v+' source'+(v===1?'':'s');
+ const available=registry.filter(r=>catalog.find(x=>x.id===r.id)?.available && r.enabled);
+ await click('Operational');await wait(count(catalog.filter(r=>r.classification==='operational').length));
+ await click('Ready');await wait(count(available.length));
+ await click('Scan interval');await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');
+ await click('Disabled');await wait(count(registry.filter(r=>!r.enabled).length));
+ await click('Blocked');await wait(count(catalog.filter(r=>!r.available).length));await click('All');await wait('126 sources');
  await page.getByPlaceholder('Search all 126 job sources...').fill('hiredoor');await wait('1 source');
  await label('Go back').click();await wait('Job scanning');
  console.log('Navigation, filters, source search, terminal and HireDoor status passed');

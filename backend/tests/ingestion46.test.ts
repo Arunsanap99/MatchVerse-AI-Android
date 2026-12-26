@@ -41,3 +41,23 @@ test('Job Bank requires an official posting and a named employer',()=>{
  assert.equal(isApprovedPublicFeedUrl('jobbank_canada',url+'/other'),false);
  assert.equal(isApprovedPublicFeedUrl('jobbank_canada',url),true);
 });
+
+test('community links reject arbitrary hosts, home pages and redirects',()=>{
+  for(const url of ['https://docs.google.com/forms/example','https://spendai.com/','https://spendai.com/jobs/test?redirect=https://example.com','https://spendai.com.invalid/jobs/test'])assert.equal(isApprovedPublicFeedUrl('hackernews',url),false);
+});
+
+import {refreshInBatches} from '../src/services/ingestion/runner.js';
+test('refresh retries split only rolled back database batches and count each row once',async()=>{
+  const saved:string[]=[];
+  const result=await refreshInBatches(['a','b','c'],async ids=>{
+    if(ids.length>2)return {error:{code:'57014',message:'timeout'},count:0};
+    saved.push(...ids);
+    return {error:null,count:ids.length};
+  });
+  assert.deepEqual(saved,['a','b','c']);
+  assert.deepEqual(result,{updated:3,errors:[]});
+  let calls=0;
+  const failed=await refreshInBatches(['a','b'],async()=>{calls++;return {error:{code:'other',message:'unknown outcome'},count:0}});
+  assert.equal(calls,1);
+  assert.equal(failed.errors.length,1);
+});

@@ -41,7 +41,7 @@ const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs
   security: Lock, audit: History, settings: Settings };
 const filters: Record<string, string[]> = {
   jobs: ['published', 'hidden', 'draft', 'expired'],
-  sources: ['ready', 'failed', 'disabled', 'blocked'],
+  sources: ['operational', 'ready', 'failed', 'disabled', 'blocked'],
   tickets: ['open', 'in_progress', 'resolved'],
 };
 const button = (text: string, press: () => void, selected = false) => (
@@ -447,7 +447,10 @@ function Panel({ section }: { section?: Section }) {
               <LiveScrapingCard onChanged={refreshScans} />
             )}
             {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
-            {section === 'sources' && <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>}
+            {section === 'sources' && <>
+              <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>
+              <Text style={s.note}>Operational means the latest scan in the past 7 days returned valid listings without errors. Ready means enabled and configured.</Text>
+            </>}
             {filters[section] && (
               <View style={s.row}>
                 {['', ...filters[section]].map((f) =>
@@ -536,7 +539,8 @@ function Panel({ section }: { section?: Section }) {
             {action?.fields?.map((k) => (
               <View key={k} style={{ gap: 6 }}>
                 <Text style={s.note}>
-                  {k.replace(/_/g, ' ')}
+                  {k === 'intervalMinutes' ? 'Minimum minutes between scheduled scans' : k.replace(/_/g, ' ')}
+                  {k === 'intervalMinutes' && ' (0 uses the global schedule, or enter 30 to 10080)'}
                   {k.endsWith('_at')
                     ? ' (Pick preset or YYYY-MM-DD HH:mm)'
                     : k === 'priority' && section === 'tickets'

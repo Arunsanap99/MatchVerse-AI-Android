@@ -1,6 +1,6 @@
 import {payColumns} from './salary.js';
 import { keys } from './credentials.js';
-import { boards, boardFor, isApprovedPublicFeedUrl, revalidatePublishedJobs, verifier } from './urlVerifier.js';
+import { checkCommunityPosting, boards, boardFor, isApprovedPublicFeedUrl, revalidatePublishedJobs, verifier } from './urlVerifier.js';
 import { emitScanLog } from './logStream.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -297,6 +297,20 @@ async function upsertCompany(admin: SupabaseClient, job: NormalizedJob): Promise
   return String(data.id);
 }
 
+export async function refreshInBatches(ids:string[], write:(ids:string[])=>Promise<{error:{code:string;message:string}|null;count:number}>,depth=0):Promise<{updated:number;errors:string[]}>{
+  if(!ids.length)return {updated:0,errors:[]};
+  const result=await write(ids);
+  if(!result.error)return {updated:result.count,errors:[]};
+  if(depth<5 && ['57014','55P03','40001','40P01'].includes(result.error.code)){
+    await new Promise(resolve=>setTimeout(resolve,250*(depth+1)));
+    const mid=Math.ceil(ids.length/2);
+    const left=await refreshInBatches(ids.slice(0,mid),write,depth+1);
+    const right=await refreshInBatches(ids.slice(mid),write,depth+1);
+    return {updated:left.updated+right.updated,errors:[...left.errors,...right.errors]};
+  }
+  return {updated:0,errors:['Batch refresh: '+result.error.message]};
+}
+
 async function persistJobs(
   admin: SupabaseClient,
   jobs: NormalizedJob[],
@@ -510,11 +524,13 @@ async function persistJobs(
   }
   const onlyTouch=[...touches].filter(id=>!unique.has(id));
   const seenAt=new Date().toISOString();
-  for(let i=0;i<onlyTouch.length;i+=50){
-    const ids=onlyTouch.slice(i,i+50);
-    const result=await admin.from('jobs').update({last_seen_at:seenAt}).in('id',ids).select('id');
-    if(result.error)errors.push('Batch refresh: '+result.error.message);
-    else updated+=result.data.length;
+  for(let i=0;i<onlyTouch.length;i+=20){
+    const result=await refreshInBatches(onlyTouch.slice(i,i+20),async ids=>{
+      const {data,error}=await admin.from('jobs').update({last_seen_at:seenAt}).in('id',ids).select('id');
+      return {error,count:data?.length||0};
+    });
+    updated+=result.updated;
+    errors.push(...result.errors);
   }
   const writes = [...unique];
   for (let i = 0; i < writes.length; i += 3) {
@@ -655,6 +671,10 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
       const normalized: NormalizedJob[] = [];
       for (const raw of rows) {
         const result = validateAndNormalizeJobWithReason(raw);
+        if (result.job && sourceId==='hackernews' && !await checkCommunityPosting(result.job.companyName,result.job.title,result.job.applyUrl)){
+          addRejection('unverified_community_link');
+          continue;
+        }
         if (result.job) normalized.push(result.job);
         else addRejection(result.reason ?? 'invalid_row');
       }
