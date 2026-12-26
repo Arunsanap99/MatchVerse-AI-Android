@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac,randomUUID} from 'node:crypto';
 import {createApp} from '../src/app.js';
-import {validSignature,testOnly} from '../src/routes/razorpay.js';
+import {validSignature,testOnly,razorpayTestMode,webhookEnabled} from '../src/routes/razorpay.js';
 import {localInterviewDate} from '../../MatchVerse/src/lib/interviewTime.ts';
 import {availableRelease} from '../../MatchVerse/src/lib/releases.ts';
 test('local calendar rejects normalized invalid dates',()=>{
@@ -28,5 +28,21 @@ test('payment and webhook signatures, live disabled',async()=>{
  const response=await fetch(url+'webhook',{method:'POST',body,headers:{'content-type':'application/json','x-razorpay-signature':sign('{ }')}});
  assert.equal(response.status,status)}
  assert.equal((await fetch(url+'orders',{method:'POST'})).status,401)
+ process.env.NODE_ENV='production';
+ process.env.PAYMENT_MODE='test';
+ process.env.MONETIZATION_ENABLED='false';
+ process.env.RAZORPAY_KEY_ID='rzp_live_12345';
+ process.env.RAZORPAY_KEY_SECRET='test_secret';
+ assert.ok(!razorpayTestMode());
+ assert.ok(webhookEnabled());
+ process.env.RAZORPAY_KEY_ID='rzp_test_12345';
+ assert.ok(razorpayTestMode());
+ process.env.MONETIZATION_ENABLED='true';
+ assert.ok(!razorpayTestMode());
+ assert.ok(!webhookEnabled());
+ process.env.MONETIZATION_ENABLED='false';
+ process.env.PAYMENT_MODE='live';
+ assert.ok(!razorpayTestMode());
+ assert.ok(!webhookEnabled());
  }finally{server.close()}
 });

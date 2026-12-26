@@ -11,6 +11,9 @@ export function validSignature(raw:Buffer|string,sig:string,secret:string){
 export function testOnly(){
  return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&process.env.NODE_ENV!=='production'
 }
+export function razorpayTestMode(){
+ return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&Boolean(process.env.RAZORPAY_KEY_ID?.startsWith('rzp_test_'))&&Boolean(process.env.RAZORPAY_KEY_SECRET)
+}
 export function webhookEnabled(){
  return (process.env.PAYMENT_MODE||'test')==='test'&&(process.env.MONETIZATION_ENABLED||'false')==='false'&&Boolean(process.env.RAZORPAY_WEBHOOK_SECRET)
 }
@@ -39,7 +42,7 @@ webhook.post('/',express.raw({type:'application/json',limit:'256kb',inflate:fals
 });
 async function api(path:string,body?:object){
  const key=process.env.RAZORPAY_KEY_ID,secret=process.env.RAZORPAY_KEY_SECRET;
- if(!testOnly()||!key?.startsWith('rzp_test_')||!secret)throw Error('Test mode unavailable');
+ if(!razorpayTestMode()||!key||!secret)throw Error('Test mode unavailable');
  const r=await fetch('https://api.razorpay.com/v1/'+path,{method:body?'POST':'GET',body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(10000),headers:{Authorization:'Basic '+Buffer.from(key+':'+secret).toString('base64'),'Content-Type':'application/json'}});
  if(!r.ok)throw Error('Provider unavailable');
  return r.json() as Promise<Record<string,unknown>>
@@ -47,7 +50,7 @@ async function api(path:string,body?:object){
 export const sandbox=Router();
 sandbox.use(createAuthMiddleware(),requireAdmin,(req,res,next)=>{
  if(!['super_admin','finance_manager'].includes(scope(req.user!.id)))return void res.sendStatus(403);
- if(!testOnly()||!process.env.RAZORPAY_KEY_ID?.startsWith('rzp_test_')||!process.env.RAZORPAY_KEY_SECRET)return void res.sendStatus(503);
+ if(!razorpayTestMode())return void res.sendStatus(503);
  next()
 });
 sandbox.post('/orders',async(req,res)=>{
