@@ -229,24 +229,7 @@ export async function fetchRawFromSource(
                   invalid++;
                   return false;
                 }
-                if (
-                  [
-                    'alphasense', 'anthropic', 'yugabyte', 'newrelic', 'mixpanel', 'druva',
-                    'twilio',
-                    'deliveroo',
-                    'notion', 'atlan', 'openai',
-                    'stripe',
-                    'airbnb',
-                    'rubrik',
-                    'mongodb',
-                    'purestorage',
-                    'zscaler',
-                    'okta',
-                    'gitlab',
-                    'datadog',
-                  ].includes(identifier)
-                )
-                  return /india|mumbai|bengaluru|bangalore|pune|delhi|hyderabad|gurgaon|gurugram|chennai|noida|kolkata/i.test(j.location || '');
+                // Keep every verified location. India and early career jobs are ranked below.
                 return true;
               }),
             );

@@ -157,7 +157,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     };
   }, [loadAll, onChanged]);
 
+  const actionLock = useRef(false);
   async function runAction(key: string, label: string, path: string, method = 'POST', body?: Data) {
+    if (actionLock.current) return;
+    actionLock.current = true;
     setActionBusy(key);
     if (['all', 'retry'].includes(key)) setTerminalOpen(true);
     try {
@@ -177,6 +180,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       } else if (key !== 'all' && key !== 'retry') {
         setNoticeDialog({ title: 'Action Accepted', body: label });
       }
+      if (['all','retry','stop'].includes(key) && res.phase) setControl(res);
       await loadAll(true);
       onChanged?.();
     } catch (e) {
@@ -186,6 +190,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         isError: true,
       });
     } finally {
+      actionLock.current = false;
       setActionBusy(null);
     }
   }

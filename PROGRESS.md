@@ -20,3 +20,15 @@ SHA-256 D55866965DD1CE0E4789C106A5C8501ADEE3B80E47D52FD4CEB2E96B0E346A86
 ### Open checks
 
 A full recovery backup, migration ledger and all storage policies still require database access. The APK update lookup returned no published version. No APK was published through the update service. Testing authenticated Android actions through Render, the physical installation, the update installer and every dashboard button requires the Motorola and a valid Admin session. ADB found no connected device. Verify automatic startup after a real sign-in. Seven additional APIs lack provider keys. Restricted providers remain disabled pending permission.
+
+## 0044 internal Android build
+
+[Signed arm64 APK](releases/MatchVerse-0044-arm64-internal.apk) version code 10, internal QA certificate matching 0043. SHA-256 8270CBD3BDBB4CB652AF964F2B36B97E9E3CE76AD69E2DB75541B9C29C245117.
+
+The Android Admin overview now shows scan progress, the worker lease, scheduling and terminal shortcuts. Source filters include failures. The client prevents duplicate live actions and invalidates pending reads around writes. Help & Support remains the only support address display. Payments remain disabled.
+
+The first Windows batch processed 25 enabled sources from the 126-source registry, with 160 new jobs. Revalidation reported 17,326 OK, zero dead, zero invalid and 34 unresolved from a Mozilla timeout. No access was attempted for restricted portals. Of the other 101 integrations, 56 have access restrictions, 36 have no approved adapter or board, seven need credentials and two require additional API or employer configuration.
+
+The updated Windows worker uses Chromium to read approved public Greenhouse JSON boards. Location exclusions were removed from verified ATS board scans while keeping India and early career ranking. Direct browser samples returned 157 AlphaSense and 300 Arbeitnow listings. Only 27 AlphaSense URLs were present before the expansion. The previous region filter excluded 130.
+
+Checks passed for 76 backend tests, Android TypeScript, lint, release assembly, signer continuity and bundled configuration. The local Admin harness loaded 21 sections, simulated 331 action dispatches on the current data and found no missing routes. It exercises client routing without committing mutations. Physical Android interaction and end-to-end signed-in Admin tests remain outstanding. No device was visible over ADB.

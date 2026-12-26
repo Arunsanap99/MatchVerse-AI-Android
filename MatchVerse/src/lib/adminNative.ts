@@ -111,23 +111,25 @@ async function performRequest(
 
 export async function request(path: string, method = 'GET', body?: Data): Promise<Data> {
   if (method === 'GET') {
-    const cached = getCache.get(path);
+    const cached = path.startsWith('scans') || path === 'permissions' ? undefined : getCache.get(path);
     if (cached && cached.expiresAt > Date.now()) return cached.data;
     const existing = inflightGets.get(path);
     if (existing) return existing;
-    const task = performRequest(path, 'GET')
+    const task: Promise<Data> = performRequest(path, 'GET')
       .then((data) => {
-        getCache.set(path, { data, expiresAt: Date.now() + GET_CACHE_TTL_MS });
+        if (inflightGets.get(path) === task) getCache.set(path, { data, expiresAt: Date.now() + GET_CACHE_TTL_MS });
         return data;
       })
       .finally(() => {
-        inflightGets.delete(path);
+        if (inflightGets.get(path) === task) inflightGets.delete(path);
       });
     inflightGets.set(path, task);
     return task;
   }
   getCache.clear();
-  return performRequest(path, method, body);
+  inflightGets.clear();
+  try { return await performRequest(path, method, body); }
+  finally { getCache.clear(); inflightGets.clear(); }
 }
 export function visible(permissions: string[], right: string) {
   return right === 'permissions' || permissions.includes('*') || permissions.includes(right);
@@ -277,6 +279,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     for (const s of r.items) {
       const m = c.items.find((i: Data) => i.id === s.id);
       if (
+        (filter === 'failed' && s.last_status !== 'failed') ||
         (filter === 'ready' && !(m?.available && s.enabled)) ||
         (filter === 'blocked' && m?.available) ||
         (filter === 'disabled' && s.enabled)
@@ -289,7 +292,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         );
       if (s.enabled && m?.available)
         actions.push(btn('Start scan', 'scans/start', 'POST', { sourceId: s.id }));
-      if (owner && m?.envKeys?.length)
+      if (owner && m?.envKeys?.length && m.integrationStatus !== 'restricted_or_partner' && m.permitsAutomatedFetch !== 'no')
         actions.push({
           ...btn('Set credentials', 'sources/' + s.id + '/credentials', 'PUT', {}, m.envKeys),
           secret: true,
@@ -300,7 +303,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           s.id,
           s.kind,
           s.enabled ? 'Enabled' : 'Disabled',
-          m?.blocker,
+          m?.blocker || (m?.available ? 'Adapter ready' : 'Access not verified'),
           s.last_status,
           when(s.last_scan_at),
         ),

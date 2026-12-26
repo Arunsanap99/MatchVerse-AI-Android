@@ -10,6 +10,7 @@ async function main() {
   await browser.close();
   const current = await state();
   console.info('Supabase connected. Chromium', version, 'Scheduler', current.enabled, current.minutes, current.phase);
+  process.env.MV_WINDOWS_BROWSER = 'true';
   enableWindowsWorker();
   startWorker();
 }

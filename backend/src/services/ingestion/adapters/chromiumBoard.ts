@@ -1,0 +1,37 @@
+import type { Browser } from 'playwright';
+
+// This transport is only used for approved Greenhouse board IDs on Windows.
+let instance: Promise<Browser> | undefined;
+let idle: ReturnType<typeof setTimeout> | undefined;
+let active = 0;
+export async function readGreenhouse(url: string): Promise<{ jobs: Record<string, unknown>[] }> {
+  const target = new URL(url);
+  if (target.origin !== 'https://boards-api.greenhouse.io' || target.username || target.password ||
+      !/^\/v1\/boards\/[\w-]+\/jobs$/.test(target.pathname) || target.search !== '?content=true')
+    throw Error('Unrecognized board endpoint');
+  clearTimeout(idle);
+  active++;
+  try {
+    instance ??= import('playwright').then(({chromium}) => chromium.launch({headless:true}))
+      .catch(error => { instance = undefined; throw error; });
+    const browser = await instance;
+    const page = await browser.newPage({userAgent:'MatchVerse-Bot/0.1', javaScriptEnabled:false, serviceWorkers:'block'});
+    try {
+      await page.route('**/*', route => route.request().url() === url && route.request().method() === 'GET'
+        ? route.continue() : route.abort());
+      const response = await page.goto(url, {timeout:45000,waitUntil:'domcontentloaded'});
+      if (!response || response.url() !== url || !response.ok()) throw Error('Board unavailable');
+      if (!response.headers()['content-type']?.includes('application/json')) throw Error('Expected JSON board response');
+      const data = await response.json();
+      if (!Array.isArray(data?.jobs)) throw Error('Invalid board response');
+      return data;
+    } finally { await page.close(); }
+  } finally {
+    active--;
+    if (!active) idle = setTimeout(() => {
+      const previous = instance;
+      instance = undefined;
+      void previous?.then(browser => browser.close()).catch(() => {});
+    }, 15000);
+  }
+}

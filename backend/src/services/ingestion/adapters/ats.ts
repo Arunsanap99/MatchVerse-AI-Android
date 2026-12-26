@@ -55,9 +55,10 @@ function xmlTag(block: string, tag: string): string | null {
 }
 
 export async function fetchGreenhouseBoard(boardToken: string, companyName?: string): Promise<RawJobCandidate[]> {
-  const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
-    `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(boardToken)}/jobs?content=true`
-  );
+  const url = 'https://boards-api.greenhouse.io/v1/boards/' + encodeURIComponent(boardToken) + '/jobs?content=true';
+  const data = process.env.MV_WINDOWS_BROWSER === 'true'
+    ? await (await import('./chromiumBoard.js')).readGreenhouse(url)
+    : await fetchJson<{jobs?: Record<string, unknown>[]}>(url);
   return (data.jobs ?? []).map((j) => {
     const locObj = j.location as { name?: string } | undefined;
     return {
@@ -116,7 +117,7 @@ export async function fetchWorkableBoard(slug: string, companyName?: string): Pr
   const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
     `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(slug)}`
   );
-  return (data.jobs ?? []).filter(j => j.country === 'India' && typeof j.shortcode === 'string' &&
+  return (data.jobs ?? []).filter(j => typeof j.shortcode === 'string' &&
     j.url === 'https://apply.workable.com/j/' + j.shortcode).map((j) => ({
     sourceId: 'workable',
     externalId: `${slug}:${String(j.shortcode ?? '')}`,
@@ -134,20 +135,20 @@ export async function fetchWorkableBoard(slug: string, companyName?: string): Pr
 export async function fetchSmartRecruitersBoard(companyId: string, companyName?: string): Promise<RawJobCandidate[]> {
   const rows: Record<string, unknown>[] = [];
   const seen = new Set<string>();
-  for (let page = 0; page < 25; page++) {
+  const maxPages = 100;
+  for (let page = 0; page < maxPages; page++) {
     const data = await fetchJson<{content: Record<string,unknown>[]; totalFound:number}>(
       'https://api.smartrecruiters.com/v1/companies/' + encodeURIComponent(companyId) +
-      '/postings?country=in&limit=100&offset=' + rows.length);
+      '/postings?limit=100&offset=' + rows.length);
     if (!Array.isArray(data.content) || !Number.isInteger(data.totalFound)) throw Error('Invalid postings feed');
     for (const item of data.content) {
       if ((item.company as {identifier?: string})?.identifier !== companyId ||
-          (item.location as {country?: string})?.country !== 'in' ||
           !/^[0-9]{12,20}$/.test(String(item.id)) || seen.has(String(item.id))) throw Error('Unexpected posting');
       seen.add(String(item.id));
       rows.push(item);
     }
     if (rows.length >= data.totalFound) break;
-    if (!data.content.length || page === 24) throw Error('Incomplete postings feed');
+    if (!data.content.length || page === maxPages - 1) throw Error('Incomplete postings feed');
   }
   return rows.map((j) => {
     const loc = j.location as { city?: string; country?: string; remote?: boolean } | undefined;
@@ -175,7 +176,7 @@ export async function fetchWorkdayBoard(identifier: string, companyName?: string
   const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
   const collected: RawJobCandidate[] = [];
   const pageSize = 20;
-  for (let offset = 0; offset < 200; offset += pageSize) {
+  for (let offset = 0; offset < 10000; offset += pageSize) {
     const data = await fetchJson<{ total?: number; jobPostings?: Array<Record<string, unknown>> }>(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -274,7 +275,7 @@ export async function fetchPinpointBoard(slug: string, companyName?: string): Pr
 export async function fetchJazzHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
   const xml = await fetchText(`https://${encodeURIComponent(slug)}.applytojob.com/apply/jobs/rss`);
   const items = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
-  return items.slice(0, 50).map((item) => ({
+  return items.map((item) => ({
     sourceId: 'jazzhr',
     externalId: `${slug}:${xmlTag(item, 'guid') ?? xmlTag(item, 'link') ?? ''}`,
     companyName: companyName || slug,

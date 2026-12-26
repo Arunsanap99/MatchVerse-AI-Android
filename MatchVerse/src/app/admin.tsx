@@ -1,3 +1,4 @@
+import { ScanSummary } from '@/components/mv/ScanSummary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -33,7 +34,7 @@ import {
 } from '@/lib/adminNative';
 const filters: Record<string, string[]> = {
   jobs: ['published', 'hidden', 'draft', 'expired'],
-  sources: ['ready', 'disabled', 'blocked'],
+  sources: ['ready', 'failed', 'disabled', 'blocked'],
   tickets: ['open', 'in_progress', 'resolved'],
 };
 const button = (text: string, press: () => void, selected = false) => (
@@ -134,7 +135,7 @@ function Panel({ section }: { section?: Section }) {
           ? await loadSection(section, page, term, days, filter)
           : { access: await request('permissions'), rows: [], more: false };
         if (!section) {
-          request('overview')
+          if (visible(result.access.permissions, 'overview')) request('overview')
             .then((o) => {
               if (n === serial.current) setOverview(o);
             })
@@ -286,6 +287,7 @@ function Panel({ section }: { section?: Section }) {
                       ? 'Search audit events...'
                       : 'Search admin sections...'
           }
+          returnKeyType="search"
           onChangeText={(v) => {
             search(v);
             if (!v) {
@@ -367,6 +369,7 @@ function Panel({ section }: { section?: Section }) {
             </View>
           )}
         </View>
+        {data && visible(data.access.permissions, 'scans') && <ScanSummary sources={visible(data.access.permissions, 'sources')} />}
         {common}
         {data && query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
@@ -421,11 +424,13 @@ function Panel({ section }: { section?: Section }) {
             {(section === 'live' || section === 'automation') && (
               <LiveScrapingCard onChanged={refreshScans} />
             )}
+            {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+            {section === 'sources' && <Text style={s.title}>{rows.length} sources</Text>}
             {filters[section] && (
               <View style={s.row}>
                 {['', ...filters[section]].map((f) =>
                   button(
-                    f || 'All',
+                    f ? f[0].toUpperCase() + f.slice(1) : 'All',
                     () => {
                       choose(f);
                       go(0);
