@@ -9,7 +9,6 @@ import {
 import { Image } from 'expo-image';
 import { CheckCircle2, Clock, QrCode, RefreshCw, ShieldAlert, X } from 'lucide-react-native';
 import { Text } from '@/components/mv/Typography';
-import { COLORS } from '@/constants/mockData';
 
 export interface QrPaymentSession {
   id: string;
@@ -78,7 +77,7 @@ export function QrPaymentModal({
               <Text style={styles.title}>Dynamic UPI QR</Text>
             </View>
             <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close QR payment">
-              <X size={20} color={COLORS.muted} />
+              <X size={20} color="#94a3b8" />
             </Pressable>
           </View>
 
@@ -110,7 +109,7 @@ export function QrPaymentModal({
                   />
                 ) : (
                   <View style={styles.stateBox}>
-                    <Clock size={36} color={COLORS.muted} />
+                    <Clock size={36} color="#94a3b8" />
                     <Text style={styles.stateTitle}>
                       {isExpired ? 'QR Expired / Closed' : 'QR Unavailable'}
                     </Text>
@@ -229,7 +228,7 @@ const styles = StyleSheet.create({
   },
   sub: {
     fontSize: 12,
-    color: COLORS.muted,
+    color: '#94a3b8',
     textAlign: 'center',
   },
   qrFrame: {
