@@ -12,8 +12,15 @@ export async function readGreenhouse(url: string): Promise<{ jobs: Record<string
   clearTimeout(idle);
   active++;
   try {
-    if(process.env.RENDER==='true'&&!process.env.PLAYWRIGHT_BROWSERS_PATH)process.env.PLAYWRIGHT_BROWSERS_PATH='0';
-    instance ??= import('playwright').then(({chromium}) => chromium.launch({headless:true,args:['--disable-background-networking','--disable-extensions','--disable-dev-shm-usage']}))
+    instance ??= import('playwright').then(async ({chromium}) => {
+      const args=['--disable-background-networking','--disable-extensions','--disable-dev-shm-usage'];
+      if(process.platform==='linux' && process.env.RENDER_GIT_COMMIT){
+        const shell=(await import('@sparticuz/chromium')).default;
+        shell.setGraphicsMode=false;
+        return chromium.launch({headless:true,executablePath:await shell.executablePath(),args:[...args,'--disable-gpu']});
+      }
+      return chromium.launch({headless:true,args});
+    })
       .catch(error => { instance = undefined; throw error; });
     const browser = await instance;
     const page = await browser.newPage({userAgent:'MatchVerse-Bot/0.1', javaScriptEnabled:false, serviceWorkers:'block'});

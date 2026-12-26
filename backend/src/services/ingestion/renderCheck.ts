@@ -9,7 +9,6 @@ async function memory(name:string){
 }
 export async function checkBrowser(){
   browserCheck.state='checking';
-  if(process.env.RENDER==='true'&&!process.env.PLAYWRIGHT_BROWSERS_PATH)process.env.PLAYWRIGHT_BROWSERS_PATH='0';
   const sample=async()=>{browserCheck.peakMiB=Math.max(browserCheck.peakMiB,await memory('current'))};
   let timer:ReturnType<typeof setInterval>|undefined;
   try {

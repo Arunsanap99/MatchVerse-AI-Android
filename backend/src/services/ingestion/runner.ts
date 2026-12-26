@@ -383,6 +383,8 @@ async function persistJobs(
   }
 
   // 3. Separate inserts vs updates
+  // Refresh unchanged postings in bounded groups without rewriting user-curated fields.
+  const touches=new Set<string>();
   const toInsert: Record<string, unknown>[] = [];
   const seenInsertFp = new Set<string>();
   const toUpdate: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -409,14 +411,19 @@ async function persistJobs(
         }
       }
       const mergedSkills = Array.from(new Set([...existing.skills, ...job.skills])).slice(0, 30);
+      const pay=payColumns(job);
+      if(mergedSources.length===existing.sources.length && mergedSkills.length===existing.skills.length && !job.expiresAt && !pay.salary_text){
+        touches.add(existing.id);
+        continue;
+      }
       toUpdate.push({
         id: existing.id,
         patch: {
           last_seen_at: job.lastSeenAt,
           sources: mergedSources,
           skills: mergedSkills,
-          expires_at: job.expiresAt,
-          ...payColumns(job),
+          ...(job.expiresAt ? {expires_at:job.expiresAt} : {}),
+          ...(pay.salary_text ? pay : {}),
         },
       });
     } else {
@@ -500,6 +507,14 @@ async function persistJobs(
       patch.skills = [...new Set([...(prev.skills as string[]), ...(patch.skills as string[])])].slice(0, 30);
     }
     unique.set(id, patch);
+  }
+  const onlyTouch=[...touches].filter(id=>!unique.has(id));
+  const seenAt=new Date().toISOString();
+  for(let i=0;i<onlyTouch.length;i+=50){
+    const ids=onlyTouch.slice(i,i+50);
+    const result=await admin.from('jobs').update({last_seen_at:seenAt}).in('id',ids).select('id');
+    if(result.error)errors.push('Batch refresh: '+result.error.message);
+    else updated+=result.data.length;
   }
   const writes = [...unique];
   for (let i = 0; i < writes.length; i += 3) {
