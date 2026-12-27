@@ -15,7 +15,14 @@ import { recruitmentRouter } from './routes/recruitment.routes.js';
 export function createApp(options?: { tokenVerifier?: TokenVerifier }) {
   const app = express();
 
-  app.use(helmet());
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      referrerPolicy: { policy: 'no-referrer' },
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
   app.use(
     cors({
       origin(origin, callback) {
@@ -33,8 +40,28 @@ export function createApp(options?: { tokenVerifier?: TokenVerifier }) {
     max: 120,
     standardHeaders: true,
     legacyHeaders: false,
+    message: { error: 'Too many requests. Please slow down.' },
+  });
+  const expensiveLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Rate limit exceeded for processing endpoint. Please retry shortly.' },
+  });
+  const adminLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 90,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Admin rate limit exceeded.' },
   });
   app.use('/api', limiter);
+  app.use(
+    ['/api/v1/candidate/resume', '/api/v1/candidate/questions', '/api/v1/candidate/matchy'],
+    expensiveLimiter,
+  );
+  app.use('/api/v1/admin', adminLimiter);
   app.use(['/api/v1/candidate/resume/parse-file','/api/v1/candidate/resume/validate'], express.json({ limit: '7mb' }));
   app.use('/api/v1/razorpay/live/webhook',razorpayLiveWebhook);
   app.use('/api/v1/razorpay/webhook',webhook);

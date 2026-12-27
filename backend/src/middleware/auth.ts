@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 
 import { env } from '../config/env.js';
@@ -23,10 +24,41 @@ declare global {
   }
 }
 
+const AUTH_CACHE_MAX = 500;
+const AUTH_CACHE_TTL_MS = 10_000;
+const authCache = new Map<string, { user: AuthenticatedUser; expiresAt: number }>();
+
+function hashToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function readJwtExpMs(token: string): number | null {
+  try {
+    const part = token.split('.')[1];
+    if (!part) return null;
+    const payload = JSON.parse(Buffer.from(part, 'base64url').toString('utf8')) as { exp?: unknown };
+    return typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearAuthCache(): void {
+  authCache.clear();
+}
+
 export const defaultTokenVerifier: TokenVerifier = async (token: string) => {
   if (!env.hasSupabasePublic) {
     throw new Error('Backend Supabase auth is not configured.');
   }
+  const now = Date.now();
+  const key = hashToken(token);
+  const cached = authCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+  if (cached) authCache.delete(key);
+
   const publicClient = getSupabasePublicClient();
   const { data, error } = await publicClient.auth.getUser(token);
   if (error || !data.user) {
@@ -42,13 +74,24 @@ export const defaultTokenVerifier: TokenVerifier = async (token: string) => {
     .maybeSingle();
 
   const role: UserRole = data.user.email_confirmed_at && profile?.role === 'admin' ? 'admin' : 'candidate';
-
-  return {
+  const user: AuthenticatedUser = {
     id: data.user.id,
     email: data.user.email ?? null,
     role,
     fullName: profile?.full_name ?? null,
   };
+
+  // Bound cache size & never cache past JWT exp or short TTL (10s).
+  const jwtExpMs = readJwtExpMs(token);
+  const ttlEnd = jwtExpMs ? Math.min(now + AUTH_CACHE_TTL_MS, jwtExpMs) : now + AUTH_CACHE_TTL_MS;
+  if (ttlEnd > now) {
+    if (authCache.size >= AUTH_CACHE_MAX) {
+      const oldest = authCache.keys().next().value;
+      if (oldest) authCache.delete(oldest);
+    }
+    authCache.set(key, { user, expiresAt: ttlEnd });
+  }
+  return user;
 };
 
 export function createAuthMiddleware(verifier: TokenVerifier = defaultTokenVerifier) {
