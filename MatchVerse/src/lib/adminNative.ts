@@ -38,7 +38,7 @@ export type Action = {
   secret?: boolean;
   kind?: string;
 };
-export type Row = { secondary?:boolean; searchKey?:string; pay?:string|null; status?:string; title: string; info: string; actions: Action[]; metric?: number };
+export type Row = { destination?:Section; period?:string; outcome?:number; detail?:string; secondary?:boolean; searchKey?:string; pay?:string|null; status?:string; title: string; info: string; actions: Action[]; metric?: number };
 const inflightGets = new Map<string, Promise<Data>>();
 const getCache = new Map<string, { data: Data; expiresAt: number }>();
 let cachedSession: string | null = null;
@@ -246,6 +246,11 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     }))
       add(label, String(n ?? 'Unavailable'));
     add('Latest scan', when(r.lastScanAt));
+    const links:Record<string,Section>={'Registered users':'users','Published jobs':'jobs',Companies:'content','Enabled sources':'sources','Push devices':'notifications','Latest scan':'live'};
+    for(const row of rows){
+      const dest=sections.find(([id])=>id===links[row.title]);
+      if(dest&&visible(access.permissions,dest[2]))row.destination=dest[0];
+    }
   }
   if (key === 'reports') {
     const r = await request('reports?days=' + days);
@@ -253,7 +258,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       rows.push({
         title: a.label,
         info: line(a.count ?? 'Unavailable', a.period),
-        metric: a.count,
+        metric: a.count,period:a.period,
         actions: [],
       });
   }
@@ -348,6 +353,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         (filter === 'failed' && s.last_status !== 'failed') ||
         (filter === 'ready' && !(m?.available && s.enabled)) ||
         (filter === 'blocked' && m?.available) ||
+        (filter === 'enabled' && !s.enabled) ||
         (filter === 'disabled' && s.enabled)
       )
         continue;
@@ -842,7 +848,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
   if (key === 'health') {
     const r = await request('diagnostics');
     add('Database', line(r.database, r.latency + ' ms'));
-    add('API uptime', r.uptime + ' seconds');
+    add('API uptime',r.uptime>=3600?Math.floor(r.uptime/3600)+' h '+Math.floor((r.uptime%3600)/60)+' min':r.uptime>=60?Math.floor(r.uptime/60)+' min':r.uptime+' seconds');
     add(
       'Scan worker',
       line(r.worker?.phase, r.worker?.enabled ? 'Scheduled' : 'Schedule off', when(r.worker?.next_at)),
@@ -857,7 +863,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       line(
         r.razorpay,
         r.webhook ? 'Webhook configured' : 'Webhook unconfigured',
-        'Flag ' + String(r.billing),
+        r.billing?'Monetization enabled':'Monetization off',
       ),
     );
     for (const a of r.ai) add(a.name, line(a.model, a.state));
@@ -878,7 +884,16 @@ export async function loadSection(key: Section, page: number, q: string, days: n
   if (key === 'audit') {
     const r = await request('events');
     for (const a of r.items){
-      add(a.action + ' · ' + a.outcome, line(a.target, when(a.created_at), a.actor?.slice(0, 8)));
+      const code=Number(a.outcome);
+      const path=String(a.target||'').split('/').filter(Boolean);
+      const subject=path.filter(p=>!/^([a-f0-9-]{24,}|[0-9]+)$/i.test(p)).join(' / ').replaceAll('_',' ');
+      const verb=({POST:'Submit',PATCH:'Update',PUT:'Save',DELETE:'Delete',GET:'Read'} as Record<string,string>)[a.action]||a.action;
+      add(verb+' '+(subject||'request'),when(a.created_at));
+      const event=rows[rows.length-1];
+      event.outcome=code;
+      event.status=code>=400?'Failed '+code:'Success '+code;
+      event.detail=line(a.action,a.target,a.actor?'Admin '+a.actor.slice(0,8):'');
+      event.searchKey=event.detail;
       rows[rows.length-1].secondary=a.action==='GET'&&a.target==='/me';
     }
   }

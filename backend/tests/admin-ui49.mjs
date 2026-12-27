@@ -8,16 +8,16 @@ import {createApp} from '../dist/app.js';
 const root=resolve('../MatchVerse'), output=resolve('../artifacts');
 const token=randomUUID(),id=randomUUID();
 process.env.MV_OWNER_ID=id;
-const versions=[];
+const versions=[];let sandboxCalls=0;
 const flow=process.argv.includes('--catalog');
 const stubs = {
   '@react-native-async-storage/async-storage':"export default {getItem:async()=>null,setItem:async()=>{}}",
   '@react-native-community/datetimepicker':'export const DateTimePickerAndroid={}',
-  '@/components/mv/RazorpayTestCheckoutCard': 'export const RazorpayTestCheckoutCard=()=>null',
+  '@/components/mv/QrPaymentModal': 'export const QrPaymentModal=()=>null',
 'expo-router':`import React from 'react';
 export const router={push:p=>window.go(p),replace:p=>window.go(p),canGoBack:()=>true,back:()=>window.go('/admin')};
 export function useFocusEffect(cb){React.useEffect(cb,[cb])}
-export function useLocalSearchParams(){return {section:window.section}}`,
+export function useLocalSearchParams(){return {section:window.section,filter:window.initialFilter}}`,
 'react-native-safe-area-context':"export {View as SafeAreaView} from 'react-native'",
   '@/providers/AuthProvider':"export const useAuth=()=>({user:{id:'test'}})",
   '@/lib/adminAccess':"export const isVerifiedAdmin=async()=>true",
@@ -33,7 +33,7 @@ const bundle=await build({absWorkingDir:root,write:false,bundle:true,jsx:'automa
  stdin:{resolveDir:root,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import Admin from './src/app/admin';import {sections} from './src/lib/adminNative';
  import {ConfigProvider,PublishedCards} from './src/providers/ConfigProvider';
  const root=createRoot(document.getElementById('root'));window.sections=sections;
- window.go=p=>{window.section=p.split('/')[2];root.render(<Admin key={p}/>)};if(location.search==='?candidate')root.render(<ConfigProvider><PublishedCards slot="plans"/><PublishedCards slot="home"/></ConfigProvider>);else window.go('/admin');`}});
+ window.go=p=>{const [path,q]=p.split('?');window.section=path.split('/')[2];window.initialFilter=new URLSearchParams(q).get('filter');root.render(<Admin key={p}/>)};if(location.search==='?candidate')root.render(<ConfigProvider><PublishedCards slot="plans"/><PublishedCards slot="home"/></ConfigProvider>);else window.go('/admin');`}});
 const app=createApp({tokenVerifier:async t=>t===token?{id,role:'admin',email:null,fullName:null}:null});
 const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
 const browser=await chromium.launch();
@@ -46,6 +46,11 @@ await page.route('**/*',async route=>{
  const req=route.request(),u=new URL(req.url());
  if(u.origin!=='https://admin.test')return route.abort();
  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><style>body,#root{height:100vh;margin:0;display:flex;flex-direction:column}'+fonts+'</style><div id="root"></div>'});
+ if(u.pathname.startsWith('/api/v1/razorpay/')){
+   if(req.method()!=='GET')throw Error('Unexpected checkout write');
+   sandboxCalls++;
+   return route.fulfill({status:403,json:{error:'Test account required'}});
+ }
  if(!u.pathname.startsWith('/api/v1/admin/'))return route.abort();
  const path=u.pathname.slice(14);if(path==='configuration')configReads++;
  if(flow&&path==='configuration'){
@@ -73,6 +78,7 @@ await page.route('**/*',async route=>{
    if(missing.length)bad.push(['missing metrics',...missing]);
  }
  if(path==='sources')registry=JSON.parse(body).items;
+ if(path==='jobs'&&u.searchParams.get('status')==='published'&&JSON.parse(body).items.some(job=>job.status!=='published'))throw Error('Published filter mismatch');
  if(path==='catalog')catalog=JSON.parse(body).items;
  return route.fulfill({status:r.status,contentType:'application/json',body});
  }catch{return route.abort()}
@@ -86,12 +92,26 @@ try{
  await page.goto('https://admin.test/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await wait('Job scanning');await wait('Active sources');
- if(process.argv.includes('--reports')){
+ if(process.argv.includes('--scan')){
+   await page.waitForFunction(()=>document.body.innerText.includes('completed'));
+   await snap('admin49-home');
+   await label('Terminal').click();await label('Refresh live scraping').waitFor();
+   await page.waitForTimeout(1700);await snap('admin-section-live');
+   await label('Go back').click();await wait('Job scanning');
+   simulated={phase:'running',completed:1,total:2,current_source:'lever',failed:['ashby'],enabled:false};
+   await label('Refresh scan status').click();
+   await wait('Failed: ashby');await page.getByText(/Scanning lever/).first().waitFor();
+   await label('View failed sources').click();
+   await wait('Job sources');
+   if(await page.evaluate(()=>window.initialFilter)!=='failed')throw Error('Failed source shortcut');
+   await page.getByText(/^\d+ sources?$/).first().waitFor();
+   console.log('Simulated independent failure and running source labels, failed list navigation passed');
+ }else if(process.argv.includes('--reports')){
    await page.evaluate(()=>window.go('/admin/reports'));
    await wait('Share CSV');await snap('admin-section-reports');
    for(const days of ['1','30','90']){
      await click(days+'d');
-     await page.getByText(new RegExp('\\b'+days+' days$')).first().waitFor();
+     await wait('Last '+days+(days==='1'?' day':' days'));
      await wait('Share CSV');
    }
  }else if(flow){
@@ -158,9 +178,18 @@ try{
  await label('Go back').click();await wait('Job scanning');
  for(const [name,destination] of [['Sources','Job sources'],['Schedule','Automation']]){await label(name).click();await wait(destination);await label('Go back').click();await wait('Job scanning')}
  for(const [name,destination] of [['Published jobs','Jobs'],['Users','Users'],['Active sources','Job sources'],['Companies','Companies & content']]){
- await page.locator('[aria-label^="'+name+' "]').first().click();await wait(destination);await label('Go back').click();await wait('Job scanning');}
+ await page.locator('[aria-label^="'+name+' "]').first().click();await wait(destination);
+ if(name==='Published jobs'){
+   await wait('Official posting');
+   if(await page.evaluate(()=>window.initialFilter)!=='published')throw Error('Missing published filter');
+ }
+ if(name==='Active sources'){
+   await wait(registry.filter(s=>s.enabled).length+' sources');
+   if(await page.evaluate(()=>window.initialFilter)!=='enabled')throw Error('Missing enabled filter');
+ }
+ await label('Go back').click();await wait('Job scanning');}
  const search=page.getByPlaceholder('Search admin sections...');
- await search.fill('zzzz');await wait('No matching admin tools.');await label('Clear search').click();
+ await search.fill('schedule');await label('Automation').waitFor();await search.fill('zzzz');await wait('No matching admin tools.');await label('Clear search').click();
  await search.fill('job sources');await label('Job sources').click();
  await page.waitForFunction(()=>/\b\d+ sources?\b/.test(document.body.innerText));if(!registry.length||registry.length!==catalog.length)throw Error('Catalog mismatch');const count=v=>v+' source'+(v===1?'':'s');
  const available=registry.filter(r=>catalog.find(x=>x.id===r.id)?.available && r.enabled);
@@ -189,7 +218,34 @@ try{
   if(k==='jobs')await wait('Official posting');
   if(k==='sources')await wait(count(registry.length));
   await page.getByRole('progressbar').first().waitFor({state:'hidden',timeout:6000}).catch(()=>{});
+  if(k!=='live')await page.getByText(/^Updated /).first().waitFor();
   await snap('admin-section-'+k);
+  if(k==='overview'){
+    await label('Open Registered users').click();await wait('Users');await wait('Complimentary access');
+    await page.evaluate(()=>window.go('/admin/overview'));await wait('Registered users');
+  }
+  if(k==='roles'){
+    const q=page.getByPlaceholder('Search roles & permissions...');
+    await q.fill('support');await wait('support manager');await label('Clear search').click();
+  }
+  if(k==='security'){
+    await wait('Verified Admin API');await label('Refresh section').click();await wait('Your access');
+  }
+  if(k==='audit'){
+    await click('Failed');await page.waitForTimeout(250);
+    if(await page.getByText(/^Success \d+/).count())throw Error('Audit filter');
+    if(await label('Event details').isVisible())await label('Event details').click();
+    await click('Success');await click('All');
+  }
+  if(k==='payments'){
+    await click('Open payment sandbox');await wait('Sandbox unavailable. Check access and retry.');
+    await label('Retry sandbox').click();await wait('Sandbox unavailable. Check access and retry.');
+    if(sandboxCalls!==4)throw Error('Expected two read pairs only');
+    await click('Close sandbox');console.log('Simulated denied sandbox and retry passed');
+  }
+  if(k==='settings'){
+    await label('Configure AI job matching').click();await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');
+  }
   if(k==='settings'){
     const before=configReads;
     await page.evaluate(()=>{window.handlers.mv_config_signal();window.handlers.mv_config_signal()});
@@ -213,9 +269,14 @@ try{
   }
   if(k==='sources'){await wait(count(registry.length));await click('Failed');await page.getByText(/^\d+ sources?$/).first().waitFor();await click('All');await wait(count(registry.length))}
   if(k==='users'){await page.getByPlaceholder('Search users by name or email...').fill('no-results-test');await click('Find');await wait('No matching records.');await label('Clear search').click()}
-  if(k==='reports'){for(const days of ['1d','30d','90d','7d']){await click(days);await wait('Share CSV')}}
+  if(k==='reports'){for(const days of ['1','30','90','7']){await click(days+'d');await wait('Last '+days+(days==='1'?' day':' days'));await wait('Share CSV')}}
   const review=async name=>{await click(name);await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');console.log('reviewed',name)};
   const cancel=async name=>{await click(name);await wait('Confirm');await click('Cancel');console.log('cancelled',name)};
+  if(k==='users'){
+    await review('Complimentary access');await cancel('Suspend 30 days');await cancel('Restore');
+    await click('Show demo accounts');await click('Hide demo accounts');
+  }
+  if(k==='automation'){await review('Edit Time (IST)');await review('Edit Interval')}
   if(k==='ai'){await review('Edit threshold');await review('New article');await cancel('Toggle semantic tie-break')}
   if(k==='content')await review('Edit company');
   if(k==='notifications')await review('New announcement');

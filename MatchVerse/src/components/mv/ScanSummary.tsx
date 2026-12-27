@@ -70,8 +70,14 @@ export function ScanSummary({ sources, revision }: { sources: boolean; revision?
         <>
           <View style={s.track}><View style={[s.fill, { width: `${progress}%` }]} /></View>
           <Text style={s.note}>
-            {scan.completed} / {scan.total} completed · {scan.failed?.length || 0} failed{scan.current_source ? ` · ${scan.current_source}` : ''}
+            {scan.completed} / {scan.total} completed{inProgress && scan.current_source ? '  /  Scanning '+scan.current_source : ''}
           </Text>
+          {!!scan.failed?.length&&<Pressable disabled={!sources} accessibilityRole={sources?'button':'text'}
+            accessibilityLabel="View failed sources" style={s.failed}
+            onPress={()=>router.push('/admin/sources?filter=failed' as never)}>
+            <Text style={{flex:1,color:'#984611',fontSize:12,fontWeight:'700'}} numberOfLines={2}>Failed: {scan.failed.join(', ')}</Text>
+            {sources&&<Text style={{color:'#944513',fontSize:12,fontWeight:'700'}}>View ({scan.failed.length})</Text>}
+          </Pressable>}
           <Text style={s.note}>
             {scan.enabled ? `Every ${scan.minutes} min · Next ${new Date(scan.next_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Schedule disabled'}
           </Text>
@@ -116,6 +122,7 @@ const s = StyleSheet.create({
   refreshBtn: { padding: 7, backgroundColor: '#eaf2ff', borderRadius: 9 },
   note: { color: '#475569', fontSize: 12, lineHeight: 17 },
   badge: { color: '#08695e', fontWeight: '800', backgroundColor: '#def7f1', fontSize: 10, paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8 },
+  failed:{flexDirection:'row',alignItems:'center',gap:8,backgroundColor:'#fff4df',borderRadius:10,paddingHorizontal:10,minHeight:44},
   track: { backgroundColor: '#e7eff9', borderRadius: 4, height: 6, overflow: 'hidden' },
   fill: { height: 6, backgroundColor: '#0d9488', borderRadius: 4 },
   actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 2 },

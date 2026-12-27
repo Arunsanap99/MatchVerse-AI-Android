@@ -43,10 +43,17 @@ const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs
   tickets: LifeBuoy, ai: Brain, notifications: Bell, content: Building2, promotions: Megaphone,
   updates: Download, payments: CreditCard, subscriptions: Layers, coupons: Ticket,
   security: Lock, audit: History, settings: Settings };
+const searchTerms:Partial<Record<Section,string>>={
+  promotions:'offers campaigns banners home',subscriptions:'plans membership grants trials',automation:'schedule cron frequency',live:'terminal scan worker logs hiredoor',settings:'feature controls maintenance limits',audit:'events history errors',health:'diagnostics smtp database',tickets:'help replies',ai:'resume articles providers',updates:'version release',payments:'sandbox checkout razorpay',
+};
+function matchesTool(t:typeof sections[number],q:string){
+  return [t[1],t[3],searchTerms[t[0]]].join(' ').toLowerCase().includes(q.trim().toLowerCase());
+}
 const filters: Record<string, string[]> = {
+  audit:['success','failed'],
   users:['candidate','admin'],
   jobs: ['published', 'hidden', 'draft', 'expired','pay listed'],
-  sources: ['operational', 'ready', 'failed', 'disabled', 'blocked'],
+  sources: ['enabled','operational', 'ready', 'failed', 'disabled', 'blocked'],
   tickets: ['open', 'in_progress', 'resolved'],
 };
 const choices:Record<string,string[]>={
@@ -88,7 +95,7 @@ function useAccess() {
   return { verified: !!id && id === verified, error };
 }
 export default function NativeAdmin() {
-  const { section } = useLocalSearchParams<{ section?: string }>();
+  const { section, filter } = useLocalSearchParams<{ section?: string;filter?:string }>();
   const item = sections.find((t) => t[0] === section);
   const { verified, error } = useAccess();
   return (
@@ -115,22 +122,27 @@ export default function NativeAdmin() {
       ) : section && !item ? (
         <Text style={s.error}>Unknown section</Text>
       ) : (
-        <Panel key={section || 'main'} section={item?.[0]} />
+        <Panel key={(section||'main')+'-'+(filter||'')} section={item?.[0]} initialFilter={filter} />
       )}
     </SafeAreaView>
   );
 }
-function Panel({ section }: { section?: Section }) {
+function openMetric(key:string){
+  const suffix=key==='jobs'?'?filter=published':key==='sources'?'?filter=enabled':'';
+  router.push(('/admin/'+key+suffix) as never);
+}
+function Panel({ section, initialFilter }: { section?: Section;initialFilter?:string }) {
   const [expanded, expand] = useState('');
   const [details, showDetails] = useState(false);
   const [scanRevision, updateScan] = useState(0);
+  const [updatedAt,stamp]=useState('');
   const [showSecondary,toggleSecondary]=useState(false);
   const [actionRow, showActions] = useState('');
   const [query, search] = useState(''),
     [term, apply] = useState(''),
     [page, go] = useState(0),
     [days, period] = useState(7),
-    [filter, choose] = useState('');
+    [filter, choose] = useState(section&&initialFilter&&filters[section]?.includes(initialFilter)?initialFilter:'');
   const [data, set] = useState<Awaited<ReturnType<typeof loadSection>>>(),
     [overview, setOverview] = useState<Record<string, any> | null>(null),
     [rtLive, setRtLive] = useState(false),
@@ -164,6 +176,7 @@ function Panel({ section }: { section?: Section }) {
         }
         if (n === serial.current) {
           set(result);
+          stamp(new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'}));
           fail('');
         }
       } catch (e) {
@@ -249,12 +262,12 @@ function Panel({ section }: { section?: Section }) {
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
     () =>
-      data?.rows.filter(r=>showSecondary||!r.secondary||!!query.trim()).filter(
+      data?.rows.filter(r=>section!=='audit'||!filter||(filter==='failed'?Number(r.outcome)>=400:Number(r.outcome)<400)).filter(r=>showSecondary||!r.secondary||!!query.trim()).filter(
         (r) => remote || (r.title + ' ' + r.info + ' ' + (r.status || '')+' '+(r.searchKey||'')).toLowerCase().includes(query.trim().toLowerCase()),
       ) || [],
-    [data, query, remote,showSecondary],
+    [data,query,remote,showSecondary,section,filter],
   );
-  const max = Math.max(1, ...rows.map((r) => r.metric || 0));
+
   function confirm(a: Action, subject: string, v: Record<string, string>) {
     setPendingConfirm({ a, subject, v });
   }
@@ -317,7 +330,7 @@ function Panel({ section }: { section?: Section }) {
   }
   const common = (
     <>
-      {(!section || ['sources','jobs','users','tickets','audit','content','subscriptions','coupons','promotions'].includes(section)) && <View style={s.row}>
+      {(!section || ['sources','jobs','users','tickets','audit','content','subscriptions','coupons','promotions','roles','ai','automation','settings'].includes(section)) && <View style={s.row}>
         <TextInput
           style={[s.input, { flex: 1 }]}
           value={query}
@@ -357,16 +370,16 @@ function Panel({ section }: { section?: Section }) {
             },
             true,
           )}
-        <Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); updateScan(v=>v+1); void refresh(); }}>
+        {!section&&<Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); updateScan(v=>v+1); void refresh(); }}>
           <RefreshCw size={19} color="#2563eb" />
-        </Pressable>
+        </Pressable>}
       </View>}
       {!!error && (
         <Text accessibilityRole="alert" style={s.error}>
           {error}
         </Text>
       )}
-      {!!section && busy && !pulling && section !== 'live' && <ActivityIndicator color="#2563eb" />}
+
     </>
   );
   if (!section)
@@ -374,7 +387,7 @@ function Panel({ section }: { section?: Section }) {
       <ScrollView
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={busy} onRefresh={() => { clearAdminReads(); void refresh(); }} colors={['#2563eb']} />}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { clearAdminReads();updateScan(v=>v+1);setPulling(true);void refresh(true).finally(()=>setPulling(false)); }} colors={['#2563eb']} />}
       >
         {!query && <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
@@ -430,7 +443,7 @@ function Panel({ section }: { section?: Section }) {
                         accessibilityRole={allowed ? 'button' : 'text'}
                         accessibilityLabel={label + ' ' + String(value ?? 'Unavailable')}
                         android_ripple={allowed ? { color: '#205fa5' } : undefined}
-                        onPress={() => router.push(('/admin/' + key) as never)}
+                        onPress={() => openMetric(String(key))}
                         style={s.stat}
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -494,14 +507,14 @@ function Panel({ section }: { section?: Section }) {
         </View>}
         {!query && data && visible(data.access.permissions, 'scans') && <ScanSummary revision={scanRevision} sources={visible(data.access.permissions, 'sources')} />}
         {common}
-        {data && !!query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
+        {data && !!query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && matchesTool(t,query)) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
           [...new Set(sections.map((t) => t[3]))].sort((a,b)=>Number(a==='System')-Number(b==='System')).map((group) => {
             const list = sections.filter(
               (t) =>
                 t[3] === group &&
                 visible(data.access.permissions, t[2]) &&
-                t[1].toLowerCase().includes(query.trim().toLowerCase()),
+                matchesTool(t,query),
             );
             if (!list.length) return null;
             const searching=!!query.trim();
@@ -515,8 +528,10 @@ function Panel({ section }: { section?: Section }) {
                   <View style={[s.glyph,openGroup && {backgroundColor:'#daf7f0'}]}>
                     <Icon size={18} color={openGroup?'#077669':'#225bb8'} />
                   </View>
-                  <Text style={[s.sectionGroupTitle,{flex:1}]}>{group}</Text>
-                  <Text style={{fontSize:12,color:'#537092'}}>{list.length}</Text>
+                  <View style={{flex:1,gap:3}}>
+                    <Text style={s.sectionGroupTitle}>{group}</Text>
+                    {!openGroup&&<Text numberOfLines={1} style={s.subtle}>{list.map(t=>t[1]).join('  /  ')}</Text>}
+                  </View>
                   <ChevronRight size={17} color="#627c98" style={{transform:[{rotate:openGroup?'90deg':'0deg'}]}} />
                 </Pressable>}
                 {openGroup && list.map(([key,label])=>(
@@ -553,7 +568,18 @@ function Panel({ section }: { section?: Section }) {
         }
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
-            {section !== 'live' && common}
+            {section!=='live'&&<>
+              <View style={s.syncLine}>
+                <View style={[s.dot,error?{backgroundColor:'#bc3c43'}:busy?{backgroundColor:'#d97706'}:null]} />
+                <Text style={{flex:1,color:'#45617e',fontSize:12}}>{error?'Refresh failed':busy?'Refreshing...':updatedAt?'Updated '+updatedAt:'Loading...'}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Refresh section" hitSlop={6}
+                  disabled={busy||pulling} style={s.reload}
+                  onPress={()=>{clearAdminReads();void refresh()}}>
+                  {busy&&!pulling?<ActivityIndicator size="small" color="#225bb8"/>:<RefreshCw size={16} color="#225bb8"/>}
+                </Pressable>
+              </View>
+              {common}
+            </>}
             {section === 'live' && (
               <LiveScrapingCard onChanged={refreshScans} />
             )}
@@ -584,7 +610,7 @@ function Panel({ section }: { section?: Section }) {
             {section === 'reports' && (
               <View style={s.row}>
                 {[1, 7, 30, 90].map((n) => button(n + 'd', () => period(n), days === n))}
-                {!!rows.length &&
+                {!!rows.length && !busy && !error &&
                   button(
                     'Share CSV',
                     () =>
@@ -599,29 +625,44 @@ function Panel({ section }: { section?: Section }) {
           </View>
         }
         ListEmptyComponent={!busy && !error ? <Text style={s.note}>No matching records.</Text> : undefined}
-        renderItem={({ item, index }) => (
-          <View style={[s.card,section==='overview'&&/^\d+$/.test(item.info)&&s.metricRow]}>
-            <View style={[s.row,section==='overview'&&/^\d+$/.test(item.info)&&{flex:1}]}>
-              <Text style={[s.title,{flexGrow:1,flexShrink:1,fontSize:16}]}>{item.title}</Text>
-              {!!item.status && <Text style={[s.status,!['operational','published'].includes(item.status)&&s.neutral]}>{item.status}</Text>}
-            </View>
-            {section==='overview' && /^\d+$/.test(item.info)
-              ? <Text style={s.number}>{Number(item.info).toLocaleString('en-IN')}</Text>
-              : !!item.info && <Text selectable style={s.note}>{item.info}</Text>}
-            {item.pay!==undefined && <SalaryLabel value={item.pay}/>}
-
-            {typeof item.metric === 'number' && (
-              <View style={{ height: 8, borderRadius: 8, backgroundColor: '#e2e8f0' }}>
-                <View
-                  style={{
-                    height: 8,
-                    borderRadius: 8,
-                    backgroundColor: '#14b8a6',
-                    width: ((100 * item.metric) / max + '%') as `${number}%`,
-                  }}
-                />
+        renderItem={({ item, index }) => {
+          const destination=item.destination;
+          if(section==='overview'||section==='reports'){
+            const Icon=destination?icons[destination]:section==='reports'?ChartColumn:Activity;
+            const value=section==='reports'?item.metric:item.info;
+            const numeric=value!=null&&/^\d+$/.test(String(value));
+            return <Pressable style={s.metricCard} disabled={!destination}
+              accessibilityRole={destination?'button':'text'} accessibilityLabel={destination?'Open '+item.title:item.title}
+              onPress={()=>destination&&openMetric(destination)}>
+              <View style={s.glyph}><Icon color="#08776c" size={18}/></View>
+              <View style={{flex:1,gap:3}}>
+                <Text style={{fontSize:14,fontWeight:'700',color:'#103764'}}>{item.title}</Text>
+                {!!item.period&&<Text style={s.subtle}>{item.period==='Current'?'Current total':'Last '+item.period.replace(/^1 days$/,'1 day')}</Text>}
+                {!numeric&&<Text style={s.note}>{value??'Unavailable'}</Text>}
               </View>
-            )}
+              {numeric&&<Text style={s.metricValue}>{Number(value).toLocaleString('en-IN')}</Text>}
+              {!!destination&&<ChevronRight size={16} color="#6582a6"/>}
+            </Pressable>;
+          }
+          if(section==='settings'&&item.actions.length===1&&item.actions[0].label==='Configure'){
+            return <Pressable accessibilityRole="button" accessibilityLabel={'Configure '+item.title}
+              style={s.metricCard} onPress={()=>open(item.actions[0],item)}>
+              <View style={{flex:1,gap:4}}><Text style={s.sectionGroupTitle}>{item.title}</Text><Text style={s.subtle}>{item.info}</Text></View>
+              <Text style={s.status}>Configure</Text><ChevronRight size={16} color="#5587a9"/>
+            </Pressable>;
+          }
+          return (
+          <View style={s.card}>
+            <View style={s.row}>
+              <Text style={[s.title,{flexGrow:1,flexShrink:1,fontSize:16}]}>{item.title}</Text>
+              {!!item.status&&<Text style={[s.status,item.outcome===undefined&&!['operational','published'].includes(item.status)&&s.neutral,Number(item.outcome)>=400&&s.failure]}>{item.status}</Text>}
+            </View>
+            {!!item.info&&<Text selectable style={s.note}>{item.info}</Text>}
+            {!!item.detail&&<Pressable accessibilityRole="button" accessibilityLabel="Event details" hitSlop={6}
+              onPress={()=>showActions(v=>v===item.title+index?'':item.title+index)}>
+              <Text selectable={actionRow===item.title+index} style={s.linkText}>{actionRow===item.title+index?item.detail:'Event details'}</Text>
+            </Pressable>}
+            {item.pay!==undefined&&<SalaryLabel value={item.pay}/>}
             {!!item.actions.length && (
               <View style={s.row}>
                 {item.actions.slice(0,actionRow===item.title+index||item.actions.length<=3?undefined:2)
@@ -631,7 +672,7 @@ function Panel({ section }: { section?: Section }) {
               </View>
             )}
           </View>
-        )}
+        );}}
         ListFooterComponent={
           <View style={s.row}>
             {page > 0 && button('Previous', () => go(page - 1))}
@@ -800,14 +841,21 @@ const s = StyleSheet.create({
   list: { padding: 16, paddingBottom: 44, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
   group: {backgroundColor:'white',borderRadius:16,borderWidth:1,borderColor:'#dfebf6',overflow:'hidden'},
-  groupHead: {flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:14,minHeight:58},
+  groupHead: {flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:14,minHeight:68},
   tool: {flexDirection:'row',alignItems:'center',gap:10,minHeight:48,paddingLeft:60,paddingRight:16,borderTopWidth:1,borderTopColor:'#edf3fa'},
   detailToggle: {flexDirection:'row',justifyContent:'center',alignItems:'center',gap:6,minHeight:40},
   hero: { padding: 14, paddingBottom: 4, gap: 3, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
   number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
   card: { backgroundColor: 'white', borderRadius: 16, padding: 15, gap: 9, borderWidth:1, borderColor:'#deebf6' },
-  metricRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',minHeight:72},
+  metricCard:{backgroundColor:'white',borderRadius:16,borderColor:'#deebf6',borderWidth:1,padding:14,flexDirection:'row',alignItems:'center',gap:10,minHeight:68},
+  metricValue:{fontSize:20,fontWeight:'700',color:'#174eb8',maxWidth:'45%'},
+  subtle:{fontSize:12,color:'#526b88'},
+  syncLine:{flexDirection:'row',alignItems:'center',gap:7,paddingLeft:4},
+  dot:{width:7,height:7,borderRadius:4,backgroundColor:'#0d9488'},
+  reload:{width:38,height:36,alignItems:'center',justifyContent:'center',borderRadius:12,backgroundColor:'#e3efff'},
+  failure:{color:'#a5303e',backgroundColor:'#fff0ee'},
+  linkText:{fontSize:13,color:'#1752af',fontWeight:'600',paddingVertical:6},
   status:{fontSize:11,fontWeight:'700',textTransform:'capitalize',borderRadius:9,paddingHorizontal:9,paddingVertical:5,backgroundColor:'#def7f1',color:'#08695e'},
   neutral:{backgroundColor:'#eef3fa',color:'#415675'},
   note: { color: '#475569', fontSize:13, lineHeight: 20 },

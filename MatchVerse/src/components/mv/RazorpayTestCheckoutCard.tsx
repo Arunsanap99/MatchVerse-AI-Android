@@ -61,7 +61,8 @@ export function RazorpayTestCheckoutCard() {
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [orders, setOrders] = useState<TestOrderRow[]>([]);
   const [events, setEvents] = useState<TestEventRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading,setLoading]=useState(true);
+  const [loadFailed,setLoadFailed]=useState(false);
   const [busy, setBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [qrVisible, setQrVisible] = useState(false);
@@ -71,20 +72,27 @@ export function RazorpayTestCheckoutCard() {
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const [plansRes, historyRes] = await Promise.all([
-        razorpayRequest('plans').catch(() => ({ plans: [] })),
-        razorpayRequest('history').catch(() => ({ orders: [], events: [] })),
+        razorpayRequest('plans'),
+        razorpayRequest('history'),
       ]);
       const list: BillingPlan[] = Array.isArray(plansRes.plans) ? plansRes.plans : [];
       setPlans(list);
-      if (!selectedPlanId && list[0]?.id) setSelectedPlanId(list[0].id);
+      setSelectedPlanId(old=>list.some(plan=>plan.id===old)?old:list[0]?.id||'');
       setOrders(Array.isArray(historyRes.orders) ? historyRes.orders : []);
       setEvents(Array.isArray(historyRes.events) ? historyRes.events : []);
+    } catch {
+      setLoadFailed(true);
+      setPlans([]);
+      setSelectedPlanId('');
+      setOrders([]);
+      setEvents([]);
     } finally {
       setLoading(false);
     }
-  }, [selectedPlanId]);
+  }, []);
 
   useEffect(() => {
     const initial=setTimeout(()=>void loadData(),0);
@@ -182,7 +190,7 @@ export function RazorpayTestCheckoutCard() {
     <View style={styles.card}>
       <View style={styles.header}>
         <Text style={styles.title}>Razorpay Test Checkout</Text>
-        <Pressable onPress={() => void loadData()} hitSlop={10} accessibilityRole="button">
+        <Pressable accessibilityLabel="Retry sandbox" disabled={loading} onPress={() => void loadData()} hitSlop={10} accessibilityRole="button">
           <RefreshCw size={16} color={COLORS.blue} />
         </Pressable>
       </View>
@@ -190,12 +198,14 @@ export function RazorpayTestCheckoutCard() {
       <View style={styles.banner}>
         <ShieldAlert size={14} color={COLORS.amberText} />
         <Text style={styles.bannerTxt}>
-          Test Mode active · Live payments & monetization remain disabled.
+          Test payments only. Live payments are disabled.
         </Text>
       </View>
 
       {loading ? <ActivityIndicator color={COLORS.blue} /> : null}
 
+      {loadFailed&&<Text accessibilityRole="alert" style={styles.muted}>Sandbox unavailable. Check access and retry.</Text>}
+      {!loading&&!loadFailed&&<>
       {plans.length > 0 ? (
         <View style={styles.planList}>
           {plans.map((p) => {
@@ -216,10 +226,10 @@ export function RazorpayTestCheckoutCard() {
           })}
         </View>
       ) : (
-        <Text style={styles.muted}>No enabled INR plans found in billing_items.</Text>
+        <Text style={styles.muted}>No test plans are enabled.</Text>
       )}
 
-      <View style={styles.actions}>
+      {!!selectedPlanId&&<View style={styles.actions}>
         <Pressable
           style={[styles.btn, styles.primaryBtn]}
           disabled={busy || !selectedPlanId}
@@ -238,7 +248,7 @@ export function RazorpayTestCheckoutCard() {
           <CreditCard size={15} color={COLORS.blue} />
           <Text style={styles.secondaryTxt}>Standard Order</Text>
         </Pressable>
-      </View>
+      </View>}
 
       {statusMessage ? <Text style={styles.status}>{statusMessage}</Text> : null}
 
@@ -253,6 +263,7 @@ export function RazorpayTestCheckoutCard() {
         ))}
       </View>
 
+      </>}
       <QrPaymentModal
         visible={qrVisible}
         session={qrSession}

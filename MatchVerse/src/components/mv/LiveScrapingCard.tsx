@@ -288,7 +288,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             : `Idle · ${sourceStats.enabled} enabled / ${sourceStats.total} registered`}
           {Number(control.verification_warnings)>0?' / '+control.verification_warnings+' verification warnings':''}
           {control.phase==='partial'&&!failedList.length&&control.completed===control.total?' / Check verification logs':''}
-          {failedList.length ? ` · ${failedList.length} failed` : ''}
+          {failedList.length ? ' / Failed: '+failedList.join(', ') : ''}
         </Text>
 
         {!!recent.length && <>
