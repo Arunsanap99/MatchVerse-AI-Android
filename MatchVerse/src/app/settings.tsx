@@ -1,9 +1,9 @@
 import {PublishedCards} from '@/providers/ConfigProvider';
-import {UpdateCard} from '@/components/mv/UpdateCard';
+import {useAvailableAppUpdate} from '@/components/mv/UpdateCard';
 import { Text } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router } from 'expo-router';
-import { ChevronRight, HelpCircle, Lock, Mail, Shield, User } from 'lucide-react-native';
+import { ChevronRight, Download, HelpCircle, Lock, Mail, Shield, User } from 'lucide-react-native';
 import React, { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, View, Switch } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -16,6 +16,7 @@ import { useAuth } from '@/providers/AuthProvider';
 export default function AccountSettingsScreen() {
   const { signOut, profile, user } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
+  const { release: availableUpdate } = useAvailableAppUpdate();
 
   const [prefs, update] = useState<Record<string, boolean>>();
   const [pending, busy] = useState(false);
@@ -160,13 +161,29 @@ export default function AccountSettingsScreen() {
           </Pressable>
         </View>
 
+        <View style={styles.card}>
+          <Text style={styles.groupTitle}>App Updates</Text>
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.row, { borderBottomWidth: 0 }]}
+            onPress={() => router.push('/app-update' as import('expo-router').Href)}
+          >
+            <Download size={16} color={availableUpdate ? COLORS.blue : COLORS.slateDark} />
+            <Text style={styles.rowLbl}>Check &amp; install updates</Text>
+            <StatusPill
+              label={availableUpdate ? `v${availableUpdate.version}` : 'Up to date'}
+              tone={availableUpdate ? 'blue' : 'green'}
+            />
+            <ChevronRight size={15} color={COLORS.slateText} />
+          </Pressable>
+        </View>
+
         <PrimaryButton
           title={signingOut ? 'Signing Out...' : 'Sign Out'}
           variant="danger"
           onPress={handleSignOut}
         />
         <Text style={styles.version}>MatchVerse {VERSION}</Text>
-<UpdateCard />
       </ScrollView>
     </SafeAreaView>
   );

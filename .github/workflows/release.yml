@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Release type (ota, apk, or apk-validate)"
+        description: "Release type (ota, apk, apk-validate, or register-existing)"
         required: true
         type: choice
         options:
           - ota
           - apk
           - apk-validate
+          - register-existing
       message:
         description: "Release notes / OTA update message"
         required: true
@@ -23,6 +24,14 @@ on:
         description: "Minimum supported versionCode (defaults to 15, capped at new versionCode)"
         required: false
         type: string
+      notify:
+        description: "For register-existing: send push notifications after activation (default false)"
+        required: false
+        type: choice
+        default: "false"
+        options:
+          - "false"
+          - "true"
 
 permissions:
   contents: read
@@ -247,6 +256,30 @@ jobs:
           echo "version_code=$NEXT_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name_target=$VERSION_NAME_TARGET" >> "$GITHUB_OUTPUT"
           echo "Allocated persistent monotonic versionCode=$NEXT_CODE versionName=$VERSION_NAME_TARGET (run_number=$GITHUB_RUN_NUMBER, prev_published=${PREV_CODE:-none})"
+      - name: Preflight release API authentication (fail fast before build)
+        if: github.event.inputs.mode == 'apk'
+        env:
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ADMIN_API_URL" ] || [ -z "$ADMIN_TOKEN" ]; then
+            echo "::error::Missing MATCHVERSE_API_URL or ADMIN_RELEASE_TOKEN secret"
+            exit 1
+          fi
+          CODE=$(curl -sS -o /tmp/auth_check.txt -w "%{http_code}" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" \
+            "${ADMIN_API_URL%/}/api/v1/admin/releases/auth-check" || echo "000")
+          echo "Release auth preflight HTTP status: $CODE"
+          if [ "$CODE" = "200" ]; then
+            echo "Release token authentication verified."
+          elif [ "$CODE" = "404" ]; then
+            echo "::warning::Backend does not expose /api/v1/admin/releases/auth-check yet; deploy latest backend before production release."
+          else
+            cat /tmp/auth_check.txt || true
+            echo "::error::Release auth preflight failed (HTTP $CODE) — aborting BEFORE compiling APK or creating GitHub release."
+            exit 1
+          fi
       - name: Materialize Firebase Android client config (temporary)
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
@@ -484,23 +517,116 @@ jobs:
           if [ -n "$ADMIN_API_URL" ] && [ -n "$ADMIN_TOKEN" ]; then
             MIN_CODE="${MIN_CODE_INPUT:-15}"
             if [ "$MIN_CODE" -gt "$VERSION_CODE" ]; then MIN_CODE="$VERSION_CODE"; fi
-            PAYLOAD=$(node -e "console.log(JSON.stringify({version:process.argv[1],code:Number(process.argv[2]),minimum:Number(process.argv[3]),url:process.argv[4],sha256:process.argv[5],notes:process.argv[6]}))" \
-              "$VERSION_NAME" "$VERSION_CODE" "$MIN_CODE" "$IMMUTABLE_URL" "$SHA256" "$NOTES")
-            HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
-              -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases" \
-              -H "Authorization: Bearer $ADMIN_TOKEN" \
-              -H "Content-Type: application/json" \
-              -d "$PAYLOAD")
-            echo "Release API status: $HTTP_CODE"
-            if [ "$HTTP_CODE" != "201" ] && [ "$HTTP_CODE" != "409" ]; then
-              cat /tmp/rel_resp.txt
-              exit 1
-            fi
+            APK_BYTES=$(stat -c%s MatchVerse-arm64.apk)
+            PAYLOAD=$(node -e "console.log(JSON.stringify({version:process.argv[1],code:Number(process.argv[2]),minimum:Number(process.argv[3]),url:process.argv[4],sha256:process.argv[5],notes:process.argv[6],sizeBytes:Number(process.argv[7]),runtimeVersion:process.argv[8]}))" \
+              "$VERSION_NAME" "$VERSION_CODE" "$MIN_CODE" "$IMMUTABLE_URL" "$SHA256" "$NOTES" "$APK_BYTES" "$RUNTIME_VERSION")
+            OK=0
+            for attempt in 1 2 3; do
+              HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
+                -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/publish" \
+                -H "Authorization: Bearer $ADMIN_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d "$PAYLOAD" || echo "000")
+              echo "Release auto-publish attempt $attempt status: $HTTP_CODE"
+              if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+                OK=1
+                break
+              fi
+              if [ "$HTTP_CODE" = "400" ] || [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ] || [ "$HTTP_CODE" = "409" ]; then
+                break
+              fi
+              sleep $((attempt * 3))
+            done
+            cat /tmp/rel_resp.txt || true
+            if [ "$OK" != "1" ]; then exit 1; fi
           else
-            echo "Skipping mv_releases auto-registration (MATCHVERSE_API_URL / ADMIN_RELEASE_TOKEN not configured)."
+            echo "::error::Missing MATCHVERSE_API_URL / ADMIN_RELEASE_TOKEN for automatic release activation."
+            exit 1
           fi
       - name: Clean up temporary secrets & build artifacts
         if: always()
         run: |
-          rm -f google-services.json certs.txt MatchVerse-arm64.apk /tmp/rel_resp.txt
+          rm -f google-services.json certs.txt MatchVerse-arm64.apk /tmp/rel_resp.txt /tmp/auth_check.txt
           rm -f "$RUNNER_TEMP/matchverse-release.jks"
+
+  register-existing:
+    if: github.event.inputs.mode == 'register-existing'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Recover & register existing GitHub release draft in mv_releases (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MIN_CODE_INPUT: ${{ inputs.minimum_code }}
+          NOTIFY: ${{ inputs.notify }}
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then echo "::error::Existing release tag is required (e.g. v1.0.19)"; exit 1; fi
+          if [ -z "$ADMIN_API_URL" ] || [ -z "$ADMIN_TOKEN" ]; then echo "::error::Missing MATCHVERSE_API_URL or ADMIN_RELEASE_TOKEN"; exit 1; fi
+
+          AUTH_CODE=$(curl -sS -o /tmp/auth_check.txt -w "%{http_code}" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" \
+            "${ADMIN_API_URL%/}/api/v1/admin/releases/auth-check" || echo "000")
+          echo "Release auth preflight HTTP status: $AUTH_CODE"
+          if [ "$AUTH_CODE" != "200" ] && [ "$AUTH_CODE" != "404" ]; then
+            cat /tmp/auth_check.txt || true
+            exit 1
+          fi
+
+          gh release view "$TAG" --repo "${{ github.repository }}" --json tagName,body,assets > /tmp/existing_rel.json
+          PAYLOAD=$(node -e "
+            const fs = require('fs');
+            const r = JSON.parse(fs.readFileSync('/tmp/existing_rel.json', 'utf8'));
+            const body = r.body || '';
+            const codeMatch = body.match(/versionCode:\s*(\d+)/);
+            const shaMatch = body.match(/SHA-256:\s*\`?([a-f0-9]{64})\`?/i);
+            const asset = (r.assets || []).find(a => a.name === 'MatchVerse-arm64.apk');
+            if (!codeMatch || !shaMatch || !asset?.url) {
+              console.error('Could not extract versionCode, SHA-256, or MatchVerse-arm64.apk from release');
+              process.exit(1);
+            }
+            const code = Number(codeMatch[1]);
+            const rvMatch = body.match(/runtimeVersion:\s*\`?([a-f0-9]{40})\`?/i);
+            const minInput = Number(process.env.MIN_CODE_INPUT || 15);
+            const minimum = Math.min(Math.max(1, minInput), code);
+            const notes = body.split(/\n\nversionCode:/)[0].trim() || ('Release ' + r.tagName);
+            const version = r.tagName.replace(/^v/, '');
+            console.log(JSON.stringify({
+              version,
+              code,
+              minimum,
+              url: asset.url,
+              sha256: shaMatch[1].toLowerCase(),
+              notes,
+              ...(asset.size ? { sizeBytes: Number(asset.size) } : {}),
+              ...(rvMatch ? { runtimeVersion: rvMatch[1].toLowerCase() } : {}),
+            }));
+          ")
+          NOTIFY_QS="false"
+          if [ "${NOTIFY:-false}" = "true" ]; then NOTIFY_QS="true"; fi
+          OK=0
+          for attempt in 1 2 3; do
+            HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
+              -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/publish?notify=$NOTIFY_QS" \
+              -H "Authorization: Bearer $ADMIN_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD" || echo "000")
+            echo "Recovery API attempt $attempt status: $HTTP_CODE"
+            if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+              OK=1
+              break
+            fi
+            if [ "$HTTP_CODE" = "400" ] || [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ] || [ "$HTTP_CODE" = "409" ]; then
+              break
+            fi
+            sleep $((attempt * 3))
+          done
+          cat /tmp/rel_resp.txt || true
+          if [ "$OK" != "1" ]; then exit 1; fi
+      - name: Clean up temp files
+        if: always()
+        run: rm -f /tmp/auth_check.txt /tmp/existing_rel.json /tmp/rel_resp.txt

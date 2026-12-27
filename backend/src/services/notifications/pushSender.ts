@@ -274,7 +274,13 @@ export async function drain() {
             title: n.title,
             body: n.body,
             sound: 'default',
-            data: { kind: n.kind, jobId: n.job_id },
+            data: n.dedup_key?.startsWith('app_update:')
+              ? {
+                  kind: 'app_update',
+                  releaseCode: Number(n.dedup_key.split(':')[2]) || undefined,
+                  url: '/app-update',
+                }
+              : { kind: n.kind, jobId: n.job_id },
           },
         ]),
         signal: AbortSignal.timeout(10000),
@@ -402,6 +408,230 @@ export async function runAlertStages(stages: Record<string, () => Promise<unknow
   }
   return failed;
 }
+export interface AppUpdateReleaseInfo {
+  code: number;
+  version: string;
+  minimum: number;
+  notes: string;
+  url: string;
+  sha256: string;
+  size_bytes?: number | null;
+  runtime_version?: string | null;
+}
+
+export interface AppUpdatePushResult {
+  eligible: number;
+  sent: number;
+  skippedDuplicate: number;
+  unregistered: number;
+  failed: number;
+}
+
+export interface AppUpdateDeviceRow {
+  id: string;
+  user_id: string;
+  push_token: string;
+  platform: string;
+  enabled: boolean;
+  app_version_code?: number | null;
+}
+
+export interface AppUpdatePushDeps {
+  listAndroidDevices?: () => Promise<AppUpdateDeviceRow[]>;
+  hasBeenSent?: (releaseCode: number, deviceId: string) => Promise<boolean>;
+  recordPush?: (releaseCode: number, device: AppUpdateDeviceRow, status: 'sent' | 'unregistered' | 'failed' | 'skipped', ticket?: string) => Promise<void>;
+  disableDevice?: (deviceId: string) => Promise<void>;
+  createInAppNotification?: (release: AppUpdateReleaseInfo, userId: string) => Promise<boolean>;
+  markNotified?: (releaseCode: number) => Promise<void>;
+  fetchFn?: typeof fetch;
+}
+
+export async function dispatchAppUpdatePush(
+  release: AppUpdateReleaseInfo,
+  deps: AppUpdatePushDeps = {},
+): Promise<AppUpdatePushResult> {
+  const result: AppUpdatePushResult = { eligible: 0, sent: 0, skippedDuplicate: 0, unregistered: 0, failed: 0 };
+  const db = getSupabaseAdminClient();
+  const fetchFn = deps.fetchFn ?? fetch;
+
+  const listDevices =
+    deps.listAndroidDevices ??
+    (async () => {
+      if (!db) return [];
+      const rows: AppUpdateDeviceRow[] = [];
+      for (let offset = 0; ; offset += 250) {
+        const q = await db
+          .from('user_devices')
+          .select('id,user_id,push_token,platform,enabled,app_version_code')
+          .eq('enabled', true)
+          .eq('platform', 'android')
+          .order('id')
+          .range(offset, offset + 249);
+        let pageData: AppUpdateDeviceRow[] | null = q.data as AppUpdateDeviceRow[] | null;
+        if (q.error && /app_version_code/i.test(q.error.message || '')) {
+          const fallback = await db
+            .from('user_devices')
+            .select('id,user_id,push_token,platform,enabled')
+            .eq('enabled', true)
+            .eq('platform', 'android')
+            .order('id')
+            .range(offset, offset + 249);
+          if (fallback.error) throw fallback.error;
+          pageData = fallback.data as AppUpdateDeviceRow[] | null;
+        } else if (q.error) {
+          throw q.error;
+        }
+        rows.push(...(pageData || []));
+        if (!pageData || pageData.length < 250) break;
+      }
+      return rows;
+    });
+
+  const hasBeenSent =
+    deps.hasBeenSent ??
+    (async (releaseCode, deviceId) => {
+      if (!db) return false;
+      const r = await db
+        .from('mv_release_push_log')
+        .select('status')
+        .eq('release_code', releaseCode)
+        .eq('device_id', deviceId)
+        .maybeSingle();
+      if (r.error) return false;
+      return Boolean(r.data && r.data.status !== 'failed');
+    });
+
+  const recordPush =
+    deps.recordPush ??
+    (async (releaseCode, device, status, ticket) => {
+      if (!db) return;
+      await db
+        .from('mv_release_push_log')
+        .upsert(
+          {
+            release_code: releaseCode,
+            device_id: device.id,
+            user_id: device.user_id,
+            status,
+            ticket: ticket ?? null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'release_code,device_id' },
+        )
+        .then(() => undefined, () => undefined);
+    });
+
+  const disableDevice =
+    deps.disableDevice ??
+    (async (deviceId) => {
+      if (!db) return;
+      await db.from('user_devices').update({ enabled: false }).eq('id', deviceId);
+    });
+
+  const createInApp =
+    deps.createInAppNotification ??
+    (async (rel, userId) => {
+      if (!db) return false;
+      const dedupKey = `app_update:${userId}:${rel.code}`;
+      const { error } = await db.from('notifications').insert({
+        user_id: userId,
+        title: `MatchVerse ${rel.version} is available`,
+        body: rel.notes.slice(0, 180),
+        kind: 'system',
+        dedup_key: dedupKey,
+        read: false,
+      });
+      if (error?.code === '23505') return false;
+      if (error) return false;
+      return true;
+    });
+
+  const devices = await listDevices();
+  const seenUsers = new Set<string>();
+  for (const d of devices) {
+    if (!d.enabled || d.platform !== 'android') continue;
+    // Skip devices already running the target or newer APK version
+    if (typeof d.app_version_code === 'number' && d.app_version_code >= release.code) continue;
+    if (!/^Expo(nent)?PushToken\[[a-zA-Z0-9_-]+\]$/.test(d.push_token)) {
+      await recordPush(release.code, d, 'skipped');
+      continue;
+    }
+    result.eligible++;
+    if (await hasBeenSent(release.code, d.id)) {
+      result.skippedDuplicate++;
+      continue;
+    }
+    // Create one in-app notification per eligible user (dedup_key guarantees uniqueness across retries/devices)
+    if (!seenUsers.has(d.user_id)) {
+      seenUsers.add(d.user_id);
+      await createInApp(release, d.user_id);
+    }
+
+    let sent = false;
+    let unregistered = false;
+    let ticketId: string | undefined;
+    for (let attempt = 1; attempt <= 3 && !sent && !unregistered; attempt++) {
+      try {
+        const resp = await fetchFn(EXPO_PUSH_URL, {
+          method: 'POST',
+          headers: expoHeaders(),
+          body: JSON.stringify([
+            {
+              to: d.push_token,
+              channelId: 'default',
+              title: `MatchVerse ${release.version} is available`,
+              body: release.notes.slice(0, 180),
+              sound: 'default',
+              data: {
+                kind: 'app_update',
+                releaseCode: release.code,
+                version: release.version,
+                url: '/app-update',
+              },
+            },
+          ]),
+          signal: AbortSignal.timeout(10000),
+        });
+        const ticket = resp.ok
+          ? ((await resp.json()) as { data?: { status: string; id?: string; details?: { error?: string } }[] })
+              .data?.[0]
+          : null;
+        if (ticket?.status === 'ok') {
+          sent = true;
+          ticketId = ticket.id;
+        } else if (ticket?.details?.error === 'DeviceNotRegistered') {
+          unregistered = true;
+        }
+      } catch {
+        // bounded retry
+      }
+    }
+
+    if (sent) {
+      result.sent++;
+      await recordPush(release.code, d, 'sent', ticketId);
+    } else if (unregistered) {
+      result.unregistered++;
+      await disableDevice(d.id);
+      await recordPush(release.code, d, 'unregistered');
+    } else {
+      result.failed++;
+      await recordPush(release.code, d, 'failed');
+    }
+  }
+
+  if (deps.markNotified) {
+    await deps.markNotified(release.code);
+  } else if (db && result.sent > 0) {
+    await db
+      .from('mv_releases')
+      .update({ notified_at: new Date().toISOString() })
+      .eq('code', release.code)
+      .then(() => undefined, () => undefined);
+  }
+  return result;
+}
+
 export function startAlerts() {
   let busy = false,
     last = 0;

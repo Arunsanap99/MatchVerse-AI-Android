@@ -19,7 +19,6 @@ export const sections = [
   ['notifications', 'Notifications', 'content', 'Content & Marketing'],
   ['content', 'Companies & content', 'content', 'Recruitment'],
   ['promotions', 'Promotions', 'content', 'Content & Marketing'],
-  ['updates', 'APK updates', 'releases', 'App Management'],
   ['payments', 'Test payments', 'transactions', 'Plans & Monetization'],
   ['subscriptions', 'Subscriptions', 'billing', 'Plans & Monetization'],
   ['coupons', 'Coupons & offers', 'billing', 'Plans & Monetization'],
@@ -821,30 +820,6 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       );
     }
 
-  }
-  if (key === 'updates') {
-    const r = await request('releases');
-    add(
-      'Android releases',
-      'Drafts only. No APK or OTA will be published.',
-      btn('Save APK draft', 'releases', 'POST', {}, [
-        'version',
-        'code',
-        'minimum',
-        'url',
-        'sha256',
-        'notes',
-      ]),
-    );
-    for (const a of r.items) {
-      let host = '';
-      try { host = a.url ? new URL(a.url).hostname : ''; } catch { host = ''; }
-      add(
-        a.version,
-        line('Code ' + a.code, a.minimum ? 'Min ' + a.minimum : '', a.enabled ? 'Available' : 'Draft', host, a.created_at ? when(a.created_at) : '', a.notes),
-        btn(a.enabled ? 'Unpublish' : 'Publish', 'releases/' + a.code, 'PATCH', { enabled: !a.enabled }),
-      );
-    }
   }
   if (key === 'health') {
     const r = await request('diagnostics');

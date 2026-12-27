@@ -3,6 +3,7 @@ import {BOARDS_VERSION} from '../services/ingestion/urlVerifier.js';
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
+import { isReleaseTokenConfigured } from './admin.routes.js';
 
 export const healthRouter = Router();
 
@@ -22,6 +23,7 @@ healthRouter.get('/', (_req, res) => {
     boardsVersion: BOARDS_VERSION,
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
+    releaseAuthConfigured: isReleaseTokenConfigured(),
     supabaseHost,
     pubKeyFormatOk:
       env.SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_') ||

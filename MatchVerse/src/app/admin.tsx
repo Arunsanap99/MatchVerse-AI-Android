@@ -18,7 +18,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, Download, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
+import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
@@ -41,10 +41,10 @@ import {
 const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs: Briefcase,
   sources: Database, live: Terminal, automation: Clock, users: Users, roles: KeyRound,
   tickets: LifeBuoy, ai: Brain, notifications: Bell, content: Building2, promotions: Megaphone,
-  updates: Download, payments: CreditCard, subscriptions: Layers, coupons: Ticket,
+  payments: CreditCard, subscriptions: Layers, coupons: Ticket,
   security: Lock, audit: History, settings: Settings };
 const searchTerms:Partial<Record<Section,string>>={
-  promotions:'offers campaigns banners home',subscriptions:'plans membership grants trials',automation:'schedule cron frequency',live:'terminal scan worker logs hiredoor',settings:'feature controls maintenance limits',audit:'events history errors',health:'diagnostics smtp database',tickets:'help replies',ai:'resume articles providers',updates:'version release',payments:'sandbox checkout razorpay',
+  promotions:'offers campaigns banners home',subscriptions:'plans membership grants trials',automation:'schedule cron frequency',live:'terminal scan worker logs hiredoor',settings:'feature controls maintenance limits',audit:'events history errors',health:'diagnostics smtp database',tickets:'help replies',ai:'resume articles providers',payments:'sandbox checkout razorpay',
 };
 function matchesTool(t:typeof sections[number],q:string){
   return [t[1],t[3],searchTerms[t[0]]].join(' ').toLowerCase().includes(q.trim().toLowerCase());
