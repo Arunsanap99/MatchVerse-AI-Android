@@ -522,7 +522,13 @@ export async function fetchJoinComBoard(
       body: JSON.stringify({
         query:
           'query PublicJobsList($input: PublicJobsQueryInput!) { publicJobs(input: $input) { items { id idParam title createdAt workplaceType remoteType city { cityName countryName } category { name } employmentType { name } } pageInfo { pageCount rowCount } } }',
-        variables: { input: { companyId, page: 1, pageSize: 50 } },
+        variables: {
+          input: {
+            companyId,
+            paginationPage: { page: 1, pageSize: 50 },
+            sort: [{ name: 'title', direction: 'ASC' }, { name: 'id', direction: 'ASC' }],
+          },
+        },
       }),
       signal: AbortSignal.timeout(15_000),
     });
