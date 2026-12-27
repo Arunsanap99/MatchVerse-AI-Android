@@ -1,5 +1,6 @@
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { ScanSummary } from '@/components/mv/ScanSummary';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -28,7 +29,7 @@ import {
   isAdminApiConfigured,
   request,
   loadSection,
-  clearAdminReads,
+  clearAdminReads, invalidateAdminReads,
   execute,
   visible,
   type Action,
@@ -41,9 +42,14 @@ const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs
   updates: Download, payments: CreditCard, subscriptions: Layers, coupons: Ticket,
   security: Lock, audit: History, settings: Settings };
 const filters: Record<string, string[]> = {
+  users:['candidate','admin'],
   jobs: ['published', 'hidden', 'draft', 'expired'],
   sources: ['operational', 'ready', 'failed', 'disabled', 'blocked'],
   tickets: ['open', 'in_progress', 'resolved'],
+};
+const choices:Record<string,string[]>={
+  cadence:['monthly','yearly','promotional'],access:['free','disabled'],audience:['test','selected','public'],
+  eligibility:['any','first'],discount:['percent','fixed'],placement:['plans','home','profile','matches'],
 };
 const button = (text: string, press: () => void, selected = false) => (
   <Pressable key={text} accessibilityRole="button" style={[s.button, selected && s.selected]} onPress={press}>
@@ -164,7 +170,7 @@ function Panel({ section }: { section?: Section }) {
     },
     [section, page, term, days, filter],
   );
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     const initial=setTimeout(()=>void refresh(),0);
     const timer =
       !section || section === 'live' || section === 'overview' || section === 'automation'
@@ -178,46 +184,48 @@ function Panel({ section }: { section?: Section }) {
     return () => {
       clearTimeout(initial);
       if (timer) clearInterval(timer);
+      serial.current++;
     };
-  }, [refresh, section]);
+  }, [refresh, section]));
 
   // Auto-reconnect when disconnected (if HTTPS endpoint is configured)
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!error || !isAdminApiConfigured) return;
     const retry = setInterval(() => {
-      if (!lock.current) void refresh(true);
+      if (!lock.current && AppState.currentState==='active') void refresh(true);
     }, 15000);
     return () => clearInterval(retry);
-  }, [error, refresh]);
+  }, [error, refresh]));
 
-  // Supabase Realtime sync across jobs, users, tickets, scans
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!isSupabaseConfigured) return;
-    const sb = getSupabaseClient();
-    const channel = sb
-      .channel('mv-admin-realtime-' + (section || 'hub'))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_control' }, () => {
-        if (!section || ['live', 'automation', 'overview', 'health'].includes(section)) void refresh(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'scan_runs' }, () => {
-        if (!section || ['live', 'automation', 'overview', 'reports'].includes(section)) void refresh(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, () => {
-        if (!section || ['jobs', 'overview', 'reports'].includes(section)) void refresh(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, () => {
-        if (!section || ['tickets', 'overview', 'reports'].includes(section)) void refresh(true);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-        if (!section || ['users', 'overview', 'reports'].includes(section)) void refresh(true);
-      })
-      .subscribe((status) => {
-        setRtLive(status === 'SUBSCRIBED');
-      });
-    return () => {
-      void sb.removeChannel(channel);
+    const sb=getSupabaseClient();
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    let current=true;
+    const invalidate=(...keys:string[])=>{
+      invalidateAdminReads(...keys);
+      if (pending || !current) return;
+      pending=setTimeout(()=>{
+        pending=undefined;
+        if (current && !lock.current && AppState.currentState==='active') void refresh(true);
+      },500);
     };
-  }, [section, refresh]);
+    const channel=sb.channel('mv-admin-realtime-'+(section||'hub'));
+    const listen=(table:string,...paths:string[])=>channel.on('postgres_changes',{event:'*',schema:'public',table},()=>invalidate(...paths));
+    if (!section || ['live','automation','overview','reports','health','sources'].includes(section)) {
+      listen('scan_control','scans/control','cron','overview');
+      listen('scan_runs','scans','catalog','sources','reports','overview');
+    }
+    if (!section || ['jobs','overview','reports'].includes(section)) listen('jobs','overview','jobs','reports');
+    if (!section || ['tickets','overview','reports'].includes(section)) listen('support_tickets','support','overview','reports');
+    if (!section || ['users','overview','reports'].includes(section)) listen('profiles','users','overview','reports');
+    if (!section || ['promotions','notifications','content','overview'].includes(section)) listen('promotions','content','overview');
+    if (!section || ['subscriptions','coupons','payments','overview'].includes(section)) listen('billing_items','billing','overview');
+    if (!section || ['automation','live','health','overview'].includes(section)) listen('cron_schedules','cron','overview');
+    channel.subscribe(status=>{if(current)setRtLive(status==='SUBSCRIBED')});
+    const foreground=AppState.addEventListener('change',state=>{if(state==='active')invalidate('overview','scans/control')});
+    return ()=>{current=false;clearTimeout(pending);foreground.remove();void sb.removeChannel(channel)};
+  },[section,refresh]));
   const refreshScans = useCallback(() => void refresh(true), [refresh]);
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
@@ -271,6 +279,18 @@ function Panel({ section }: { section?: Section }) {
     }
   }
   function open(a: Action, r: Row) {
+    if(a.method==='GET'&&a.route.endsWith('/details')){
+      void request(a.route).then(j=>{
+        const body=[j.company_name,j.companies?.industry,j.location,j.remote?'Remote':null,j.employment_type,
+          'Pay: '+(j.salary_text||'Not disclosed'),'Experience: '+(j.experience_level||[j.min_years,j.max_years].filter(x=>x!=null).join(' - ')||'Not disclosed'),
+          'Skills: '+(j.skills?.join(', ')||'Not disclosed'),
+          'Posted: '+(j.posted_at?new Date(j.posted_at).toLocaleDateString():'Not disclosed'),
+          'Deadline: '+(j.expires_at?new Date(j.expires_at).toLocaleDateString():'Not disclosed'),
+          j.source_id,j.apply_url,j.description_text||'No description disclosed'].filter(Boolean).join('\n');
+        setStatusDialog({title:r.title,body});
+      }).catch(()=>setStatusDialog({title:'Details unavailable',body:'Please try again.',isError:true}));
+      return;
+    }
     if (a.fields) {
       edit({ ...a, label: a.label+' - '+r.title, body: { ...a.body } });
       form(Object.fromEntries(a.fields.map((k) => [k, String(a.body?.[k] ?? '')])));
@@ -278,7 +298,7 @@ function Panel({ section }: { section?: Section }) {
   }
   const common = (
     <>
-      <View style={s.row}>
+      {(!section || ['sources','jobs','users','tickets','audit','content','subscriptions','coupons','promotions'].includes(section)) && <View style={s.row}>
         <TextInput
           style={[s.input, { flex: 1 }]}
           value={query}
@@ -288,7 +308,7 @@ function Panel({ section }: { section?: Section }) {
               : section === 'jobs'
                 ? 'Search jobs by title or company...'
                 : section === 'sources'
-                  ? 'Search all 126 job sources...'
+                  ? 'Search job sources...'
                   : section === 'tickets'
                     ? 'Search support tickets...'
                     : section === 'audit'
@@ -321,7 +341,7 @@ function Panel({ section }: { section?: Section }) {
         <Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); void refresh(); }}>
           <RefreshCw size={19} color="#2563eb" />
         </Pressable>
-      </View>
+      </View>}
       {!!error && (
         <Text accessibilityRole="alert" style={s.error}>
           {error}
@@ -479,8 +499,8 @@ function Panel({ section }: { section?: Section }) {
                             style={[s.tile, { flex: 1 }]}
                             onPress={() => router.push(('/admin/' + key) as never)}
                           >
-                            <View style={[s.glyph, group === 'Hiring' && { backgroundColor: '#daf7f0' }]}>
-                              <Icon size={18} color={group === 'Hiring' ? '#077669' : '#225bb8'} />
+                            <View style={[s.glyph, group === 'Recruitment' && { backgroundColor: '#daf7f0' }]}>
+                              <Icon size={18} color={group === 'Recruitment' ? '#077669' : '#225bb8'} />
                             </View>
                             <View style={{ flex: 1, gap: 2 }}>
                               <Text style={{ color: '#0f172a', fontWeight: '700', fontSize: 13 }} numberOfLines={2}>
@@ -505,6 +525,7 @@ function Panel({ section }: { section?: Section }) {
   return (
     <>
       <FlatList
+        initialNumToRender={8} maxToRenderPerBatch={8} windowSize={7}
         data={rows}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
@@ -619,10 +640,10 @@ function Panel({ section }: { section?: Section }) {
             keyboardShouldPersistTaps="handled"
           >
             <Text style={s.title}>{action?.label}</Text>
-            {action?.fields?.map((k) => (
+            {action?.fields?.filter(k=>k!=='targets'||values.audience==='selected').map((k) => (
               <View key={k} style={{ gap: 6 }}>
                 <Text style={s.note}>
-                  {k === 'intervalMinutes' ? 'Minimum minutes between scheduled scans' : k.replace(/_/g, ' ')}
+                  {({identifier:'Unique ID (lowercase)',targets:'Selected account IDs (comma separated)',price:'Test price in paise',original:'Original price in paise',dailyLimit:'Daily requests (0 = unlimited)',trialDays:'Trial days',perUser:'Limit per account',intervalMinutes:'Minimum minutes between scheduled scans',plan:'Plan ID',minimum:action.kind==='configuration'?'Minimum in paise':'Minimum version code'} as Record<string,string>)[k]||k.replace(/_/g,' ')}
                   {k === 'intervalMinutes' && ' (0 uses the global schedule, or enter 30 to 10080)'}
                   {k.endsWith('_at')
                     ? ' (Pick preset or YYYY-MM-DD HH:mm)'
@@ -632,6 +653,17 @@ function Panel({ section }: { section?: Section }) {
                 </Text>
                 {k.endsWith('_at') && (
                   <View style={s.row}>
+                    {button('Choose date and time',()=>{
+                      const initial=new Date(values[k]||Date.now());
+                      DateTimePickerAndroid.open({mode:'date',value:Number.isNaN(initial.getTime())?new Date():initial,onChange:(event,date)=>{
+                        if(event.type!=='set'||!date)return;
+                        DateTimePickerAndroid.open({mode:'time',value:date,onChange:(event,time)=>{
+                          if(event.type!=='set'||!time)return;
+                          date.setHours(time.getHours(),time.getMinutes(),0,0);
+                          form(old=>({...old,[k]:date.toISOString()}));
+                        }});
+                      }});
+                    })}
                     {[
                       ['Now', 0],
                       ['+7d', 7],
@@ -652,7 +684,7 @@ function Panel({ section }: { section?: Section }) {
                     ))}
                   </View>
                 )}
-                <TextInput
+                {choices[k]?<View style={s.row}>{choices[k].filter(v=>v!=='public'||action.body?.key?.startsWith('feature:')).map(v=>button(v==='disabled'&&action.body?.key==='feature:maintenance'?'Pause supported features':v,()=>form(old=>({...old,[k]:v})),values[k]===v))}</View>:<TextInput
                   style={s.input}
                   placeholder={
                     k.endsWith('_at')
@@ -665,15 +697,24 @@ function Panel({ section }: { section?: Section }) {
                             ? 'https://...'
                             : 'Enter ' + k.replace(/_/g, ' ')
                   }
+                  keyboardType={/^(minutes|intervalMinutes|hour_ist|minute_ist|interval_minutes|duration|price|original|value|dailyLimit|perUser|total|trialDays|amount_minor|discount_percent|trial_days|minimum)$/.test(k) ? "number-pad" : "default"}
                   autoCapitalize="none"
                   autoCorrect={false}
                   secureTextEntry={action.secret}
                   multiline={!action.secret && ['body', 'answer', 'descriptionText', 'notes'].includes(k)}
                   value={values[k]}
                   onChangeText={(v) => form((old) => ({ ...old, [k]: v }))}
-                />
+                />}
               </View>
             ))}
+            {action?.kind==='configuration'&&<View style={s.card}>
+              <Text style={s.title}>{values.name||'Preview'}</Text>
+              {!!values.badge&&<Text style={{color:'#08776c'}}>{values.badge}</Text>}
+              {!!values.description&&<Text style={s.note}>{values.description}</Text>}
+              {values.price!==undefined&&<Text style={s.note}>INR {(Number(values.price)/100).toFixed(2)} / {values.cadence}</Text>}
+              {!!values.benefits&&<Text style={s.note}>{values.benefits}</Text>}
+              <Text style={s.note}>Draft only. Publish separately after review.</Text>
+            </View>}
             {saving ? (
               <ActivityIndicator />
             ) : (
@@ -715,7 +756,7 @@ function Panel({ section }: { section?: Section }) {
         <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'center', padding: 24 }}>
           <View style={s.card}>
             <Text style={[s.title, statusDialog?.isError && { color: '#991b1b' }]}>{statusDialog?.title}</Text>
-            <Text style={s.note}>{statusDialog?.body}</Text>
+            <ScrollView style={{maxHeight:350}}><Text selectable style={s.note}>{statusDialog?.body}</Text></ScrollView>
             {button('OK', () => setStatusDialog(null), true)}
           </View>
         </View>
