@@ -1,11 +1,11 @@
 :root {
   --mv-navy: #0f172a;
-  --mv-blue: #2563eb;
-  --mv-blue-soft: #eff6ff;
+  --mv-blue: #096c62;
+  --mv-blue-soft: #e4f3ef;
   --mv-teal: #0d9488;
-  --mv-canvas: #f8fafc;
+  --mv-canvas: #f3f5f2;
   --mv-surface: #ffffff;
-  --mv-border: #e2e8f0;
+  --mv-border: #d6dfda;
   --mv-text: #0f172a;
   --mv-muted: #64748b;
   --mv-danger: #dc2626;
@@ -387,3 +387,41 @@ button:focus-visible,a:focus-visible{outline:3px solid #14b8a6;outline-offset:2p
 .moderation-stops {display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px}
 .moderation-stops button {border:0;background:transparent;color:#475569;padding:5px 3px}
 .moderation-stops button[aria-pressed=true] {background:#d5f4ec;color:#075c55;border-radius:5px;font-weight:700}
+
+/* Administration workspace */
+.sidebar { background:#142f32;color:#f4faf7;border:0;padding:24px 16px;gap:28px }
+.sidebar .brand-row {color:white;letter-spacing:-.04em}
+.brand-mark {background:#bce9b0;color:#163d31;border-radius:9px}
+.nav-group {display:grid;gap:3px}
+.nav-group + .nav-group {margin-top:18px}
+.nav-group h2 {margin:0 12px 5px;font:650 11px/1.5 system-ui;letter-spacing:.08em;text-transform:uppercase;color:#b2cdc6}
+.nav-item {min-height:43px;color:#deebe6;line-height:1.35}
+.nav-item:hover,.sidebar .menu-btn:hover {background:#244649}
+.nav-item.active {background:#c6ecc1;color:#16392e}
+.sidebar .muted,.sidebar .btn-ghost,.sidebar .menu-btn {color:#deebe6}
+.sidebar .btn-ghost,.sidebar .menu-btn {border-color:#537174}
+.topbar {min-height:76px;height:auto;background:var(--mv-canvas);padding-block:12px}
+.topbar h1 {font-size:clamp(20px,2.4vw,30px)!important;letter-spacing:-.045em;line-height:1.15}
+.topbar .pill {gap:5px;padding:6px 10px;background:#e1eee4;color:#28583c}
+.content {padding-block:24px}
+.card,.login-card {border-radius:12px;box-shadow:0 2px 6px #162e2710}
+.card h2,.card h3 {letter-spacing:-.03em;color:#193734}
+.kpi-grid .card {border-top:3px solid #4d9986}
+.kpi-value {font-variant-numeric:tabular-nums;letter-spacing:-.05em;font-size:32px}
+.records th {background:#edf3ef;color:#3a5950}
+.records td {vertical-align:top}
+.records tbody tr:hover {background:#f6faf7}
+.card button:not([class]),.card summary {cursor:pointer}
+.card button:not([class]) {border:1px solid var(--mv-border);border-radius:8px;background:white;color:#21433c;padding:7px 11px}
+.card button:disabled {cursor:default;opacity:.55}
+input,select,textarea {accent-color:var(--mv-blue)}
+.login-shell {background:linear-gradient(145deg,#153538 0 34%,#e8f0e9 34%)}
+.login-card {border-top:5px solid #80bb9b}
+@media(max-width:760px){
+  .sidebar:not(.open) {visibility:hidden}
+  .sidebar.open {visibility:visible}
+  .content {padding-block:14px}
+  .topbar {min-height:64px}
+  .topbar h1 {font-size:20px!important}
+  .records tr {background:#f7faf7;border-radius:9px}
+}

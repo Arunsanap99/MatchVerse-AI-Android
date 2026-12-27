@@ -4,7 +4,7 @@ import {Intelligence} from './Intelligence';
 import {Content} from './Content';
 import {fetchJson} from './lib/api';
 import { Support } from './Support';
-import { Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
+import { Sparkles, Megaphone, Mail, ShieldCheck, Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -319,10 +319,10 @@ function DashboardView() {
     { key: 'overview', label: 'Overview', icon: <LayoutDashboard size={17} /> },
     { key: 'sources', label: 'Sources & Scans', icon: <Database size={17} /> },
     { key: 'jobs', label: 'Jobs & Moderation', icon: <Briefcase size={17} /> },
-    {key:'intelligence', label:'Matchy & ranking',icon:<Briefcase size={17}/>},
-    { key: 'content', label:'Promotions & Campaigns',icon:<Briefcase size={17}/> },
+    {key:'intelligence', label:'Matchy & ranking',icon:<Sparkles size={17}/>},
+    { key: 'content', label:'Promotions & Campaigns',icon:<Megaphone size={17}/> },
     { key: 'billing', label: 'Monetization', icon: <Wallet size={17} /> },
-    { key: 'support', label: 'Support & Email', icon: <Menu size={17} /> },
+    { key: 'support', label: 'Support & Email', icon: <Mail size={17} /> },
     { key: 'users', label: 'Users', icon: <Users size={17} /> },
   ];
 
@@ -350,16 +350,22 @@ function DashboardView() {
           </button>
         </div>
 
-        <nav className="nav-list">
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              className={`nav-item ${tab === item.key ? 'active' : ''}`}
-              onClick={() => selectTab(item.key)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
+        <nav className="nav-list" aria-label="Admin navigation">
+          {Object.entries({
+            Workspace: ['overview', 'sources', 'jobs'],
+            Engagement: ['content', 'intelligence', 'billing'],
+            Accounts: ['users', 'support'],
+          }).map(([group, keys]) => (
+            <div className="nav-group" key={group}>
+              <h2>{group}</h2>
+              {keys.map(key => {
+                const item = navItems.find(entry => entry.key === key)!;
+                return <button key={key} className={tab === key ? 'nav-item active' : 'nav-item'}
+                  aria-current={tab === key ? 'page' : undefined} onClick={() => selectTab(item.key)}>
+                  {item.icon}<span>{item.label}</span>
+                </button>;
+              })}
+            </div>
           ))}
         </nav>
 
@@ -385,11 +391,10 @@ function DashboardView() {
             </button>
             <h1 style={{ fontSize: 18, margin: 0 }}>{navItems.find((n) => n.key === tab)?.label}</h1>
           </div>
-          <span className="pill pill-green">Admin Verified</span>
+          <span className="pill pill-green"><ShieldCheck size={14} aria-hidden="true" /> Admin Verified</span>
         </header>
 
         <main className="content">
-          <nav className="quickSections" aria-label="Management sections">{navItems.map(i=><button key={i.key} aria-current={tab===i.key?'page':undefined} onClick={()=>selectTab(i.key)}>{i.icon}{i.label}</button>)}</nav>
           {error && <div className="banner banner-error">{error}</div>}
           {notice && (
             <div
@@ -400,11 +405,6 @@ function DashboardView() {
             </div>
           )}
 
-          {tab==='overview'&&<nav className="shortcuts">{navItems.filter(i=>i.key!=='overview').map(i=><button key={i.key} onClick={()=>selectTab(i.key)}>{i.icon}{i.label}</button>)}</nav>}
-          {tab==='overview'&&overview?.ai&&<section className="card"><h3>API and AI providers</h3>
-<button onClick={async()=>{try{setOverview(await adminApi.getOverview());setError(null)}catch(e){setError((e as Error).message)}}}>Refresh status</button>
-<p>Push worker configuration {overview.pushEnabled?'enabled':'disabled'} / {overview.devices??'unknown'} enabled devices</p>
-<p>SMTP {overview.email?.state} {overview.email?.reason}</p><p>API uptime {overview.uptimeSeconds}s</p>{overview.ai.map(p=><p key={p.name}>{p.name} ({p.model}) - {p.state} - {p.lastResult} {p.retrySeconds>0&&('Retry in '+p.retrySeconds+'s')}</p>)}</section>}
           {tab === 'overview' && (
             <>
               <div className="kpi-grid">
@@ -443,6 +443,10 @@ function DashboardView() {
             </>
           )}
 
+          {tab==='overview'&&overview?.ai&&<section className="card"><h3>API and AI providers</h3>
+<button onClick={async()=>{try{setOverview(await adminApi.getOverview());setError(null)}catch(e){setError((e as Error).message)}}}>Refresh status</button>
+<p>Push worker configuration {overview.pushEnabled?'enabled':'disabled'} / {overview.devices??'unknown'} enabled devices</p>
+<p>SMTP {overview.email?.state} {overview.email?.reason}</p><p>API uptime {overview.uptimeSeconds}s</p>{overview.ai.map(p=><p key={p.name}>{p.name} ({p.model}) - {p.state} - {p.lastResult} {p.retrySeconds>0&&('Retry in '+p.retrySeconds+'s')}</p>)}</section>}
           {tab === 'overview' && (
             <details className="card">
               <summary>Admin audit log ({events.length})</summary>

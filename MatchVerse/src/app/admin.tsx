@@ -85,7 +85,7 @@ const choices:Record<string,string[]>={
 };
 const button = (text: string, press: () => void, selected = false) => (
   <Pressable key={text} accessibilityRole="button" style={[s.button, selected && s.selected]} onPress={press}>
-    <Text style={{ color: selected ? 'white' : '#174eb8', fontWeight: '600' }}>{text}</Text>
+    <Text style={{ color: selected ? 'white' : '#0c6658', fontWeight: '600' }}>{text}</Text>
   </Pressable>
 );
 function useAccess() {
@@ -396,7 +396,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
             true,
           )}
         {!section&&<Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); updateScan(v=>v+1); void refresh(); }}>
-          <RefreshCw size={19} color="#2563eb" />
+          <RefreshCw size={19} color="#096c62" />
         </Pressable>}
       </View>}
       {!!error && (
@@ -412,7 +412,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
       <ScrollView
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { clearAdminReads();updateScan(v=>v+1);setPulling(true);void refresh(true).finally(()=>setPulling(false)); }} colors={['#2563eb']} />}
+        refreshControl={<RefreshControl refreshing={pulling} onRefresh={() => { clearAdminReads();updateScan(v=>v+1);setPulling(true);void refresh(true).finally(()=>setPulling(false)); }} colors={['#096c62']} />}
       >
         {!query && <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
@@ -588,7 +588,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
               setPulling(true);
               void refresh(true).finally(() => setPulling(false));
             }}
-            colors={['#2563eb']}
+            colors={['#096c62']}
           />
         }
         ListHeaderComponent={
@@ -661,7 +661,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
               onPress={()=>destination&&openMetric(destination)}>
               <View style={s.glyph}><Icon color="#08776c" size={18}/></View>
               <View style={{flex:1,gap:3}}>
-                <Text style={{fontSize:14,fontWeight:'700',color:'#103764'}}>{item.title}</Text>
+                <Text style={{fontSize:14,fontWeight:'700',color:'#153738'}}>{item.title}</Text>
                 {!!item.period&&<Text style={s.subtle}>{item.period==='Current'?'Current total':'Last '+item.period.replace(/^1 days$/,'1 day')}</Text>}
                 {!numeric&&<Text style={s.note}>{value??'Unavailable'}</Text>}
               </View>
@@ -771,7 +771,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
                           form((old) => ({ ...old, [k]: iso }));
                         }}
                       >
-                        <Text style={{ color: '#174eb8', fontSize: 12, fontWeight: '700' }}>{lbl}</Text>
+                        <Text style={{ color: '#0c6658', fontSize: 12, fontWeight: '700' }}>{lbl}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -863,32 +863,32 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
   );
 }
 const s = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#f3f7fd' },
+  safe: { flex: 1, backgroundColor: '#f1f5f1' },
   clear: { height:44, width:36, alignItems:'center', justifyContent:'center' },
-  glyph: { borderRadius:11, backgroundColor:'#eaf2ff', padding:8 },
-  stat: { flex: 1, borderRadius: 14, backgroundColor: '#164579', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
+  glyph: { borderRadius:11, backgroundColor:'#e3f1e9', padding:8 },
+  stat: { flex: 1, borderRadius: 14, backgroundColor: '#255052', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
   reviewField: { paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: '#e5edf8' },
   reviewLabel: { color: '#08796f', fontSize: 12, fontWeight: '700', marginBottom: 3 },
   sectionGroupTitle: { color: '#0f172a', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
-  bar: { flexDirection: 'row', padding: 16, gap: 16, alignItems: 'center', backgroundColor: 'white' },
-  list: { padding: 16, paddingBottom: 44, gap: 10 },
+  bar: { flexDirection: 'row', padding: 16, gap: 12, alignItems: 'center', backgroundColor: 'white',borderBottomWidth:1,borderBottomColor:'#c9dacf' },
+  list: { padding: 16, paddingBottom: 44, gap: 14 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
-  group: {backgroundColor:'white',borderRadius:16,borderWidth:1,borderColor:'#dfebf6',overflow:'hidden'},
+  group: {backgroundColor:'white',borderRadius:12,borderWidth:1,borderColor:'#d5e2da',overflow:'hidden'},
   groupHead: {flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:14,minHeight:68},
-  tool: {flexDirection:'row',alignItems:'center',gap:10,minHeight:48,paddingLeft:60,paddingRight:16,borderTopWidth:1,borderTopColor:'#edf3fa'},
+  tool: {flexDirection:'row',alignItems:'center',gap:10,minHeight:48,paddingLeft:60,paddingRight:16,borderTopWidth:1,borderTopColor:'#e5ece7'},
   detailToggle: {flexDirection:'row',justifyContent:'center',alignItems:'center',gap:6,minHeight:40},
-  hero: { padding: 14, paddingBottom: 4, gap: 3, borderRadius: 20, backgroundColor: '#103764' },
+  hero: { padding: 14, paddingBottom: 4, gap: 3, borderRadius: 14, backgroundColor: '#153738' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
-  number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
-  card: { backgroundColor: 'white', borderRadius: 16, padding: 15, gap: 9, borderWidth:1, borderColor:'#deebf6' },
-  metricCard:{backgroundColor:'white',borderRadius:16,borderColor:'#deebf6',borderWidth:1,padding:14,flexDirection:'row',alignItems:'center',gap:10,minHeight:68},
-  metricValue:{fontSize:20,fontWeight:'700',color:'#174eb8',maxWidth:'45%'},
-  subtle:{fontSize:12,color:'#526b88'},
+  number: { fontSize: 24, color: '#096c62', fontWeight: '700' },
+  card: { backgroundColor: 'white', borderRadius: 12, padding: 16, gap: 10, borderWidth:1, borderColor:'#d5e2da' },
+  metricCard:{backgroundColor:'white',borderRadius:16,borderColor:'#d5e2da',borderWidth:1,padding:14,flexDirection:'row',alignItems:'center',gap:10,minHeight:68},
+  metricValue:{fontSize:20,fontWeight:'700',color:'#0c6658',maxWidth:'45%'},
+  subtle:{fontSize:12,color:'#52685e'},
   syncLine:{flexDirection:'row',alignItems:'center',gap:7,paddingLeft:4},
   dot:{width:7,height:7,borderRadius:4,backgroundColor:'#0d9488'},
-  reload:{width:38,height:36,alignItems:'center',justifyContent:'center',borderRadius:12,backgroundColor:'#e3efff'},
+  reload:{width:38,height:36,alignItems:'center',justifyContent:'center',borderRadius:12,backgroundColor:'#e0eee6'},
   failure:{color:'#a5303e',backgroundColor:'#fff0ee'},
-  linkText:{fontSize:13,color:'#1752af',fontWeight:'600',paddingVertical:6},
+  linkText:{fontSize:13,color:'#09695c',fontWeight:'600',paddingVertical:6},
   status:{fontSize:11,fontWeight:'700',textTransform:'capitalize',borderRadius:9,paddingHorizontal:9,paddingVertical:5,backgroundColor:'#def7f1',color:'#08695e'},
   neutral:{backgroundColor:'#eef3fa',color:'#415675'},
   note: { color: '#475569', fontSize:13, lineHeight: 20 },
@@ -904,18 +904,18 @@ const s = StyleSheet.create({
   button: {
     padding: 12,
     borderRadius: 12,
-    backgroundColor: '#e4edff',
+    backgroundColor: '#e3efe9',
     minHeight: 44,
     justifyContent: 'center',
   },
-  selected: { backgroundColor: '#2563eb' },
+  selected: { backgroundColor: '#096c62' },
   chipBtn: {
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#eff7f1',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b8d6c6',
   },
   error: { padding: 14, color: '#991b1b', backgroundColor: '#fee2e2', borderRadius: 12 },
 });
