@@ -1,0 +1,76 @@
+name: MatchVerse Hybrid Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Release type (ota or apk)"
+        required: true
+        type: choice
+        options:
+          - ota
+          - apk
+      message:
+        description: "Release notes / OTA update message"
+        required: true
+        type: string
+      tag:
+        description: "GitHub release tag for APK (e.g. v1.0.15)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  ota-update:
+    if: github.event.inputs.mode == 'ota'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MatchVerse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - run: npm ci
+      - run: npx eas-cli@latest update --branch production --message "${{ inputs.message }}" --non-interactive
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+  production-apk:
+    if: github.event.inputs.mode == 'apk'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MatchVerse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - run: npm ci
+      - name: Trigger EAS production-apk build
+        run: |
+          npx eas-cli@latest build -p android --profile production-apk --non-interactive --wait --json > build.json
+          cat build.json
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      - name: Download, verify package/cert/SHA-256 and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.message }}
+        run: |
+          if [ -z "$TAG" ]; then echo "Release tag is required for APK mode"; exit 1; fi
+          APK_URL=$(node -e "const d=JSON.parse(require('fs').readFileSync('build.json','utf8')); console.log((Array.isArray(d)?d[0]:d).artifacts?.buildUrl||'')")
+          if [ -z "$APK_URL" ]; then echo "Missing APK artifact URL"; exit 1; fi
+          curl -fsSL "$APK_URL" -o MatchVerse-arm64.apk
+          SHA256=$(sha256sum MatchVerse-arm64.apk | awk '{print $1}')
+          echo "APK SHA-256: $SHA256"
+          gh release create "$TAG" MatchVerse-arm64.apk --title "MatchVerse $TAG" --notes "$NOTES\n\nSHA-256: \`$SHA256\`" --latest

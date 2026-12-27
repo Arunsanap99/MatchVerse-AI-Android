@@ -1,5 +1,5 @@
-import {useEffect,useState} from 'react';
-import {NativeModules,Platform,Pressable,View} from 'react-native';
+import {useCallback,useEffect,useState} from 'react';
+import {AppState,NativeModules,Platform,Pressable,View} from 'react-native';
 import {nativeBuildVersion} from 'expo-application';
 import * as FS from 'expo-file-system/legacy';
 import {getSupabaseClient,isSupabaseConfigured} from '@/lib/supabase';
@@ -8,20 +8,27 @@ import {ui} from './Guide';
 import {availableRelease,type Release} from '@/lib/releases';
 export function UpdateCard({compact=false}:{compact?:boolean}){
  const [release,set]=useState<Release|null>(null),[status,report]=useState('Checking for updates...'),[busy,lock]=useState(false);
- useEffect(()=>{
- if(Platform.OS!=='android'||!isSupabaseConfigured)return;
- let active=true;
- const db=getSupabaseClient();
- void db.from('mv_releases').select('code,version,minimum,notes,url,sha256').eq('enabled',true).order('code',{ascending:false}).limit(1).maybeSingle().then(({data,error})=>{
- if(!active)return;
- if(error)return report('Update service unavailable.');
- if(!data)return report('No published updates.');
- if(Number(nativeBuildVersion)>=data.code)return report('Up to date');
- if(!availableRelease(data,Number(nativeBuildVersion)))return report('Update metadata could not be verified.');
- set(data);report('Update available');
- });
- return ()=>{active=false}
+ const check=useCallback(async(isActive:()=>boolean)=>{
+  if(Platform.OS!=='android'||!isSupabaseConfigured)return;
+  const db=getSupabaseClient();
+  const {data,error}=await db.from('mv_releases').select('code,version,minimum,notes,url,sha256').eq('enabled',true).order('code',{ascending:false}).limit(1).maybeSingle();
+  if(!isActive())return;
+  if(error){report('Update service unavailable.');return;}
+  const installed=Number(nativeBuildVersion);
+  if(!data||installed>=data.code){set(null);report(data?'Up to date':'No published updates.');return;}
+  if(!availableRelease(data,installed)){set(null);report('Update metadata could not be verified.');return;}
+  set(data);report('Update available');
  },[]);
+ useEffect(()=>{
+  if(Platform.OS!=='android'||!isSupabaseConfigured)return;
+  let active=true;
+  const isActive=()=>active;
+  void check(isActive);
+  const appSub=AppState.addEventListener('change',s=>{if(s==='active')void check(isActive);});
+  const db=getSupabaseClient();
+  const ch=db.channel('mv-releases-watch').on('postgres_changes',{event:'*',schema:'public',table:'mv_releases'},()=>{void check(isActive);}).subscribe();
+  return ()=>{active=false;appSub.remove();void db.removeChannel(ch);};
+ },[check]);
  if(Platform.OS!=='android'||(!release&&compact))return null;
  async function install(r:Release){
  if(busy||!FS.cacheDirectory)return;

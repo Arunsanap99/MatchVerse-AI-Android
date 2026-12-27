@@ -25,3 +25,20 @@ releases.post('/',async(req,res)=>{
  if(!r?.data)return void res.sendStatus(r?.error?.code==='23505'?409:503);
  res.status(201).json(r.data)
 });
+const releasePatch=z.object({
+ enabled:z.boolean().optional(),
+ minimum:z.number().int().positive().optional(),
+ notes:z.string().trim().min(1).max(2000).optional(),
+}).strict();
+releases.patch('/:code',async(req,res)=>{
+ const code=z.coerce.number().int().positive().max(2100000000).safeParse(req.params.code);
+ const parsed=releasePatch.safeParse(req.body);
+ if(!code.success||!parsed.success||Object.keys(parsed.data).length===0)return void res.sendStatus(400);
+ const db=getSupabaseAdminClient();
+ if(!db)return void res.sendStatus(503);
+ if(parsed.data.minimum!==undefined&&parsed.data.minimum>code.data)return void res.status(400).json({error:'minimum cannot exceed code'});
+ const r=await db.from('mv_releases').update(parsed.data).eq('code',code.data).select().maybeSingle();
+ if(r.error)return void res.sendStatus(503);
+ if(!r.data)return void res.sendStatus(404);
+ res.json(r.data)
+});

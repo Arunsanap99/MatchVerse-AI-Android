@@ -842,6 +842,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       add(
         a.version,
         line('Code ' + a.code, a.minimum ? 'Min ' + a.minimum : '', a.enabled ? 'Available' : 'Draft', host, a.created_at ? when(a.created_at) : '', a.notes),
+        btn(a.enabled ? 'Unpublish' : 'Publish', 'releases/' + a.code, 'PATCH', { enabled: !a.enabled }),
       );
     }
   }
