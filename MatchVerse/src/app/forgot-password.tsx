@@ -165,13 +165,13 @@ export default function ForgotPasswordScreen() {
           </Text>
         </View>
 
-        {errorMsg && (
+        {!!errorMsg && (
           <View style={styles.errorBanner}>
             <Text style={styles.errorText}>{errorMsg}</Text>
           </View>
         )}
 
-        {infoMsg && (
+        {!!infoMsg && (
           <View style={styles.infoBanner}>
             <Text style={styles.infoText}>{infoMsg}</Text>
           </View>

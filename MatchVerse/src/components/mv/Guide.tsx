@@ -1,45 +1,9 @@
 import { Text } from '@/components/mv/Typography';
 import React from 'react';
-import { Image, View, Pressable, ScrollView, StyleSheet } from 'react-native';
+import { Image, View, Pressable, ScrollView } from 'react-native';
 import { COLORS as C } from '@/constants/mockData';
-export const ui = StyleSheet.create({
-  box: {
-    padding: 14,
-    gap: 10,
-    backgroundColor: 'white',
-    borderWidth: 1,
-    borderColor: C.slateBorder,
-    borderRadius: 10,
-    elevation: 1,
-    shadowColor: '#172554',
-    shadowOpacity: 0.065,
-    shadowRadius: 6,
-    shadowOffset: { height: 2, width: 0 },
-  },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  heading: { fontSize: 21, fontWeight: '800', letterSpacing: -0.6, color: C.navy },
-  title: { fontSize: 15, fontWeight: '700', color: C.navy },
-  muted: { fontSize: 13, color: C.slateText, lineHeight: 19 },
-  link: { color: C.blue, fontSize: 13, fontWeight: '600' },
-  field: {
-    minHeight: 44,
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: 'white',
-    paddingHorizontal: 12,
-    color: C.navy,
-    fontSize: 14,
-  },
-  footer: {
-    padding: 16,
-    paddingVertical: 12,
-    backgroundColor: 'white',
-    borderTopWidth: 1,
-    borderColor: C.slateBorder,
-  },
-  wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-});
+import { ui } from './ui';
+export { ui } from './ui';
 export function Mark({ name, size = 36 }: { name: string; size?: number }) {
   const key = name.trim().toLowerCase();
   const logo =

@@ -2,7 +2,7 @@ import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop, G } from 'react-na
 
 export function CodeArt({ size }: { size: number }) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 120 120" accessible={false}>
+    <Svg width={size} height={size} viewBox="0 0 120 120" aria-hidden={true}>
       <Defs>
         <LinearGradient id="monitor" x1="0" y1="0" x2="1" y2="1">
           <Stop stopColor="#F7FCFF" />

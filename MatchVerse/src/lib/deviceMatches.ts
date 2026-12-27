@@ -63,7 +63,7 @@ export async function deviceMatches(
     const nowIso = new Date().toISOString();
     const buildPage = (start: number, end: number) => {
       let query = getSupabaseClient()
-        .from('active_listings')
+        .from('jobs')
         .select(
           'id,title,minYears:min_years,companyName:company_name,location,remote,skills,sourceId:source_id,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
         )

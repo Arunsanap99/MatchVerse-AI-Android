@@ -193,12 +193,13 @@ export function UpdateCard({ compact = false }: { compact?: boolean }) {
       await NativeModules.MatchTools.confirmUpdate(path, r.sha256, r.code, uri);
       // Do NOT clear update state here — only clear after nativeBuildVersion >= r.code is observed!
       setStatus('Confirm installation in Android. The update indicator clears automatically after install.');
-    } catch {
+    } catch (err) {
       downloadRef.current = null;
       await FS.deleteAsync(path, { idempotent: true }).catch(() => {});
       setFailed(true);
       setProgress(null);
-      setStatus('Update could not be downloaded, verified, or opened. Tap Retry to try again.');
+      const detail = err instanceof Error && err.message ? err.message : '';
+      setStatus(detail || 'Update could not be downloaded, verified, or opened. Tap Retry to try again.');
     } finally {
       setBusy(false);
     }

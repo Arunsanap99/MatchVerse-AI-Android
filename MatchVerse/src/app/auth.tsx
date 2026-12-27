@@ -267,19 +267,19 @@ export default function AuthScreen() {
             </View>
           )}
 
-          {visibleError && (
+          {!!visibleError && (
             <View style={styles.errorBanner}>
               <Text style={styles.errorText}>{visibleError}</Text>
             </View>
           )}
 
-          {infoMsg && (
+          {!!infoMsg && (
             <View style={styles.infoBanner}>
               <Text style={styles.infoText}>{infoMsg}</Text>
             </View>
           )}
 
-          {pendingEmail && (
+          {!!pendingEmail && (
             <View style={styles.field}>
               <TextInput
                 accessibilityLabel="Signup verification code"

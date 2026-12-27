@@ -259,7 +259,7 @@ export default function Jobs() {
           {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} · Verified official links
         </Text>
       </View>
-      {error && (
+      {!!error && (
         <Pressable onPress={() => load()}>
           <Text style={{ color: C.redText, padding: 12 }}>{error}</Text>
         </Pressable>
