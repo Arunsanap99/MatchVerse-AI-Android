@@ -130,17 +130,29 @@ jobs:
           echo "Using sdkmanager at $SDKMANAGER"
 
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" --install \
-            "platform-tools" \
-            "build-tools;37.0.0" \
-            "platforms;android-37" \
-            "platforms;android-36" \
-            "ndk;27.1.12297006"
+
+          # Resolve API 37 platform ID dynamically (Google SDK uses android-37 or android-37.0)
+          PLAT_37=""
+          if [ -d "$SDK_ROOT/platforms/android-37" ] || [ -d "$SDK_ROOT/platforms/android-37.0" ]; then
+            echo "Found preinstalled Android 37 platform."
+            ls -d "$SDK_ROOT/platforms/android-37"*
+          else
+            PLAT_37=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -V | tail -n 1 || true)
+            if [ -z "$PLAT_37" ]; then
+              echo "::error::Could not find Android 37 platform package in sdkmanager --list"
+              "$SDKMANAGER" --list 2>/dev/null | grep -E 'platforms;android-3[5-9]' || true
+              exit 1
+            fi
+            echo "Resolved Android 37 platform package: $PLAT_37"
+          fi
+
+          PKGS=("platform-tools" "build-tools;37.0.0" "platforms;android-36" "ndk;27.1.12297006")
+          if [ -n "$PLAT_37" ]; then PKGS+=("$PLAT_37"); fi
+          "$SDKMANAGER" --install "${PKGS[@]}"
 
           for req in \
             "$SDK_ROOT/platform-tools/adb" \
             "$SDK_ROOT/build-tools/37.0.0/aapt2" \
-            "$SDK_ROOT/platforms/android-37" \
             "$SDK_ROOT/platforms/android-36" \
             "$SDK_ROOT/ndk/27.1.12297006"; do
             if [ ! -e "$req" ]; then
@@ -148,6 +160,10 @@ jobs:
               exit 1
             fi
           done
+          if ! ls -d "$SDK_ROOT/platforms/android-37"* >/dev/null 2>&1; then
+            echo "::error::Required Android 37 platform directory missing under $SDK_ROOT/platforms"
+            exit 1
+          fi
           echo "Verified Android SDK, platform-tools, build-tools 37.0.0, platforms 36/37, and NDK 27.1.12297006."
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
