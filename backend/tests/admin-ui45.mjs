@@ -78,7 +78,6 @@ try{
  await page.getByText(/Live Scraping Terminal/).first().waitFor();
  await page.getByLabel('Minimize terminal',{exact:true}).last().click();
  await label('Clear terminal display').click();
- await click('HireDoor status');await wait('HireDoor access');await click('OK');
  if(await txt('Emergency Stop').isVisible()){await click('Emergency Stop');await wait('Retry (1)');await page.waitForTimeout(900);await click('Retry (1)');await wait('Scan All Enabled');await page.waitForTimeout(900)}
  await click('Scan All Enabled');await wait('Emergency Stop');await page.waitForTimeout(800);await click('Emergency Stop');await wait('Retry (1)');await page.waitForTimeout(800);await click('Retry (1)');await wait('Scan All Enabled');
  await page.waitForTimeout(800);await click('Verify Links');await wait('Action Accepted');await click('OK');
@@ -97,9 +96,9 @@ try{
  await click('Scan interval');await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');
  await click('Disabled');await wait(count(registry.filter(r=>!r.enabled).length));
  await click('Blocked');await wait(count(catalog.filter(r=>!r.available).length));await click('All');await wait('126 sources');
- await page.getByPlaceholder('Search all 126 job sources...').fill('hiredoor');await wait('1 source');
+ await page.getByPlaceholder('Search all 126 job sources...').fill('linkedin');await wait('1 source');
  await label('Go back').click();await wait('Job scanning');
- console.log('Navigation, filters, source search, terminal and HireDoor status passed');
+ console.log('Navigation, filters, source search and terminal passed');
  for(const [k,title] of await page.evaluate(()=>window.sections)){
   await label(title).click();await wait(title);
   await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);

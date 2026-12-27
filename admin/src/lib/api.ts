@@ -215,6 +215,68 @@ export interface HireDoorStatus {
   state: HireDoorScanState;
 }
 
+export interface TurboHirePortal {
+  orgId: string;
+  subdomain: string;
+  companyName: string;
+  portalUrl: string;
+  orgUrl?: string | null;
+  enabled: boolean;
+  pageType: string;
+  discoveredAt: string;
+  lastScanAt?: string | null;
+  lastStatus?: 'ok' | 'failed' | 'pending';
+  lastJobCount?: number;
+  lastError?: string | null;
+  robotsDisallowed?: boolean;
+  robotsCrawlDelaySec?: number | null;
+}
+
+export interface TurboHireErrorEntry {
+  timestamp: string;
+  orgId?: string;
+  companyName?: string;
+  message: string;
+}
+
+export interface TurboHireStatus {
+  sourceId: string;
+  sourceName: string;
+  enabled: boolean;
+  publishedJobs: number;
+  companiesDiscovered: number;
+  companiesEnabled: number;
+  successfulScans: number;
+  failedScans: number;
+  lastScanAt: string | null;
+  portals: TurboHirePortal[];
+  robotsNote: string;
+  recentErrors: TurboHireErrorEntry[];
+  state: {
+    status: 'idle' | 'running' | 'stopped' | 'completed' | 'failed';
+    isActive: boolean;
+    mode: 'incremental' | 'full';
+    currentStep: string;
+    message: string;
+    currentPortal: string | null;
+    portalsTotal: number;
+    portalsScanned: number;
+    portalsSucceeded: number;
+    portalsFailed: number;
+    jobsExtracted: number;
+    savedCount: number;
+    updatedCount: number;
+    duplicateCount: number;
+    expiredCount: number;
+    errorsCount: number;
+    successfulScans: number;
+    failedScans: number;
+    lastScanAt: string | null;
+    durationMs: number;
+    lastError: string | null;
+  };
+}
+
 export interface CronScheduleRow {
   id: string;
   name: string;
@@ -361,6 +423,20 @@ export const adminApi = {
   }) => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/start', { method: 'POST', body: payload }),
   hireDoorStop: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/stop', { method: 'POST' }),
   hireDoorResume: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/resume', { method: 'POST' }),
+  turboHireStatus: () => fetchJson<TurboHireStatus>('/api/v1/admin/turbohire/status'),
+  turboHireStart: (payload: { mode?: 'incremental' | 'full'; enrichDescriptions?: boolean }) =>
+    fetchJson<{ state: TurboHireStatus['state'] }>('/api/v1/admin/turbohire/start', { method: 'POST', body: payload }),
+  turboHireStop: () => fetchJson<{ state: TurboHireStatus['state'] }>('/api/v1/admin/turbohire/stop', { method: 'POST' }),
+  turboHireDiscover: (input: string, subdomain?: string) =>
+    fetchJson<{ portal: TurboHirePortal }>('/api/v1/admin/turbohire/discover', {
+      method: 'POST',
+      body: { input, subdomain },
+    }),
+  turboHireTogglePortal: (orgId: string, enabled: boolean) =>
+    fetchJson<{ portals: TurboHirePortal[] }>(`/api/v1/admin/turbohire/portals/${encodeURIComponent(orgId)}`, {
+      method: 'PATCH',
+      body: { enabled },
+    }),
   cronList: () =>
     fetchJson<{ schedules: CronScheduleRow[]; executions: CronExecutionRow[]; workerId: string; schedulerRunning: boolean }>(
       '/api/v1/admin/cron',

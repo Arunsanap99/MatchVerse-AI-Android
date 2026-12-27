@@ -165,7 +165,7 @@ export default function Home() {
             </Pressable>
           ))}
         </View>
-        {error && (
+        {!!error && (
           <Pressable onPress={() => reload((x) => x + 1)}>
             <Text style={ui.link}>{error}</Text>
           </Pressable>

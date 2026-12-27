@@ -1,7 +1,7 @@
 import Svg, { Circle, Defs, LinearGradient, Path, Stop, G } from 'react-native-svg';
 export function LaunchArt({ size }: { size: number }) {
   return (
-    <Svg width={size} height={size} viewBox="0 0 120 120" accessible={false}>
+    <Svg width={size} height={size} viewBox="0 0 120 120" aria-hidden={true}>
       <Defs>
         <LinearGradient id="wing" x1="0" y1="0" x2="1" y2="1">
           <Stop stopColor="#A4FFF0" />

@@ -34,8 +34,8 @@ test('resolves discovery lead to verified official ATS URL with confidence score
       companyName: 'Stripe',
       title: 'Software Engineer Intern',
       location: 'Bengaluru, India',
-      applyUrl: 'https://hiredoor.in/jobs/stripe-software-engineer-intern',
-      sourceId: 'hiredoor',
+      applyUrl: 'https://www.linkedin.com/jobs/view/stripe-software-engineer-intern',
+      sourceId: 'linkedin',
     },
     {
       companyName: 'Stripe Inc.',

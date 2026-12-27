@@ -9,10 +9,9 @@ it('uses the project Gemini setting locally and respects production injection',(
  assert.equal(host.GEMINI_API_KEY,'host');
 });
 it('resolves nonempty aliases without enabling delivery or copying a generic password',()=>{
- const config=resolveRuntime({SMTP_PASS:'',GMAIL_APP_PASSWORD:'example',GROQ_KEY:'example',HIREDOOR_PASS:'example',PASSWORD:'other'},{});
+ const config=resolveRuntime({SMTP_PASS:'',GMAIL_APP_PASSWORD:'example',GROQ_KEY:'example',PASSWORD:'other'},{});
  assert.equal(config.SMTP_PASS,'example');
  assert.equal(config.GROQ_API_KEY,'example');
- assert.equal(config.HIREDOOR_PASSWORD,'example');
  assert.equal(config.LINKEDIN_PASSWORD,undefined);
  assert.equal(config.SMTP_ENABLED,undefined);
 });

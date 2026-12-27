@@ -1,9 +1,10 @@
 import {useCallback,useEffect,useState} from 'react';
-import {AppState,NativeModules,Platform,Pressable,View} from 'react-native';
+import {AppState,NativeModules,Platform,View} from 'react-native';
 import {nativeBuildVersion} from 'expo-application';
 import * as FS from 'expo-file-system/legacy';
 import {getSupabaseClient,isSupabaseConfigured} from '@/lib/supabase';
 import {Text} from './Typography';
+import {PrimaryButton} from './Primitives';
 import {ui} from './Guide';
 import {availableRelease,type Release} from '@/lib/releases';
 export function UpdateCard({compact=false}:{compact?:boolean}){
@@ -17,7 +18,7 @@ export function UpdateCard({compact=false}:{compact?:boolean}){
   const installed=Number(nativeBuildVersion);
   if(!data||installed>=data.code){set(null);report(data?'Up to date':'No published updates.');return;}
   if(!availableRelease(data,installed)){set(null);report('Update metadata could not be verified.');return;}
-  set(data);report('Update available');
+  set(data);report('');
  },[]);
  useEffect(()=>{
   if(Platform.OS!=='android'||!isSupabaseConfigured)return;
@@ -47,6 +48,6 @@ export function UpdateCard({compact=false}:{compact?:boolean}){
  finally{lock(false)}
  }
  return <View style={ui.box}><Text style={ui.title}>{release?(Number(nativeBuildVersion)<release.minimum?'Update required':'Update available')+' - '+release.version:'Android updates'}</Text>
- {release&&<><Text style={ui.muted}>{release.notes}</Text><Pressable disabled={busy} onPress={()=>void install(release)}><Text style={ui.link}>Download and verify APK</Text></Pressable></>}
+ {release&&<><Text style={ui.muted}>{release.notes}</Text><PrimaryButton disabled={busy} title={busy ? "Updating?" : "Download and verify APK"} onPress={()=>void install(release)} /></>}
  {!!status&&<Text accessibilityLiveRegion="polite" style={ui.muted}>{status}</Text>}</View>
 }

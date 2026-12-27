@@ -48,7 +48,7 @@ try {
   results.push({key,rows:section.rows.length,actions:buttons.length});
   }catch(e){console.log('FAIL',key,e.message.slice(0,100))}
  }
- for(const path of ['scans/start','scans/stop','scans/retry','scans/revalidate','hiredoor/status','scans/control','scans/logs'])if(!matches(stack,'/'+path,/status|control|logs/.test(path)?'GET':'POST'))missing.push(path);
+ for(const path of ['scans/start','scans/stop','scans/retry','scans/revalidate','scans/control','scans/logs'])if(!matches(stack,'/'+path,/status|control|logs/.test(path)?'GET':'POST'))missing.push(path);
  for(const filter of ['ready','disabled','blocked','failed'])console.log(filter,(await client.loadSection('sources',0,'',7,filter)).rows.length);
  console.log('Simulated dispatches',simulations);
  if(missing.length || results.length!==client.sections.length)process.exitCode=1;

@@ -29,6 +29,13 @@ import {
   stopHireDoorScan,
 } from '../services/ingestion/adapters/hiredoor.js';
 import {
+  discoverAndRegisterTurboHirePortal,
+  getTurboHireStatus,
+  startTurboHireScan,
+  stopTurboHireScan,
+  toggleTurboHirePortal,
+} from '../services/ingestion/adapters/turbohire.js';
+import {
   listCronSchedulesAndHistory,
   triggerCronNow,
   updateCronSchedule,
@@ -580,6 +587,68 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       res.status(202).json({ state: resumeHireDoorScan() });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to resume HireDoor scan.' });
+    }
+  });
+
+  const turboHireStartSchema = z.object({
+    mode: z.enum(['incremental', 'full']).optional(),
+    orgIds: z.array(z.string().uuid()).optional(),
+    pageSize: z.number().int().min(1).max(100).optional(),
+    maxPagesPerPortal: z.number().int().min(1).max(50).optional(),
+    enrichDescriptions: z.boolean().optional(),
+  });
+
+  router.get('/turbohire/status', async (_req, res) => {
+    res.json(await getTurboHireStatus());
+  });
+
+  router.post('/turbohire/start', (req, res) => {
+    const parsed = turboHireStartSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid TurboHire scan options.' });
+      return;
+    }
+    try {
+      res.status(202).json({ state: startTurboHireScan(parsed.data) });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to start TurboHire scan.' });
+    }
+  });
+
+  router.post('/turbohire/stop', (_req, res) => {
+    res.json({ state: stopTurboHireScan() });
+  });
+
+  router.post('/turbohire/discover', async (req, res) => {
+    const schema = z.object({
+      input: z.string().min(4).max(500),
+      subdomain: z.string().min(1).max(63).optional(),
+    });
+    const parsed = schema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Provide a valid TurboHire portal URL or organization UUID.' });
+      return;
+    }
+    try {
+      const portal = await discoverAndRegisterTurboHirePortal(parsed.data.input, parsed.data.subdomain);
+      res.status(201).json({ portal });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to discover TurboHire portal.' });
+    }
+  });
+
+  router.patch('/turbohire/portals/:orgId', async (req, res) => {
+    const orgId = z.string().uuid().safeParse(req.params.orgId);
+    const body = z.object({ enabled: z.boolean() }).safeParse(req.body ?? {});
+    if (!orgId.success || !body.success) {
+      res.status(400).json({ error: 'Invalid portal update payload.' });
+      return;
+    }
+    try {
+      const portals = await toggleTurboHirePortal(orgId.data, body.data.enabled);
+      res.json({ portals });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'TurboHire portal not found.' });
     }
   });
 

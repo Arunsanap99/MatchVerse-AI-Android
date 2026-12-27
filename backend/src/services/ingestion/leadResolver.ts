@@ -27,7 +27,7 @@ export interface LeadResolutionResult {
 }
 
 const AGGREGATOR_BLOCK_RE =
-  /hiredoor\.in|linkedin\.com|naukri\.com|indeed\.com|internshala\.com|foundit\.in|wellfound\.com|unstop\.com|whatsapp\.com|wa\.me|t\.me/i;
+  /linkedin\.com|naukri\.com|indeed\.com|internshala\.com|foundit\.in|wellfound\.com|unstop\.com|whatsapp\.com|wa\.me|t\.me/i;
 
 const COMPANY_SUFFIX_RE =
   /\b(private|pvt|limited|ltd|incorporated|inc|llc|llp|corp|corporation|technologies|technology|tech|services|solutions|systems|software|labs|lab|group|global|india|holdings|enterprises|studio|studios|digital|analytics|consulting)\b/g;

@@ -49,6 +49,29 @@ const searchTerms:Partial<Record<Section,string>>={
 function matchesTool(t:typeof sections[number],q:string){
   return [t[1],t[3],searchTerms[t[0]]].join(' ').toLowerCase().includes(q.trim().toLowerCase());
 }
+const visibilityStops = ['draft','hidden','published','expired'] as const;
+function VisibilityControl({item,review}:{item:Row;review:(action:Action)=>void}){
+  const [position,choose]=useState(Math.max(0,visibilityStops.findIndex(v=>v===item.status)));
+  const width=useRef(1);
+  const at=(x:number)=>choose(Math.max(0,Math.min(3,Math.round(3*x/width.current))));
+  const fraction=(['0%','33.33%','66.67%','100%'] as const)[position];
+  const action=item.actions.find(a=>a.route.endsWith('/status')&&a.body?.status===visibilityStops[position]);
+  return <View style={{gap:4}}>
+    <Text style={s.title}>Job visibility</Text>
+    <View accessible accessibilityRole="adjustable" accessibilityLabel="Job visibility" accessibilityValue={{min:0,max:3,now:position,text:visibilityStops[position]}}
+      accessibilityActions={[{name:'increment'},{name:'decrement'}]} onAccessibilityAction={e=>choose(n=>Math.max(0,Math.min(3,n+(e.nativeEvent.actionName==='increment'?1:-1))))}
+      onLayout={e=>{width.current=Math.max(1,e.nativeEvent.layout.width)}}
+      onStartShouldSetResponder={()=>true} onResponderGrant={e=>at(e.nativeEvent.locationX)} onResponderMove={e=>at(e.nativeEvent.locationX)}
+      style={{height:44,justifyContent:'center'}}>
+      <View pointerEvents="none" style={{height:6,borderRadius:3,backgroundColor:'#cbd5e1',justifyContent:'center',marginHorizontal:9}}>
+        <View style={{width:fraction,height:6,backgroundColor:'#08776c',borderRadius:3}}/>
+        <View style={{position:'absolute',left:fraction,marginLeft:-9,width:18,height:18,borderRadius:9,backgroundColor:'#08776c'}}/>
+      </View>
+    </View>
+    <View style={s.row}>{visibilityStops.map((v,i)=>button(v,()=>choose(i),i===position))}</View>
+    {action&&button('Review: '+action.label,()=>review(action),true)}
+  </View>;
+}
 const filters: Record<string, string[]> = {
   audit:['success','failed'],
   users:['candidate','admin'],
@@ -653,6 +676,8 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
               <Text style={s.status}>Configure</Text><ChevronRight size={16} color="#5587a9"/>
             </Pressable>;
           }
+          const moderation=section==='jobs'&&item.actions.some(a=>a.route.endsWith('/status'));
+          const actions=moderation?item.actions.filter(a=>!a.route.endsWith('/status')):item.actions;
           return (
           <View style={s.card}>
             <View style={s.row}>
@@ -665,11 +690,12 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
               <Text selectable={actionRow===item.title+index} style={s.linkText}>{actionRow===item.title+index?item.detail:'Event details'}</Text>
             </Pressable>}
             {item.pay!==undefined&&<SalaryLabel value={item.pay}/>}
-            {!!item.actions.length && (
+            {moderation&&<VisibilityControl key={String(item.actions.find(a=>a.route.endsWith('/status'))?.route)+item.status} item={item} review={a=>open(a,item)}/>}
+            {!!actions.length && (
               <View style={s.row}>
-                {item.actions.slice(0,actionRow===item.title+index||item.actions.length<=3?undefined:2)
+                {actions.slice(0,actionRow===item.title+index||actions.length<=3?undefined:2)
                   .map(a=>button(a.label,()=>open(a,item),a.route==='configuration'&&/^(Draft |Publish |Resume$)/.test(a.label)))}
-                {item.actions.length>3 && button(actionRow===item.title+index?'Less':'More actions',
+                {actions.length>3 && button(actionRow===item.title+index?'Less':'More actions',
                   ()=>showActions(v=>v===item.title+index?'':item.title+index))}
               </View>
             )}

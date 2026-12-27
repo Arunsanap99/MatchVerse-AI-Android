@@ -155,19 +155,25 @@ export function StickyFooter({ children }: { children: React.ReactNode }) {
 export function PrimaryButton({
   title,
   onPress,
+  disabled = false,
   variant = 'primary',
   style,
 }: {
   title: string;
   onPress: () => void;
+  disabled?: boolean;
   variant?: 'primary' | 'outline' | 'navy' | 'danger';
   style?: object;
 }) {
   return (
     <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      accessibilityState={{ disabled }}
       onPress={onPress}
       style={[
         styles.btn,
+        disabled && { opacity: 0.65 },
         variant === 'primary' && styles.btnPrimary,
         variant === 'navy' && styles.btnNavy,
         variant === 'outline' && styles.btnOutline,
@@ -274,6 +280,7 @@ const styles = StyleSheet.create({
     paddingTop: 12,
   },
   btn: {
+    minHeight: 48,
     borderRadius: 7,
     paddingVertical: 12,
     paddingHorizontal: 16,

@@ -19,7 +19,7 @@ try{
  console.log('Devices',overview.devices,'push enabled',overview.pushEnabled,'SMTP',mail.state,mail.reason||'');
  for(const p of overview.ai)console.log(p.name,p.state);
  console.log('Schedule',control.enabled,control.minutes,'minutes');
- for(const item of catalog.items.filter(x=>['linkedin','hiredoor','jsearch'].includes(x.id)))console.log(item.id,item.envConfigured?'credentials present':'credentials absent',item.blocker);
+ for(const item of catalog.items.filter(x=>['linkedin','jsearch'].includes(x.id)))console.log(item.id,item.envConfigured?'credentials present':'credentials absent',item.blocker);
  const auth=await fetch(process.env.SUPABASE_URL+'/auth/v1/authorize?provider=google&redirect_to=matchverse%3A%2F%2Fauth&code_challenge_method=s256&code_challenge='+randomUUID().replaceAll('-','')+randomUUID().slice(0,12),{redirect:'manual'});
  const location=auth.headers.get('location');
  console.log('OAuth initiation',auth.status,!!location&&new URL(location).hostname==='accounts.google.com'?'Google redirect':'No Google redirect');

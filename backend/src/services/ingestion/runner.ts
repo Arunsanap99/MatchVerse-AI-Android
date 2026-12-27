@@ -29,6 +29,7 @@ import {
   fetchWorkingNomads,
 } from './adapters/zeroKey.js';
 import { fetchDevsUnite } from './adapters/devsunite.js';
+import { fetchTurboHireJobs } from './adapters/turbohire.js';
 import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
@@ -70,6 +71,7 @@ export function supportedSource(id: string) {
     Object.hasOwn(ZERO_KEY_FETCHERS, id) ||
     API_KEY_SOURCE_IDS.includes(id as ApiKeySourceId) ||
     boards.some(([type]) => type === id) ||
+    id === 'turbohire' ||
     id === 'company_careers_jsonld'
   );
 }
@@ -195,6 +197,12 @@ export async function fetchRawFromSource(
 
   if (API_KEY_SOURCE_IDS.includes(sourceId as ApiKeySourceId)) {
     const jobs = await withRetry(() => fetchApiKeySource(sourceId as ApiKeySourceId));
+    await pageDone(jobs.length);
+    return { jobs, errors: [] };
+  }
+
+  if (sourceId === 'turbohire') {
+    const jobs = await fetchTurboHireJobs(config);
     await pageDone(jobs.length);
     return { jobs, errors: [] };
   }
@@ -689,7 +697,7 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
       }
 
       const isAtsBoardSource = boards.some((b) => b[0] === sourceId);
-      const isZeroKeySource = Object.hasOwn(ZERO_KEY_FETCHERS, sourceId);
+      const isZeroKeySource = Object.hasOwn(ZERO_KEY_FETCHERS, sourceId) || sourceId === 'turbohire';
 
       // For ATS sources require exact verified board URL.
       // For authorized zero-key public API/RSS sources accept official source or direct ATS HTTPS URLs.

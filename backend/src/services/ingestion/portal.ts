@@ -21,7 +21,7 @@ export function approvedPortal(raw: string) {
     !allowed.includes(url.origin) ||
     !host.includes('.') ||
     !/[a-z]$/i.test(host) ||
-    /(^|\.)(localhost|local|internal|linkedin\.com|indeed\.[a-z.]+|hiredoor\.in|internshala\.com|naukri\.com|unstop\.com)$/.test(
+    /(^|\.)(localhost|local|internal|linkedin\.com|indeed\.[a-z.]+|internshala\.com|naukri\.com|unstop\.com)$/.test(
       host,
     )
   )

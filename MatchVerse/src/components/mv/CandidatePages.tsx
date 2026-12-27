@@ -146,7 +146,7 @@ export function Editor({ mode }: { mode: 'profile' | 'skills' | 'history' | 'ale
     <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
       {text(name)}
       <Switch
-        trackColor={{ true: COLORS.blue }}
+        trackColor={{ false: "#64748b", true: "#08776c" }}
         thumbColor="white"
         value={
           (form[key] ??

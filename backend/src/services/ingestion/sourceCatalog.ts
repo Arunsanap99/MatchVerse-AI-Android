@@ -81,6 +81,7 @@ export const MASTER_SOURCE_CATALOG: CatalogSource[] = [
   { id: 'recruitcrm', name: 'Recruit CRM', kind: 'ats', group: 'ats', requiresKey: true, envKeys: ['RECRUITCRM_API_KEY'], integrationStatus: 'requires_key', permitsAutomatedFetch: 'no', accessNote: 'Recruiter tenant API key' },
   { id: 'recruiterflow', name: 'Recruiterflow', kind: 'ats', group: 'ats', requiresKey: true, envKeys: ['RECRUITERFLOW_API_KEY'], integrationStatus: 'requires_key', permitsAutomatedFetch: 'no', accessNote: 'Recruiter tenant API key' },
   { id: 'ceipal', name: 'CEIPAL', kind: 'ats', group: 'ats', requiresKey: true, envKeys: ['CEIPAL_API_KEY'], integrationStatus: 'requires_key', permitsAutomatedFetch: 'no', accessNote: 'Recruiter tenant API key' },
+  { id: 'turbohire', name: 'TurboHire ATS', kind: 'ats', group: 'ats', requiresKey: false, integrationStatus: 'implemented_verified', permitsAutomatedFetch: 'conditional', accessNote: 'Public careerpagev2 JSON + /job/publicjobs/ JSON-LD verified via ByteRidge (6 jobs). Note: robots.txt disallows * with Crawl-delay: 3600 (Googlebot allowed on /job/publicjobs/).' },
 
   // --- 3C. Government / Public Employment Services (13, excl. jobtech_sweden dup) ---
   { id: 'usajobs', name: 'USAJOBS', kind: 'govt_api', group: 'govt', requiresKey: true, envKeys: ['USAJOBS_API_KEY'], integrationStatus: 'requires_key', permitsAutomatedFetch: 'yes', accessNote: 'Free official REST API key + User-Agent' },

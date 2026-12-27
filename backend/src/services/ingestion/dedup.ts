@@ -6,6 +6,7 @@ const SOURCE_PRIORITY: Record<string, number> = {
   ashby: 100,
   workable: 95,
   smartrecruiters: 95,
+  turbohire: 95,
   remotive: 70,
   arbeitnow: 70,
   himalayas: 70,

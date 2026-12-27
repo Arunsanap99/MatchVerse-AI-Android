@@ -97,6 +97,6 @@ it('handles malformed links and nested graph lists without dropping sibling post
 });
 import {sourceBlocker} from '../src/services/ingestion/control.js';
 it('personal credentials cannot authorize restricted sources',()=>{
- for(const id of ['hiredoor','linkedin','naukri','foundit','internshala','unstop','indeed'])assert.ok(sourceBlocker(id),id);
+ for(const id of ['linkedin','naukri','foundit','internshala','unstop','indeed'])assert.ok(sourceBlocker(id),id);
  assert.equal(sourceBlocker('greenhouse'),null);
 });

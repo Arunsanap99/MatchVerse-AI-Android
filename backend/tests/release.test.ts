@@ -87,7 +87,7 @@ it('isolates stored keys by source and uses fresh nonces', () => {
   }
 });
 it('gates restricted platforms and handles location aliases', () => {
-  for (const id of ['linkedin', 'naukri', 'hiredoor', 'internshala', 'unstop', 'indeed'])
+  for (const id of ['linkedin', 'naukri', 'internshala', 'unstop', 'indeed'])
     assert.equal(available(id), false);
   assert.ok(available('greenhouse'));
   assert.ok(

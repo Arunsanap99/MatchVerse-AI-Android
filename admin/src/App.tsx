@@ -1,3 +1,4 @@
+import { JobModeration } from './JobModeration';
 import { getSupabaseClient } from './lib/supabase';
 import {Intelligence} from './Intelligence';
 import {Content} from './Content';
@@ -143,6 +144,10 @@ function DashboardView() {
   const [hdMaxPages, setHdMaxPages] = useState('25');
   const [hdPages, setHdPages] = useState('1,2');
   const [hdBusy, setHdBusy] = useState(false);
+  const [turboHire, setTurboHire] = useState<import('./lib/api').TurboHireStatus | null>(null);
+  const [thMode, setThMode] = useState<'incremental' | 'full'>('incremental');
+  const [thDiscoverInput, setThDiscoverInput] = useState('');
+  const [thBusy, setThBusy] = useState(false);
   const [cronSchedules, setCronSchedules] = useState<import('./lib/api').CronScheduleRow[]>([]);
   const [cronExecs, setCronExecs] = useState<import('./lib/api').CronExecutionRow[]>([]);
   const [cronBusy, setCronBusy] = useState<string | null>(null);
@@ -164,12 +169,13 @@ function DashboardView() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const loadSourcesAndScans = useCallback(async () => {
-    const [srcRes, scanRes, catRes, logRes, hdRes, cronRes] = await Promise.all([
+    const [srcRes, scanRes, catRes, logRes, hdRes, thRes, cronRes] = await Promise.all([
       adminApi.getSources(),
       adminApi.getScans(),
       adminApi.getCatalog(),
       adminApi.getScanLogs({ limit: 120 }).catch(() => ({ items: [], lastId: 0 })),
       adminApi.hireDoorStatus().catch(() => null),
+      adminApi.turboHireStatus().catch(() => null),
       adminApi.cronList().catch(() => null),
     ]);
     setSources(srcRes.items);
@@ -178,6 +184,7 @@ function DashboardView() {
     setCatalog(catRes);
     setScanLogs(logRes.items);
     if (hdRes) setHireDoor(hdRes);
+    if (thRes) setTurboHire(thRes);
     if (cronRes) { setCronSchedules(cronRes.schedules); setCronExecs(cronRes.executions); }
   }, []);
 
@@ -239,15 +246,18 @@ function DashboardView() {
       if(polling || document.hidden)return;
       polling=true;
       try {
-        const [c, hd] = await Promise.all([
+        const [c, hd, th] = await Promise.all([
           adminApi.control(),
           adminApi.hireDoorStatus().catch(() => null),
+          adminApi.turboHireStatus().catch(() => null),
         ]);
         if (!alive) return;
         update(c);
         if (hd) setHireDoor(hd);
+        if (th) setTurboHire(th);
         const hdActive = Boolean(hd?.state.isActive);
-        if(['running','verifying','queued'].includes(c.phase) || hdActive){
+        const thActive = Boolean(th?.state.isActive);
+        if(['running','verifying','queued'].includes(c.phase) || hdActive || thActive){
           const [latest, logRes] = await Promise.all([
             adminApi.getScans(),
             adminApi.getScanLogs({ limit: 150 }).catch(() => ({ items: [], lastId: 0 })),
@@ -261,12 +271,12 @@ function DashboardView() {
       }finally{polling=false;}
     }
     void poll();
-    const timer = setInterval(poll, running || hireDoor?.state.isActive ? 2500 : 20000);
+    const timer = setInterval(poll, running || hireDoor?.state.isActive || turboHire?.state.isActive ? 2500 : 20000);
     return () => {
       alive = false;
       clearInterval(timer);
     };
-  }, [tab, running, hireDoor?.state.isActive, logPaused, loadSourcesAndScans]);
+  }, [tab, running, hireDoor?.state.isActive, turboHire?.state.isActive, logPaused, loadSourcesAndScans]);
   const handleRunScan = async (sourceId?: string) => {
     setError(null);
     setNotice(null);
@@ -631,6 +641,139 @@ function DashboardView() {
                       {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
                     </div>
                   </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 12, flexWrap: 'wrap' }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>TurboHire ATS Scraper</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      Status: {turboHire?.enabled ? 'Active' : 'Inactive'} · Companies: {turboHire?.companiesDiscovered ?? 0} ({turboHire?.companiesEnabled ?? 0} enabled) · Published jobs: {turboHire?.publishedJobs ?? 0}
+                    </p>
+                  </div>
+                  <span style={{ fontSize: 12, fontWeight: 600, textTransform: 'uppercase', color: turboHire?.state.isActive ? '#059669' : turboHire?.state.status === 'failed' ? '#dc2626' : '#64748b' }}>
+                    {turboHire?.state.status ?? 'idle'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 12, marginBottom: 10 }} className="muted">
+                  <span>Jobs extracted (last run): <strong>{turboHire?.state.jobsExtracted ?? 0}</strong></span>
+                  <span>Successful scans: <strong>{turboHire?.successfulScans ?? 0}</strong></span>
+                  <span>Failed scans: <strong>{turboHire?.failedScans ?? 0}</strong></span>
+                  <span>Last scan: <strong>{turboHire?.lastScanAt ? new Date(turboHire.lastScanAt).toLocaleString() : 'Never'}</strong></span>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+                  <select aria-label="TurboHire scan mode" value={thMode} onChange={(e) => setThMode(e.target.value as 'incremental' | 'full')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="incremental">Incremental</option>
+                    <option value="full">Full rescan</option>
+                  </select>
+                  <button
+                    className="btn btn-primary"
+                    disabled={thBusy || Boolean(turboHire?.state.isActive)}
+                    onClick={async () => {
+                      setThBusy(true); setError(null);
+                      try {
+                        await adminApi.turboHireStart({ mode: thMode, enrichDescriptions: true });
+                        setTurboHire(await adminApi.turboHireStatus());
+                        setNotice('TurboHire scan started. Watch live logs below.');
+                      } catch (e) { setError((e as Error).message); }
+                      finally { setThBusy(false); }
+                    }}
+                  >
+                    Scan TurboHire
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={thBusy || !turboHire?.state.isActive}
+                    onClick={async () => {
+                      setThBusy(true);
+                      try { await adminApi.turboHireStop(); setTurboHire(await adminApi.turboHireStatus()); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setThBusy(false); }
+                    }}
+                  >
+                    Stop
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+                  <input
+                    aria-label="TurboHire portal URL or orgId"
+                    placeholder="Discover portal URL or orgId (e.g. https://company.turbohire.co/dashboardv2?orgId=...)"
+                    value={thDiscoverInput}
+                    onChange={(e) => setThDiscoverInput(e.target.value)}
+                    style={{ flex: 1, minWidth: 260, minHeight: 34, fontSize: 12.5, padding: '0 10px' }}
+                  />
+                  <button
+                    className="btn btn-ghost"
+                    disabled={thBusy || !thDiscoverInput.trim()}
+                    onClick={async () => {
+                      setThBusy(true); setError(null);
+                      try {
+                        const res = await adminApi.turboHireDiscover(thDiscoverInput.trim());
+                        setThDiscoverInput('');
+                        setTurboHire(await adminApi.turboHireStatus());
+                        setNotice(`Discovered TurboHire portal: ${res.portal.companyName}`);
+                      } catch (e) { setError((e as Error).message); }
+                      finally { setThBusy(false); }
+                    }}
+                  >
+                    Discover &amp; Add Portal
+                  </button>
+                </div>
+
+                {turboHire?.portals && turboHire.portals.length > 0 && (
+                  <div style={{ fontSize: 12, marginBottom: 8 }}>
+                    {turboHire.portals.map((p) => (
+                      <div key={p.orgId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 0', borderTop: '1px solid #e2e8f0' }}>
+                        <div>
+                          <strong>{p.companyName}</strong>{' '}
+                          <span className="muted">({p.subdomain}.turbohire.co · {p.lastJobCount ?? 0} jobs · {p.lastStatus ?? 'pending'})</span>
+                        </div>
+                        <button
+                          className="btn btn-ghost"
+                          style={{ fontSize: 11.5, padding: '2px 8px' }}
+                          disabled={thBusy}
+                          onClick={async () => {
+                            setThBusy(true);
+                            try {
+                              await adminApi.turboHireTogglePortal(p.orgId, !p.enabled);
+                              setTurboHire(await adminApi.turboHireStatus());
+                            } catch (e) { setError((e as Error).message); }
+                            finally { setThBusy(false); }
+                          }}
+                        >
+                          {p.enabled ? 'Disable' : 'Enable'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {turboHire?.state && (
+                  <div className="muted" style={{ fontSize: 12, marginBottom: turboHire.recentErrors?.length ? 8 : 0 }}>
+                    {turboHire.state.currentStep} · Portals: {turboHire.state.portalsScanned}/{turboHire.state.portalsTotal} ·
+                    Saved: {turboHire.state.savedCount} · Updated: {turboHire.state.updatedCount} ·
+                    Dup: {turboHire.state.duplicateCount} · Expired: {turboHire.state.expiredCount} ·
+                    Errors: {turboHire.state.errorsCount}
+                  </div>
+                )}
+
+                {turboHire?.recentErrors && turboHire.recentErrors.length > 0 && (
+                  <details style={{ fontSize: 12 }}>
+                    <summary style={{ cursor: 'pointer', color: '#dc2626' }}>
+                      Error logs ({turboHire.recentErrors.length})
+                    </summary>
+                    <div style={{ marginTop: 6, maxHeight: 140, overflowY: 'auto' }}>
+                      {turboHire.recentErrors.slice(0, 10).map((err, i) => (
+                        <div key={`${err.timestamp}-${i}`} className="muted" style={{ padding: '2px 0' }}>
+                          {new Date(err.timestamp).toLocaleString()} {err.companyName ? `[${err.companyName}] ` : ''}{err.message}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
 
@@ -1280,32 +1423,7 @@ function DashboardView() {
                             </span>
                           </td>
                           <td data-label="Moderate">
-                            <div style={{ display: 'flex', gap: 6 }}>
-                              {job.status !== 'published' && (
-                                <button
-                                  className="btn btn-ghost"
-                                  onClick={() => handleJobStatus(job.id, 'published')}
-                                >
-                                  Publish
-                                </button>
-                              )}
-                              {job.status !== 'hidden' && (
-                                <button
-                                  className="btn btn-ghost"
-                                  onClick={() => handleJobStatus(job.id, 'hidden')}
-                                >
-                                  Hide
-                                </button>
-                              )}
-                              {job.status !== 'expired' && (
-                                <button
-                                  className="btn btn-ghost"
-                                  onClick={() => handleJobStatus(job.id, 'expired')}
-                                >
-                                  Expire
-                                </button>
-                              )}
-                            </div>
+                            <JobModeration key={job.status} title={job.title} status={job.status} apply={status => handleJobStatus(job.id, status)} />
                           </td>
                         </tr>
                       ))}

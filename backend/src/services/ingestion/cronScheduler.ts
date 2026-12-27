@@ -5,6 +5,7 @@ import { queue, state as getScanControlState } from './control.js';
 import { runExpirySweep } from './runner.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
 import { getHireDoorConfig, getHireDoorStatus, startHireDoorScan } from './adapters/hiredoor.js';
+import { getTurboHireStatus, startTurboHireScan } from './adapters/turbohire.js';
 
 export type CronScheduleKind = 'daily_ist' | 'interval';
 export type CronStatus = 'idle' | 'running' | 'completed' | 'partial' | 'failed' | 'skipped';
@@ -172,6 +173,56 @@ async function runJobBody(scheduleId: string): Promise<{
   errorMessage?: string;
   meta?: Record<string, unknown>;
 }> {
+  if (scheduleId === 'turbohire_incremental') {
+    const th = await getTurboHireStatus();
+    if (th.state.isActive) {
+      return {
+        status: 'skipped',
+        jobsProcessed: 0,
+        jobsInserted: 0,
+        jobsUpdated: 0,
+        jobsExpired: 0,
+        errorCount: 0,
+        summary: 'Skipped because a TurboHire scan is already active.',
+      };
+    }
+    startTurboHireScan({ mode: 'incremental' });
+    const deadline = Date.now() + 15 * 60_000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 3_000));
+      const latest = await getTurboHireStatus();
+      if (!latest.state.isActive) {
+        const s = latest.state;
+        return {
+          status: s.status === 'failed' ? 'failed' : s.errorsCount > 0 ? 'partial' : 'completed',
+          jobsProcessed: s.jobsExtracted,
+          jobsInserted: s.savedCount,
+          jobsUpdated: s.updatedCount,
+          jobsExpired: s.expiredCount,
+          errorCount: s.errorsCount,
+          summary: s.message,
+          errorMessage: s.lastError ?? undefined,
+          meta: {
+            portalsScanned: s.portalsScanned,
+            portalsSucceeded: s.portalsSucceeded,
+            portalsFailed: s.portalsFailed,
+            duplicates: s.duplicateCount,
+            durationMs: s.durationMs,
+          },
+        };
+      }
+    }
+    return {
+      status: 'partial',
+      jobsProcessed: 0,
+      jobsInserted: 0,
+      jobsUpdated: 0,
+      jobsExpired: 0,
+      errorCount: 0,
+      summary: 'TurboHire scan still running after 15m wait window.',
+    };
+  }
+
   if (scheduleId === 'hiredoor_incremental') {
     const hd = await getHireDoorStatus();
     if (hd.state.isActive) {

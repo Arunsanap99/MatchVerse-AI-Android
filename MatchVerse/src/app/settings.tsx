@@ -102,7 +102,9 @@ export default function AccountSettingsScreen() {
             <View key={k} style={styles.row}>
               <Text style={styles.rowLbl}>{label}</Text>
               <Switch
-                trackColor={{ true: COLORS.blue }}
+                accessibilityLabel={label}
+                trackColor={{ false: "#64748b", true: "#08776c" }}
+                thumbColor="white"
                 disabled={!prefs || pending}
                 value={!!prefs && prefs[k] !== false}
                 onValueChange={async (value) => {

@@ -11,7 +11,6 @@ test('worker status distinguishes an expired lease, an active host and Windows',
   assert.equal(workerStatus({ worker: 'other', lease_until }, 1000).workerKind, 'server');
 });
 test('credentials never authorize restricted sources', () => {
-  assert.ok(credentialBlocker('hiredoor', new Set(['hiredoor'])));
   assert.ok(credentialBlocker('linkedin', new Set(['linkedin'])));
   assert.equal(credentialBlocker('ashby', new Set()), null);
   assert.equal(credentialBlocker('jooble', new Set(['jooble'])), null);

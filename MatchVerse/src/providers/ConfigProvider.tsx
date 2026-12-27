@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {router} from 'expo-router';
 import {getAccessToken,getSupabaseClient} from '@/lib/supabase';
 import {useAuth} from '@/providers/AuthProvider';
+import {ui} from '@/components/mv/ui';
 import {Text} from '@/components/mv/Typography';
 
 export type Release={preview?:boolean;key:string;version:number;ends_at:string|null;payload:Record<string,string|number>};
@@ -76,10 +77,23 @@ export function ConfigProvider({children}:{children:React.ReactNode}){
 export function useEnabled(key:string){
   return !useContext(Config).some(x=>(x.key==='feature:'+key||x.key==='feature:maintenance')&&x.payload.access==='disabled');
 }
+function CouponDetails({coupon}:{coupon:Release}){
+  const p=coupon.payload;
+  const amount=p.discount==='percent'?p.value+'% off':'INR '+(Number(p.value)/100).toFixed(2)+' off';
+  return <View style={{padding:12,gap:4,borderRadius:10,backgroundColor:'#e6f6f2',borderColor:'#9bcfc3',borderWidth:1}}>
+    <Text style={{fontWeight:'700',color:'#075c55'}}>{amount}</Text>
+    <Text style={ui.muted}>Coupon code</Text>
+    <Text selectable style={ui.title}>{coupon.key.slice(7).toUpperCase()}</Text>
+    {Number(p.minimum)>0&&<Text style={ui.muted}>Minimum spend INR {(Number(p.minimum)/100).toFixed(2)}</Text>}
+    {p.eligibility==='first'&&<Text style={ui.muted}>First purchase only</Text>}
+  </View>;
+}
+
 export function PublishedCards({slot}:{slot:'home'|'profile'|'matches'|'plans'}){
   const checkout=useContext(Checkout);
   const items=useContext(Config);
   const plans=items.filter(x=>x.key.startsWith('plan:'));
+  const coupons=items.filter(x=>x.key.startsWith('coupon:'));
   const cards=items.filter(x=>slot==='plans'&&x.key.startsWith('plan:')||
     x.key.startsWith('offer:')&&x.payload.placement===slot&&(x.payload.plan==='free'||plans.some(p=>p.key==='plan:'+x.payload.plan))&&
     (!x.payload.coupon||items.some(c=>c.key==='coupon:'+x.payload.coupon&&c.payload.plan===x.payload.plan)))
@@ -89,15 +103,18 @@ export function PublishedCards({slot}:{slot:'home'|'profile'|'matches'|'plans'})
     {slot==='plans'&&<View style={{backgroundColor:'#e3f7f2',borderRadius:16,padding:14,flexDirection:'row',justifyContent:'space-between'}}>
       <Text style={{color:'#075c55',fontWeight:'700'}}>Current plan</Text><Text style={{color:'#075c55',fontWeight:'700'}}>Free</Text>
     </View>}
-    {cards.map(({key,payload:p,preview})=><View key={key} style={{backgroundColor:'white',borderRadius:18,padding:16,borderWidth:1,borderColor:'#b9e2ef',gap:5}}>
+    {slot==='plans'&&coupons.filter(c=>c.payload.plan==='free'&&!plans.some(p=>p.key==='plan:free')&&!cards.some(o=>o.payload.coupon===c.key.slice(7))).map(c=>
+      <View key={c.key} style={ui.box}><Text style={ui.title}>{c.payload.name}</Text><CouponDetails coupon={c}/></View>)}
+    {cards.map(({key,payload:p,preview})=><View key={key} style={ui.box}>
     <Text style={{color:'#08776c',fontWeight:'700'}}>{preview!==false?'Test preview':key.startsWith('plan:')?'Free plan':'Offer'}{p.badge?'  /  '+p.badge:''}</Text>
     <Text style={{fontSize:18,fontWeight:'700',color:'#162b4a'}}>{p.name}</Text>
     {!!p.description&&<Text style={{color:'#475569'}}>{p.description}</Text>}
     {key.startsWith('plan:')?<><Text style={{fontWeight:'700',color:'#2563eb'}}>{Number(p.price)>0?'INR '+(Number(p.price)/100).toFixed(2)+' / '+String(p.cadence):'Free'}</Text>
       {Number(p.original)>0&&<Text style={{textDecorationLine:'line-through'}}>INR {(Number(p.original)/100).toFixed(2)}</Text>}
       {!!p.benefits&&<Text>{p.benefits}</Text>}{!!p.trialDays&&<Text>{p.trialDays} day trial</Text>}
+      {coupons.filter(c=>c.payload.plan===key.slice(5)).map(c=><CouponDetails key={c.key} coupon={c}/>)}
       {checkout&&preview!==false&&Number(p.price)>0&&<PreviewCheckout plan={key} />}</>:<>
-      {!!p.coupon&&<Text>Code {String(p.coupon).toUpperCase()}</Text>}
+      {coupons.filter(c=>c.key==='coupon:'+p.coupon&&c.payload.plan===p.plan).map(c=><CouponDetails key={c.key} coupon={c}/>)}
       {slot!=='plans'&&p.plan!=='free'&&<Pressable accessibilityRole="button" style={{paddingVertical:13}} onPress={()=>router.push('/settings')}><Text style={{color:'#174eb8'}}>View plans</Text></Pressable>}</>}
   </View>)}</View>;
 }
@@ -137,8 +154,8 @@ function PreviewCheckout({plan}:{plan:string}){
     finally{lock.current=false;wait(false)}
   }
   return <View style={{gap:8}}>
-    {!receipt&&<TextInput placeholder="Optional test coupon" autoCapitalize="characters" value={code} onChangeText={setCode} style={{borderWidth:1,borderColor:'#94a3b8',borderRadius:12,padding:12}}/>}
-    {!!receipt&&<><Text>Sandbox total INR {(receipt.amount/100).toFixed(2)}</Text><Image source={{uri:receipt.imageUrl}} style={{height:220,width:220,alignSelf:'center'}} resizeMode="contain"/></>}
+    {!receipt&&<TextInput placeholder="Optional test coupon" autoCapitalize="characters" value={code} onChangeText={setCode} accessibilityLabel="Optional test coupon" style={ui.field}/>}
+    {!!receipt&&<><Text>Sandbox total INR {(receipt.amount/100).toFixed(2)}</Text><Image source={{uri:receipt.imageUrl}} style={{aspectRatio:1,width:'100%',maxWidth:220,alignSelf:'center'}} resizeMode="contain"/></>}
     <Pressable accessibilityRole="button" disabled={busy} onPress={()=>void run()} style={{padding:14,borderRadius:12,backgroundColor:'#2563eb'}}>
       <Text style={{color:'white'}}>{busy?'Checking...':receipt?'Check test receipt':'Request sandbox QR'}</Text>
     </Pressable>
