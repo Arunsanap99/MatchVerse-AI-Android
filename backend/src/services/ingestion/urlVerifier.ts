@@ -1,6 +1,7 @@
 import { stripHtml } from './validator.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { fetchAtsBoard } from './adapters/ats.js';
+import { EXPANDED_NEW_ATS_IDS, isApprovedExpandedAtsUrl, type ExpandedNewAtsType } from './adapters/expandedAts.js';
 import type { RawJobCandidate } from './types.js';
 
 export const boards = [
@@ -429,6 +430,9 @@ const ATS_DIRECT_HOSTS = new Set([
 ]);
 
 export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
+  if (EXPANDED_NEW_ATS_IDS.has(source as ExpandedNewAtsType)) {
+    return isApprovedExpandedAtsUrl(source, url);
+  }
   if (source === 'turbohire') {
     try {
       const u = new URL(url);
