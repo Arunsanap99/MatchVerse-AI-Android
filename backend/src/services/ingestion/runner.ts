@@ -361,10 +361,10 @@ export async function persistJobs(
   }
 
   // 2. Bulk-load existing jobs matching incoming fingerprints or canonical_keys
-  const existingByFp = new Map<string, { id: string; sources: unknown[]; skills: string[]; seen: string }>();
+  const existingByFp = new Map<string, { id: string; sources: unknown[]; skills: string[]; salary: string|null; seen: string }>();
   const existingByCanonical = new Map<
     string,
-    { id: string; sources: unknown[]; skills: string[]; seen: string }
+    { id: string; sources: unknown[]; skills: string[]; salary: string|null; seen: string }
   >();
 
   const fps = jobs.map((j) => j.fingerprint);
@@ -373,13 +373,13 @@ export async function persistJobs(
   for (let i = 0; i < fps.length; i += 100) {
     const { data, error } = await admin
       .from('jobs')
-      .select('id, fingerprint, canonical_key, sources, skills,last_seen_at')
+      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at')
       .in('fingerprint', fps.slice(i, i + 100));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
       const entry = {
         id: String(r.id),
-        seen: r.last_seen_at,
+        seen: r.last_seen_at, salary:r.salary_text,
         sources: Array.isArray(r.sources) ? r.sources : [],
         skills: Array.isArray(r.skills) ? r.skills : [],
       };
@@ -391,13 +391,13 @@ export async function persistJobs(
   for (let i = 0; i < cks.length; i += 100) {
     const { data, error } = await admin
       .from('jobs')
-      .select('id, fingerprint, canonical_key, sources, skills,last_seen_at')
+      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at')
       .in('canonical_key', cks.slice(i, i + 100));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
       const entry = {
         id: String(r.id),
-        seen: r.last_seen_at,
+        seen: r.last_seen_at, salary:r.salary_text,
         sources: Array.isArray(r.sources) ? r.sources : [],
         skills: Array.isArray(r.skills) ? r.skills : [],
       };
@@ -416,7 +416,8 @@ export async function persistJobs(
   for (const job of jobs) {
     const existing = existingByFp.get(job.fingerprint) ?? existingByCanonical.get(job.canonicalKey);
     if (existing) {
-      if (
+      const pay=existing.salary ? {salary_text:null} : payColumns(job);
+      if (!pay.salary_text &&
         Date.parse(existing.seen) > Date.now() - 6 * 3600000 &&
         existing.sources.some((x) => (x as { applyUrl: string }).applyUrl === job.applyUrl)
       ) {
@@ -434,7 +435,6 @@ export async function persistJobs(
         }
       }
       const mergedSkills = Array.from(new Set([...existing.skills, ...job.skills])).slice(0, 30);
-      const pay=payColumns(job);
       if(mergedSources.length===existing.sources.length && mergedSkills.length===existing.skills.length && !job.expiresAt && !pay.salary_text){
         touches.add(existing.id);
         continue;

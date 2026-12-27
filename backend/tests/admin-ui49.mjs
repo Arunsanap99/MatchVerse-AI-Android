@@ -111,6 +111,11 @@ try{
   await label(title).click();await wait(title);
   await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);
   await page.waitForTimeout(2100);
+  if(k==='overview'){
+    await page.setViewportSize({width:320,height:850});await snap('admin-clean-overview-320');
+    await page.setViewportSize({width:390,height:844});
+  }
+  if(['sources','overview','jobs'].includes(k))await snap('admin-clean-'+k);
   if(k==='settings'){
     const before=configReads;
     await page.evaluate(()=>{window.handlers.mv_config_signal();window.handlers.mv_config_signal()});
@@ -122,10 +127,16 @@ try{
   if(k==='jobs'){
     await click('Details');await wait('OK');await click('OK');
     await click('New draft');await wait('Review');await click('Cancel');
+    const listed=page.waitForResponse(r=>r.url().includes('&pay=listed'));
+    await click('Pay listed');const payRows=(await (await listed).json()).items;
+    if(payRows.some(row=>!row.salary_text))throw Error('Missing advertised pay');
+    if(payRows.length){await wait(payRows[0].salary_text);await snap('admin-clean-pay')}
+    console.log('Real salary rows on first page',payRows.length);
+    await click('All');
     await page.getByPlaceholder('Search jobs by title or company...').fill('engineer');await click('Find');await wait('Official posting');
     await click('Published');await wait('Official posting');
   }
-  if(k==='sources'){await wait('127 sources');await click('Failed');await page.getByText(/^\d+ sources?$/).first().waitFor();await click('All');await wait('127 sources')}
+  if(k==='sources'){await wait(count(registry.length));await click('Failed');await page.getByText(/^\d+ sources?$/).first().waitFor();await click('All');await wait(count(registry.length))}
   if(k==='users'){await page.getByPlaceholder('Search users by name or email...').fill('no-results-test');await click('Find');await wait('No matching records.');await label('Clear search').click()}
   if(k==='reports'){for(const days of ['1d','30d','90d','7d']){await click(days);await wait('Share CSV')}}
   const review=async name=>{await click(name);await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');console.log('reviewed',name)};

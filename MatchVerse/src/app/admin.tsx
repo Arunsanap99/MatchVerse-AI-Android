@@ -1,3 +1,4 @@
+import { watchAdminChanges } from '@/lib/adminWatch';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { ScanSummary } from '@/components/mv/ScanSummary';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
@@ -19,6 +20,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, Download, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
+import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
 import { RazorpayTestCheckoutCard } from '@/components/mv/RazorpayTestCheckoutCard';
 import { useAuth } from '@/providers/AuthProvider';
@@ -43,7 +45,7 @@ const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs
   security: Lock, audit: History, settings: Settings };
 const filters: Record<string, string[]> = {
   users:['candidate','admin'],
-  jobs: ['published', 'hidden', 'draft', 'expired'],
+  jobs: ['published', 'hidden', 'draft', 'expired','pay listed'],
   sources: ['operational', 'ready', 'failed', 'disabled', 'blocked'],
   tickets: ['open', 'in_progress', 'resolved'],
 };
@@ -102,7 +104,7 @@ export default function NativeAdmin() {
           <ArrowLeft color="#0f172a" />
         </Pressable>
         <Text style={[s.title, { flex: 1 }]}>{item?.[1] || 'Admin dashboard'}</Text>
-        <ShieldCheck color="#0d9488" />
+        {item ? React.createElement(icons[item[0]],{size:21,color:'#08776c'}) : <ShieldCheck color="#0d9488" />}
       </View>
       {!verified ? (
         error ? (
@@ -233,12 +235,21 @@ function Panel({ section }: { section?: Section }) {
     const foreground=AppState.addEventListener('change',state=>{if(state==='active'){if(!section)updateScan(v=>v+1);clearAdminReads();invalidate('overview','scans/control')}});
     return ()=>{current=false;clearTimeout(pending);foreground.remove();if(channel)void sb?.removeChannel(channel)};
   },[section,refresh]));
+  const owner=data?.access.role==='super_admin';
+  useFocusEffect(useCallback(()=>{
+    if(!owner||!isAdminApiConfigured)return;
+    return watchAdminChanges(()=>{
+      if(lock.current)return;
+      if(!section)updateScan(v=>v+1);
+      void refresh(true);
+    });
+  },[owner,refresh,section]));
   const refreshScans = useCallback(() => void refresh(true), [refresh]);
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
     () =>
       data?.rows.filter(
-        (r) => remote || (r.title + ' ' + r.info).toLowerCase().includes(query.trim().toLowerCase()),
+        (r) => remote || (r.title + ' ' + r.info + ' ' + (r.status || '')+' '+(r.searchKey||'')).toLowerCase().includes(query.trim().toLowerCase()),
       ) || [],
     [data, query, remote],
   );
@@ -320,7 +331,7 @@ function Panel({ section }: { section?: Section }) {
                     ? 'Search support tickets...'
                     : section === 'audit'
                       ? 'Search audit events...'
-                      : 'Search admin sections...'
+                      : section ? 'Search '+sections.find(t=>t[0]===section)?.[1].toLowerCase()+'...' : 'Search admin sections...'
           }
           returnKeyType="search"
           onChangeText={(v) => {
@@ -366,7 +377,7 @@ function Panel({ section }: { section?: Section }) {
       >
         {!query && <View style={s.hero}>
           <View style={[s.row, { justifyContent: 'space-between' }]}>
-            <Text style={{ color: 'white', fontSize: 23, fontWeight: '700' }}>MatchVerse</Text>
+            <Text style={{ color: 'white', fontSize: 20, fontWeight: '700' }}>MatchVerse</Text>
             {(() => {
               const apiOk = isAdminApiConfigured && !error && !!data;
               const status = !apiOk
@@ -484,7 +495,7 @@ function Panel({ section }: { section?: Section }) {
         {common}
         {data && !!query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
-          [...new Set(sections.map((t) => t[3]))].map((group) => {
+          [...new Set(sections.map((t) => t[3]))].sort((a,b)=>Number(a==='System')-Number(b==='System')).map((group) => {
             const list = sections.filter(
               (t) =>
                 t[3] === group &&
@@ -504,6 +515,7 @@ function Panel({ section }: { section?: Section }) {
                     <Icon size={18} color={openGroup?'#077669':'#225bb8'} />
                   </View>
                   <Text style={[s.sectionGroupTitle,{flex:1}]}>{group}</Text>
+                  <Text style={{fontSize:12,color:'#537092'}}>{list.length}</Text>
                   <ChevronRight size={17} color="#627c98" style={{transform:[{rotate:openGroup?'90deg':'0deg'}]}} />
                 </Pressable>}
                 {openGroup && list.map(([key,label])=>(
@@ -550,13 +562,13 @@ function Panel({ section }: { section?: Section }) {
             {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
             {section === 'sources' && <>
               <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>
-              <Text style={s.note}>Operational means the latest scan in the past 7 days returned valid listings without errors. Ready means enabled and configured.</Text>
+              <Text style={s.note}>Operational: successful scan in the last 7 days. Ready: enabled and configured.</Text>
             </>}
             {filters[section] && (
               <View style={s.row}>
                 {['', ...filters[section]].map((f) =>
                   button(
-                    f ? f[0].toUpperCase() + f.slice(1) : 'All',
+                    f ? f[0].toUpperCase() + f.slice(1).replaceAll('_',' ') : 'All',
                     () => {
                       choose(f);
                       go(0);
@@ -585,11 +597,16 @@ function Panel({ section }: { section?: Section }) {
         }
         ListEmptyComponent={!busy && !error ? <Text style={s.note}>No matching records.</Text> : undefined}
         renderItem={({ item, index }) => (
-          <View style={s.card}>
-            <Text style={s.title}>{item.title}</Text>
-            <Text selectable style={section === 'overview' ? s.number : s.note}>
-              {item.info}
-            </Text>
+          <View style={[s.card,section==='overview'&&/^\d+$/.test(item.info)&&s.metricRow]}>
+            <View style={[s.row,section==='overview'&&/^\d+$/.test(item.info)&&{flex:1}]}>
+              <Text style={[s.title,{flexGrow:1,flexShrink:1,fontSize:16}]}>{item.title}</Text>
+              {!!item.status && <Text style={[s.status,!['operational','published'].includes(item.status)&&s.neutral]}>{item.status}</Text>}
+            </View>
+            {section==='overview' && /^\d+$/.test(item.info)
+              ? <Text style={s.number}>{Number(item.info).toLocaleString('en-IN')}</Text>
+              : !!item.info && <Text selectable style={s.note}>{item.info}</Text>}
+            {item.pay!==undefined && <SalaryLabel value={item.pay}/>}
+
             {typeof item.metric === 'number' && (
               <View style={{ height: 8, borderRadius: 8, backgroundColor: '#e2e8f0' }}>
                 <View
@@ -772,7 +789,7 @@ const s = StyleSheet.create({
   glyph: { borderRadius:11, backgroundColor:'#eaf2ff', padding:8 },
   stat: { flex: 1, borderRadius: 14, backgroundColor: '#164579', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
   sectionGroupTitle: { color: '#0f172a', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
-  bar: { flexDirection: 'row', padding: 18, gap: 16, alignItems: 'center', backgroundColor: 'white' },
+  bar: { flexDirection: 'row', padding: 16, gap: 16, alignItems: 'center', backgroundColor: 'white' },
   list: { padding: 16, paddingBottom: 44, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
   group: {backgroundColor:'white',borderRadius:16,borderWidth:1,borderColor:'#dfebf6',overflow:'hidden'},
@@ -782,8 +799,11 @@ const s = StyleSheet.create({
   hero: { padding: 14, paddingBottom: 4, gap: 3, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
   number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
-  card: { backgroundColor: 'white', borderRadius: 16, padding: 16, gap: 10 },
-  note: { color: '#475569', lineHeight: 21 },
+  card: { backgroundColor: 'white', borderRadius: 16, padding: 15, gap: 9, borderWidth:1, borderColor:'#deebf6' },
+  metricRow:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',minHeight:72},
+  status:{fontSize:11,fontWeight:'700',textTransform:'capitalize',borderRadius:9,paddingHorizontal:9,paddingVertical:5,backgroundColor:'#def7f1',color:'#08695e'},
+  neutral:{backgroundColor:'#eef3fa',color:'#415675'},
+  note: { color: '#475569', fontSize:13, lineHeight: 20 },
   input: {
     borderRadius: 12,
     paddingHorizontal: 12,

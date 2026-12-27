@@ -38,7 +38,7 @@ export type Action = {
   secret?: boolean;
   kind?: string;
 };
-export type Row = { title: string; info: string; actions: Action[]; metric?: number };
+export type Row = { searchKey?:string; pay?:string|null; status?:string; title: string; info: string; actions: Action[]; metric?: number };
 const inflightGets = new Map<string, Promise<Data>>();
 const getCache = new Map<string, { data: Data; expiresAt: number }>();
 let cachedSession: string | null = null;
@@ -52,7 +52,7 @@ export function clearAdminReads() {
   inflightGets.clear();
 }
 function cacheLifetime(path: string) {
-  if (path === 'request-id') return 0;
+  if (path === 'request-id' || path.startsWith('configuration/changes')) return 0;
   if (path === 'permissions') return 60_000;
   if (path === 'catalog' || path === 'sources') return 60_000;
   if (path === 'overview') return 20_000;
@@ -279,7 +279,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     if (key === 'security') add('Connection', base + ' · Supabase user verification and server role checks');
   }
   if (key === 'jobs') {
-    const r = await request('jobs?offset=' + page * 50 + '&status=' + filter + '&q=' + encodeURIComponent(q));
+    const r = await request('jobs?offset=' + page * 50 + (filter==='pay listed'?'&pay=listed':'&status='+filter) + '&q=' + encodeURIComponent(q));
     more = r.items.length === 50;
     add(
       'Official posting',
@@ -301,9 +301,8 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         j.title,
         line(
           j.company_name,
-          j.status,
           j.remote ? 'Remote' : j.location || 'On-site',
-          j.salary_text || 'Not disclosed',
+
           j.source_id,
           applyHost,
         ),
@@ -332,6 +331,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
             ),
           ),
       );
+      Object.assign(rows[rows.length-1],{pay:j.salary_text||null,status:j.status});
     }
   }
   if (key === 'sources') {
@@ -362,19 +362,20 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       add(
         s.name,
         line(
-          s.id,
-          s.kind,
+          String(s.kind||'').replaceAll('_',' '),
           s.enabled ? 'Enabled' : 'Disabled',
-          m?.classification,
+
           m?.blocker,
           m?.fetched != null ? m.fetched+' fetched, '+m.inserted+' inserted, '+m.errors+' errors' : '',
           s.last_error?.slice(0,160),
           m?.available ? (s.config?.intervalMinutes ? 'Minimum '+s.config.intervalMinutes+' min' : 'Global schedule') : '',
-          s.last_status,
-          when(s.last_scan_at),
+          s.last_status?.replaceAll('_',' '),
+          s.last_scan_at ? when(s.last_scan_at) : 'No scan yet',
         ),
         ...actions,
       );
+      rows[rows.length-1].status=m?.classification?.replaceAll('_',' ');
+      rows[rows.length-1].searchKey=s.id;
     }
   }
   if (key === 'live' || key === 'automation') {

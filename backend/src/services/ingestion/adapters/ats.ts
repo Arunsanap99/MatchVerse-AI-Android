@@ -1,3 +1,4 @@
+import {atsSalary} from '../salary.js';
 import type { RawJobCandidate } from '../types.js';
 
 export type SupportedAtsType =
@@ -63,6 +64,7 @@ export async function fetchGreenhouseBoard(boardToken: string, companyName?: str
     const locObj = j.location as { name?: string } | undefined;
     return {
       sourceId: 'greenhouse',
+    salaryText: atsSalary(j),
       externalId: `${boardToken}:${String(j.id ?? '')}`,
       companyName: companyName || boardToken,
       title: String(j.title ?? ''),
@@ -82,6 +84,7 @@ export async function fetchLeverBoard(slug: string, companyName?: string): Promi
     const cats = j.categories as { location?: string; commitment?: string } | undefined;
     return {
       sourceId: 'lever',
+    salaryText: atsSalary(j),
       externalId: `${slug}:${String(j.id ?? '')}`,
       companyName: companyName || slug,
       title: String(j.text ?? ''),
@@ -101,6 +104,7 @@ export async function fetchAshbyBoard(slug: string, companyName?: string): Promi
   );
   return (data.jobs ?? []).filter(j=>j.isListed!==false).map((j) => ({
     sourceId: 'ashby',
+    salaryText: atsSalary(j),
     externalId: `${slug}:${String(j.id ?? '')}`,
     companyName: companyName || slug,
     title: String(j.title ?? ''),

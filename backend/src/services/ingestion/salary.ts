@@ -16,5 +16,35 @@ export function payColumns(job:{salaryText:string|null;descriptionText:string|nu
   const range=indiaAnnualPay(job.descriptionText);
   if(range && (!job.salaryText || job.salaryText===range.text))
     return {salary_text:range.text,salary_min:range.min,salary_max:range.max,salary_currency:'INR'};
-  return {salary_text:job.salaryText};
+  return {salary_text:job.salaryText?.trim() || advertisedPay(job.descriptionText)};
+}
+
+// Use only explicitly advertised pay. Keep the provider's currency and interval.
+export function atsSalary(row:Record<string,unknown>):string|null {
+  const ashby=(row.compensation as {scrapeableCompensationSalarySummary?:unknown}|null)?.scrapeableCompensationSalarySummary;
+  if(typeof ashby==='string' && /\d/.test(ashby) && ashby.length<=180) return ashby.trim();
+  const range=row.salaryRange as Record<string,unknown>|undefined;
+  if(!range || typeof range.currency!=='string'|| !/^[A-Z]{3}$/.test(range.currency))return null;
+  const {min,max,currency,interval}=range;
+  const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
+  if((!valid(min)&&!valid(max))||(valid(min)&&valid(max)&&min>max))return null;
+  const fmt=(n:number)=>n.toLocaleString(currency==='INR'?'en-IN':'en-US');
+  const amount=valid(min)&&valid(max)?fmt(min)+(max===min?'':' - '+fmt(max)):
+    valid(min)?'from '+fmt(min):'up to '+fmt(max as number);
+  const unit=typeof interval==='string'&&/^(?:per[- ]?)?(hour|day|week|month|year)s?$/i.test(interval)?' / '+interval.toLowerCase().replace(/^per[- ]?/,'').replace(/s$/,''):'';
+  return currency+' '+amount+unit;
+}
+
+export function advertisedPay(description?:string|null):string|null {
+  if(!description)return null;
+  const text=description.replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/<[^>]*>/g,' ')
+    .replace(/&(?:nbsp|#160);/gi,' ').replace(/&(?:ndash|mdash);/gi,'-').replace(/\s+/g,' ');
+  const pattern=/\b(salary|stipend|ctc|base pay|salary range|pay range)\s*[:=-]\s*((?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:-|to|\u2013|\u2014)\s*(?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?)?\s*(?:LPA|lakhs? per annum|(?:\/|per)\s*(?:month|annum|year|hour|day|week))\b)/gi;
+  const matches=[...text.matchAll(pattern)];
+  if(matches.length!==1)return null;
+  const [,label,amount]=matches[0];
+  if(!/^(?:INR|Rs\.?|\u20b9)|LPA|lakhs?/i.test(amount))return null;
+  const nums=(amount.match(/[\d,.]+/g)??[]).map(n=>Number(n.replaceAll(',','')));
+  if(nums.some(n=>!(n>0))||nums[1]<nums[0])return null;
+  return (/stipend/i.test(label)?'Stipend: ':'')+amount;
 }

@@ -19,5 +19,7 @@ try {
  assert.equal(await get('configuration',''),401);
  assert.equal(await get('configuration',b),403);
  assert.equal(await get('configuration'),200);
+ assert.equal(await get('configuration/changes',b),403);
+ assert.equal(await get('configuration/changes'),200);
  for(const path of ['overview','overview','overview','sources','catalog','scans/control','billing'])assert.equal(await get(path),200);
 }finally{server.close()}

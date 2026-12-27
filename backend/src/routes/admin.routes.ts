@@ -1,3 +1,4 @@
+import {adminChanges} from '../services/adminChanges.js';
 import {configAdmin} from './configuration.js';
 import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
 import {operations,allowed,scope} from './operations.js';
@@ -82,11 +83,12 @@ export function createAdminRouter(verifier?: TokenVerifier) {
 
   router.use(authenticate, requireAdmin);
   type OverviewEntry = {value?: Record<string,unknown>; expiresAt:number; flight?:Promise<Record<string,unknown>>};
+  const changes=adminChanges();
   const overviewByAccount=new Map<string,OverviewEntry>();
   const ADMIN_OVERVIEW_TTL_MS = 20_000;
 
   router.use((req, res, next) => {
-    if(req.method!=='GET'){overviewByAccount.clear();res.once('finish',()=>overviewByAccount.clear())}
+    if(req.method!=='GET'){overviewByAccount.clear();res.once('finish',()=>{overviewByAccount.clear();if(res.statusCode>=200&&res.statusCode<300)changes.notify()})}
     if (req.method !== 'GET' || req.path==='/me')
       res.once('finish', () => {
         const db = getSupabaseAdminClient();
@@ -109,6 +111,10 @@ export function createAdminRouter(verifier?: TokenVerifier) {
  res.set('Cache-Control','no-store');
  if(!allowed(scope(req.user!.id),req.method,req.path))return void res.status(403).json({error:'Permission denied.'});
  next()
+ });
+ router.get('/configuration/changes',(req,res)=>{
+   if(scope(req.user!.id)!=='super_admin')return void res.sendStatus(403);
+   changes.wait(req.query.since,res);
  });
  router.use('/configuration',configAdmin);
  router.use(operations);
@@ -798,6 +804,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     if (status && ['published', 'expired', 'hidden', 'draft'].includes(status)) {
       query = query.eq('status', status);
     }
+    if (req.query.pay==='listed') query=query.not('salary_text','is',null).neq('salary_text','');
     if (source) query = query.eq('source_id', source);
     if (company) query = query.ilike('company_name', `%${company}%`);
     if (q) query = query.or(`title.ilike.%${q}%,company_name.ilike.%${q}%`);
