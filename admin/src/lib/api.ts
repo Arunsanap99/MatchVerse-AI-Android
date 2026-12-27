@@ -277,6 +277,16 @@ export interface TurboHireStatus {
   };
 }
 
+export interface ExpiryWorkerStatus {
+  active: boolean;
+  running: boolean;
+  intervalMinutes: number;
+  lastRunAt: string | null;
+  lastExpiredCount: number;
+  totalExpiredCount: number;
+  lastError: string | null;
+}
+
 export interface CronScheduleRow {
   id: string;
   name: string;
@@ -438,9 +448,13 @@ export const adminApi = {
       body: { enabled },
     }),
   cronList: () =>
-    fetchJson<{ schedules: CronScheduleRow[]; executions: CronExecutionRow[]; workerId: string; schedulerRunning: boolean }>(
-      '/api/v1/admin/cron',
-    ),
+    fetchJson<{
+      schedules: CronScheduleRow[];
+      executions: CronExecutionRow[];
+      expiryWorker?: ExpiryWorkerStatus;
+      workerId: string;
+      schedulerRunning: boolean;
+    }>('/api/v1/admin/cron'),
   cronUpdate: (
     id: string,
     patch: {

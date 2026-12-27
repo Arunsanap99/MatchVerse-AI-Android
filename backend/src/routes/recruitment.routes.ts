@@ -57,8 +57,13 @@ recruitmentRouter.get('/overview', async (_req, res) => {
   if (!overviewInflight) {
     const supabase = getSupabasePublicClient();
     const countsClient = getSupabaseAdminClient() ?? supabase;
+    const nowIso = new Date().toISOString();
     overviewInflight = Promise.all([
-      supabase.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
+      supabase
+        .from('jobs')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'published')
+        .or(`expires_at.is.null,expires_at.gt.${nowIso}`),
       supabase.from('companies').select('id', { count: 'exact', head: true }),
       countsClient.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
       countsClient
@@ -124,10 +129,12 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
   const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
 
+  const nowIso = new Date().toISOString();
   let query = supabase
     .from('jobs')
     .select(CARD_COLUMNS, { count: 'exact' })
     .eq('status', 'published')
+    .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
     .order(orderCol, { ascending, nullsFirst: false })
     .order('id')
     .range(from, to);
@@ -183,11 +190,13 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
     return;
   }
   const supabase = getSupabasePublicClient();
+  const nowIso = new Date().toISOString();
   const { data, error } = await supabase
     .from('jobs')
     .select(`${CARD_COLUMNS}, description_text`)
     .eq('id', req.params.jobId)
     .eq('status', 'published')
+    .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
     .maybeSingle();
 
   if (error) {
@@ -285,10 +294,12 @@ recruitmentRouter.get('/suggestions', async (req, res) => {
     return;
   }
   const supabase = getSupabasePublicClient();
+  const nowIso = new Date().toISOString();
   const { data } = await supabase
     .from('jobs')
     .select('title')
     .eq('status', 'published')
+    .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
     .ilike('title', `%${q}%`)
     .limit(10);
 

@@ -402,11 +402,17 @@ export async function persistJobs(
   }
 
   // 2. Bulk-load existing jobs matching incoming fingerprints or canonical_keys
-  const existingByFp = new Map<string, { id: string; sources: unknown[]; skills: string[]; salary: string|null; seen: string }>();
-  const existingByCanonical = new Map<
-    string,
-    { id: string; sources: unknown[]; skills: string[]; salary: string|null; seen: string }
-  >();
+  type ExistingEntry = {
+    id: string;
+    sources: unknown[];
+    skills: string[];
+    salary: string | null;
+    seen: string;
+    status: string | null;
+    expiresAt: string | null;
+  };
+  const existingByFp = new Map<string, ExistingEntry>();
+  const existingByCanonical = new Map<string, ExistingEntry>();
 
   const fps = jobs.map((j) => j.fingerprint);
   const cks = Array.from(new Set(jobs.map((j) => j.canonicalKey)));
@@ -414,13 +420,16 @@ export async function persistJobs(
   for (let i = 0; i < fps.length; i += 100) {
     const { data, error } = await admin
       .from('jobs')
-      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at')
+      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at,status,expires_at')
       .in('fingerprint', fps.slice(i, i + 100));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
-      const entry = {
+      const entry: ExistingEntry = {
         id: String(r.id),
-        seen: r.last_seen_at, salary:r.salary_text,
+        seen: r.last_seen_at,
+        salary: r.salary_text,
+        status: typeof r.status === 'string' ? r.status : null,
+        expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
         sources: Array.isArray(r.sources) ? r.sources : [],
         skills: Array.isArray(r.skills) ? r.skills : [],
       };
@@ -432,13 +441,16 @@ export async function persistJobs(
   for (let i = 0; i < cks.length; i += 100) {
     const { data, error } = await admin
       .from('jobs')
-      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at')
+      .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at,status,expires_at')
       .in('canonical_key', cks.slice(i, i + 100));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
-      const entry = {
+      const entry: ExistingEntry = {
         id: String(r.id),
-        seen: r.last_seen_at, salary:r.salary_text,
+        seen: r.last_seen_at,
+        salary: r.salary_text,
+        status: typeof r.status === 'string' ? r.status : null,
+        expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
         sources: Array.isArray(r.sources) ? r.sources : [],
         skills: Array.isArray(r.skills) ? r.skills : [],
       };
@@ -454,9 +466,24 @@ export async function persistJobs(
   const toUpdate: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const intelQueue: Array<{ fingerprint: string; skills: string[]; postedAt: string | null }> = [];
 
+  const nowMs = Date.now();
   for (const job of jobs) {
+    // Never insert or republish jobs whose verified UTC expiry timestamp has passed.
+    if (job.expiresAt && !Number.isNaN(Date.parse(job.expiresAt)) && Date.parse(job.expiresAt) <= nowMs) {
+      skipped++;
+      continue;
+    }
     const existing = existingByFp.get(job.fingerprint) ?? existingByCanonical.get(job.canonicalKey);
     if (existing) {
+      // Never republish or refresh last_seen_at on already-expired or hidden rows.
+      if (
+        existing.status === 'expired' ||
+        existing.status === 'hidden' ||
+        (existing.expiresAt && !Number.isNaN(Date.parse(existing.expiresAt)) && Date.parse(existing.expiresAt) <= nowMs)
+      ) {
+        skipped++;
+        continue;
+      }
       const pay=existing.salary ? {salary_text:null} : payColumns(job);
       if (!pay.salary_text &&
         Date.parse(existing.seen) > Date.now() - 6 * 3600000 &&
@@ -611,7 +638,7 @@ export async function runExpirySweep(sourceId?: string): Promise<number> {
     .from('jobs')
     .update({ status: 'expired' })
     .eq('status', 'published')
-    .lt('expires_at', nowIso);
+    .lte('expires_at', nowIso);
 
   const queryStale = admin
     .from('jobs')
