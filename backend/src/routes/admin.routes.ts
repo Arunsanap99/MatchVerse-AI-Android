@@ -21,6 +21,7 @@ import { boards } from '../services/ingestion/urlVerifier.js';
 import { env } from '../config/env.js';
 import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
+import { clearPublicJobsCache } from './recruitment.routes.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
@@ -812,6 +813,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       return;
     }
     const expired = await runExpirySweep();
+    if (expired > 0) clearPublicJobsCache();
     res.json({ expired });
   });
 
@@ -823,6 +825,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
     try {
       const summary = await revalidatePublishedJobs({ applyStatusUpdates: true });
+      clearPublicJobsCache();
       res.json({ summary });
     } catch (err) {
       logError('admin.scans.revalidate', err);
@@ -947,6 +950,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       res.status(404).json({ error: 'Job not found.' });
       return;
     }
+    clearPublicJobsCache();
     res.json({ item: data });
   });
 
