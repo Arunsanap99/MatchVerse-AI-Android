@@ -1,4 +1,6 @@
+import { clearApiClientCache } from '@/lib/api/client';
 import { authMessage } from '@/lib/authMessages';
+import { clearJobsDataCache } from '@/lib/jobsData';
 import { detachPush } from '@/lib/notifications';
 import type { Session, User } from '@supabase/supabase-js';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
@@ -124,18 +126,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let changed = false;
     supabase.auth
       .getSession()
-      .then(async ({ data }) => {
+      .then(({ data }) => {
         if (!active || changed) return;
-        setSession(data.session ?? null);
-        await loadProfile(data.session?.user ?? null);
+        const nextSession = data.session ?? null;
+        setSession(nextSession);
+        // Unblock splash screen as soon as local SecureStore session restores; profile loads in parallel.
+        setLoading(false);
+        void loadProfile(nextSession?.user ?? null);
       })
       .catch(() => {
         if (!active || changed) return;
         setSession(null);
         setProfile(null);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
+        setLoading(false);
       });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
@@ -228,6 +231,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await detachPush().catch(() => {});
     const { error } = await check.client.auth.signOut({ scope: 'local' });
     if (!error) {
+      clearApiClientCache();
+      clearJobsDataCache();
       setSession(null);
       setProfile(null);
     }

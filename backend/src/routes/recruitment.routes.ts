@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import { z } from 'zod';
 
 import { env } from '../config/env.js';
+import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 
 export const recruitmentRouter = Router();
@@ -47,6 +49,23 @@ const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresA
 const JOBS_LIST_TTL_MS = 15_000;
 const JOBS_LIST_MAX_ENTRIES = 60;
 const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
+
+const UUID_SCHEMA = z.string().uuid();
+
+export function clearPublicJobsCache(): void {
+  overviewCache = null;
+  jobsListCache.clear();
+  suggestionsCache.clear();
+}
+
+function hasExpiredItem(payload: Record<string, unknown>, nowMs: number): boolean {
+  const items = payload.items;
+  if (!Array.isArray(items)) return false;
+  return items.some((item) => {
+    const d = (item as { deadline?: unknown })?.deadline;
+    return typeof d === 'string' && !Number.isNaN(Date.parse(d)) && Date.parse(d) <= nowMs;
+  });
+}
 
 function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, '\\$&');
@@ -97,10 +116,15 @@ recruitmentRouter.get('/overview', async (_req, res) => {
         overviewInflight = null;
       });
   }
-  const payload = await overviewInflight;
-  res.setHeader('X-Cache', 'MISS');
-  res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
-  res.json(payload);
+  try {
+    const payload = await overviewInflight;
+    res.setHeader('X-Cache', 'MISS');
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.json(payload);
+  } catch (err) {
+    logError('recruitment.overview', err);
+    res.status(500).json({ error: 'Unable to load overview.' });
+  }
 });
 
 recruitmentRouter.get('/jobs', async (req, res) => {
@@ -141,12 +165,14 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     : '';
   if (canCache) {
     const hit = jobsListCache.get(cacheKey);
-    if (hit && hit.expiresAt > Date.now()) {
+    const nowMs = Date.now();
+    if (hit && hit.expiresAt > nowMs && !hasExpiredItem(hit.value, nowMs)) {
       res.setHeader('X-Cache', 'HIT');
       res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
       res.json(hit.value);
       return;
     }
+    if (hit) jobsListCache.delete(cacheKey);
   }
 
   const runQuery = async () => {
@@ -222,12 +248,17 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     }
     res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
     res.json(payload);
-  } catch {
+  } catch (err) {
+    logError('recruitment.jobs.list', err);
     res.status(500).json({ error: 'Unable to load jobs.' });
   }
 });
 
 recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
+  if (!UUID_SCHEMA.safeParse(req.params.jobId).success) {
+    res.status(404).json({ error: 'Job not found.' });
+    return;
+  }
   if (!env.hasSupabasePublic) {
     res.status(503).json({ error: 'Supabase is not configured.' });
     return;
@@ -297,6 +328,10 @@ recruitmentRouter.get('/companies', async (req, res) => {
 });
 
 recruitmentRouter.get('/companies/:companyId', async (req, res) => {
+  if (!UUID_SCHEMA.safeParse(req.params.companyId).success) {
+    res.status(404).json({ error: 'Company not found.' });
+    return;
+  }
   if (!env.hasSupabasePublic) {
     res.status(503).json({ error: 'Supabase is not configured.' });
     return;

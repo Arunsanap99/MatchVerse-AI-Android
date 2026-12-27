@@ -512,6 +512,10 @@ export function createCandidateRouter() {
   });
 
   router.post('/saved-jobs/:jobId', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.jobId).success) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
     const sb = clientFor(req);
     const { data, error } = await sb
       .from('saved_jobs')
