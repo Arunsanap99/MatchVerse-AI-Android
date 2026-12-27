@@ -1,3 +1,4 @@
+import {adminMetrics} from '../services/adminMetrics.js';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -74,34 +75,18 @@ operations.get('/reports', async (req, res) => {
   const days = Number(req.query.days || 7);
   if (![1, 7, 30, 90].includes(days)) return void res.sendStatus(400);
   const since = new Date(Date.now() - days * 86400000).toISOString();
+  const metrics=await adminMetrics(since).catch(()=>null);
+  if(!metrics)return void res.status(503).json({error:'Unable to refresh reports'});
   const measures = [
-    ['Registrations', 'profiles'],
-    ['Jobs discovered', 'jobs'],
-    ['Resume uploads', 'resumes'],
-    ['Jobs saved', 'saved_jobs'],
-    ['Applications tracked', 'job_applications'],
-    ['Support requests', 'support_tickets'],
-    ['Published jobs', 'jobs', 'status', 'published'],
-    ['Expired jobs', 'jobs', 'status', 'expired'],
-    ['Draft jobs', 'jobs', 'status', 'draft'],
-    ['Hidden jobs', 'jobs', 'status', 'hidden'],
-    ['Open tickets', 'support_tickets', 'status', 'open'],
-    ['Resolved tickets', 'support_tickets', 'status', 'resolved'],
-    ['Validated uploads', 'resumes', 'parsed_data->>validated', 'true'],
-  ];
-  const items = await Promise.all(
-    measures.map(async ([label, table, key, value]) => {
-      let q = db.from(table).select('id', { count: 'exact', head: true });
-      if (key) q = q.eq(key, value);
-      if (!key || key.startsWith('parsed')) q = q.gte('created_at', since);
-      const r = await q;
-      return {
-        label,
-        count: r.error ? null : r.count,
-        period: key === 'status' ? 'Current' : days + ' days',
-      };
-    }),
-  );
+    ['Registrations','registrations'],['Jobs discovered','jobsToday'],['Resume uploads','uploads'],
+    ['Jobs saved','saved'],['Applications tracked','tracked'],['Support requests','requests'],
+    ['Published jobs','totalJobs',true],['Expired jobs','expiredJobs',true],['Draft jobs','draftJobs',true],
+    ['Hidden jobs','hiddenJobs',true],['Open tickets','openTickets',true],['Resolved tickets','resolvedTickets',true],
+    ['Validated uploads','validated'],
+  ] as const;
+  const items=measures.map(([label,key,current])=>({
+    label:String(label),count:metrics[key] as number,period:current?'Current':days+' days',
+  }));
   // Count sign-ins separately from product activity. Never export identifiers.
   if(scope(req.user!.id)==='super_admin'){
     let suspended=0, signed=0, unseen=0,complete=false;

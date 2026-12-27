@@ -1,3 +1,4 @@
+import {adminMetrics} from '../services/adminMetrics.js';
 import {adminChanges} from '../services/adminChanges.js';
 import {configAdmin} from './configuration.js';
 import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
@@ -193,65 +194,19 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 5.5 * 3600_000,
       ).toISOString();
 
-      cache.flight = Promise.all([
-        admin.from('profiles').select('id', { count: 'exact', head: true }),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
-        admin.from('companies').select('id', { count: 'exact', head: true }),
-        admin.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
-        admin
-          .from('scan_runs')
-          .select('started_at')
-          .order('started_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        admin.from('user_devices').select('id',{count:'exact',head:true}).eq('enabled',true),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'hidden'),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'expired'),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).gte('created_at', startOfDayIst),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published').eq('remote', true),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published').ilike('title', '%intern%'),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published').contains('skills', ['Tech']),
-        admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published').contains('skills', ['Non-Tech']),
-        admin.from('job_applications').select('id', { count: 'exact', head: true }),
-        admin.from('resumes').select('id', { count: 'exact', head: true }),
-        admin.from('scan_runs').select('id', { count: 'exact', head: true }).eq('status', 'completed'),
-        admin.from('scan_runs').select('id', { count: 'exact', head: true }).eq('status', 'failed'),
-        admin.from('cron_schedules').select('id, name, next_run_at, last_status').eq('enabled', true).order('next_run_at').limit(1).maybeSingle(),
-      ])
-        .then(([
-          usersRes, jobsRes, companiesRes, sourcesRes, lastScanRes, devicesRes,
-          hiddenJobsRes, expiredJobsRes, jobsTodayRes, remoteJobsRes, internJobsRes,
-          techJobsRes, nonTechJobsRes, appsRes, resumesRes, completedScansRes, failedScansRes, nextCronRes,
-        ]) => {
-          if ([usersRes, jobsRes, companiesRes, sourcesRes, lastScanRes, devicesRes].some((r) => r.error)) {
-            throw new Error('Unable to read live overview metrics');
-          }
-          const payload = {
+      cache.flight = adminMetrics(startOfDayIst)
+        .then(metrics => {
+          const payload:Record<string,unknown> = {
             pushEnabled: process.env.ENABLE_PUSH_WORKER === 'true',
-            devices: devicesRes.count,
             email: mailStatus(),
-            totalUsers: usersRes.count ?? 0,
-            totalJobs: jobsRes.count ?? 0,
-            totalCompanies: companiesRes.count ?? 0,
-            activeSources: sourcesRes.count ?? 0,
-            hiddenJobs: hiddenJobsRes.error ? null : hiddenJobsRes.count ?? 0,
-            expiredJobs: expiredJobsRes.error ? null : expiredJobsRes.count ?? 0,
-            jobsToday: jobsTodayRes.error ? null : jobsTodayRes.count ?? 0,
-            remoteJobs: remoteJobsRes.error ? null : remoteJobsRes.count ?? 0,
-            internJobs: internJobsRes.error ? null : internJobsRes.count ?? 0,
-            techJobs: techJobsRes.error ? null : techJobsRes.count ?? 0,
-            nonTechJobs: nonTechJobsRes.error ? null : nonTechJobsRes.count ?? 0,
-            applicationsCount: appsRes.error ? null : appsRes.count ?? 0,
-            resumesCount: resumesRes.error ? null : resumesRes.count ?? 0,
-            completedScans: completedScansRes.error ? null : completedScansRes.count ?? 0,
-            failedScans: failedScansRes.error ? null : failedScansRes.count ?? 0,
-            nextCron: nextCronRes.error ? null : nextCronRes.data ?? null,
-            lastScanAt: lastScanRes.data?.started_at ?? null,
             updatedAt: new Date().toISOString(),
             serviceRoleConfigured: env.hasSupabaseAdmin,
             ai: providerStatus(),
             uptimeSeconds: Math.floor(process.uptime()),
           };
+          for(const field of ['devices','totalUsers','totalJobs','totalCompanies','activeSources','hiddenJobs',
+            'expiredJobs','jobsToday','remoteJobs','internJobs','techJobs','nonTechJobs','applicationsCount',
+            'resumesCount','completedScans','failedScans','nextCron','lastScanAt'])payload[field]=metrics[field];
           cache.value=payload;cache.expiresAt=Date.now()+ADMIN_OVERVIEW_TTL_MS;
           return payload;
         })

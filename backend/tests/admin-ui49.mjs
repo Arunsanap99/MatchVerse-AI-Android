@@ -67,6 +67,11 @@ await page.route('**/*',async route=>{
  const r=await fetch('http://127.0.0.1:'+server.address().port+u.pathname+u.search,{headers:{authorization:'Bearer '+token}});
  if(!r.ok)bad.push([path,r.status]);seen.add(path);
  const body=await r.text();
+ if(path==='reports'&&r.ok){
+   const missing=JSON.parse(body).items.filter(item=>!Number.isFinite(item.count)).map(item=>item.label);
+   console.log('Reports',u.search,'missing counts',missing);
+   if(missing.length)bad.push(['missing metrics',...missing]);
+ }
  if(path==='sources')registry=JSON.parse(body).items;
  if(path==='catalog')catalog=JSON.parse(body).items;
  return route.fulfill({status:r.status,contentType:'application/json',body});
@@ -81,7 +86,15 @@ try{
  await page.goto('https://admin.test/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await wait('Job scanning');await wait('Active sources');
- if(flow){
+ if(process.argv.includes('--reports')){
+   await page.evaluate(()=>window.go('/admin/reports'));
+   await wait('Share CSV');await snap('admin-section-reports');
+   for(const days of ['1','30','90']){
+     await click(days+'d');
+     await page.getByText(new RegExp('\\b'+days+' days$')).first().waitFor();
+     await wait('Share CSV');
+   }
+ }else if(flow){
    const candidate=await browser.newPage({viewport:{width:390,height:844}});
    candidate.setDefaultTimeout(8000);
    await candidate.route('**/*',r=>{
