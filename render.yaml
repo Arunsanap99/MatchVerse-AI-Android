@@ -1,10 +1,12 @@
 services:
   - type: web
     name: matchverse-backend-api
-    runtime: docker
-    dockerfilePath: ./backend/Dockerfile
-    dockerContext: ./backend
+    runtime: node
+    rootDir: backend
     plan: free
+    autoDeploy: true
+    buildCommand: NODE_OPTIONS="--max-old-space-size=1024" npm ci --no-audit --no-fund && NODE_OPTIONS="--max-old-space-size=1024" npm run build
+    startCommand: NODE_OPTIONS="--max-old-space-size=384" node dist/server.js
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
@@ -13,6 +15,8 @@ services:
         value: "5000"
       - key: NODE_OPTIONS
         value: "--max-old-space-size=384"
+      - key: CORS_ORIGINS
+        sync: false
       - key: MONETIZATION_ENABLED
         value: "false"
       - key: PAYMENT_MODE
@@ -48,4 +52,45 @@ services:
       - key: RAZORPAY_LIVE_KEY_SECRET
         sync: false
       - key: RAZORPAY_LIVE_WEBHOOK_SECRET
+        sync: false
+
+  - type: web
+    name: matchverse-admin
+    runtime: static
+    rootDir: admin
+    autoDeploy: true
+    buildCommand: npm ci --no-audit --no-fund && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: no-referrer
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - path: /*
+        name: Permissions-Policy
+        value: "camera=(), microphone=(), geolocation=(), payment=()"
+      - path: /index.html
+        name: Cache-Control
+        value: no-cache
+      - path: /assets/*
+        name: Cache-Control
+        value: "public, max-age=31536000, immutable"
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://matchverse-ai-android.onrender.com
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_PUBLISHABLE_KEY
         sync: false

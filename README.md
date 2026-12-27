@@ -113,6 +113,19 @@ npm start         # Expo dev server
 
 ---
 
+## Production Deployment (Render)
+
+- **Backend API (`matchverse-ai-android.onrender.com`):** Render Native Node.js Web Service (`rootDir: backend`, free tier, `autoDeploy: true` from `origin/main`).
+  - Build command: `NODE_OPTIONS="--max-old-space-size=1024" npm ci --no-audit --no-fund && NODE_OPTIONS="--max-old-space-size=1024" npm run build` (`1024 MB` build heap prevents `tsc` OOM with Zod 4 types).
+  - Start command: `NODE_OPTIONS="--max-old-space-size=384" node dist/server.js` (`384 MB` runtime heap for free-tier 512 MB RAM).
+  - Set `CORS_ORIGINS` to include `https://matchverse-admin.onrender.com`. Keep `PAYMENT_MODE=test` and `MONETIZATION_ENABLED=false`.
+- **Web Admin (`matchverse-admin.onrender.com`):** Render Static Site (`rootDir: admin`, `buildCommand: npm ci --no-audit --no-fund && npm run build`, `staticPublishPath: dist`, SPA rewrite `/* → /index.html`, `autoDeploy: true` from `origin/main`).
+  - Public env vars only: `VITE_API_BASE_URL=https://matchverse-ai-android.onrender.com`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (never expose service-role or release tokens).
+  - Security/cache headers are declared in [`render.yaml`](render.yaml) (and mirrored in `admin/nginx.conf` for Docker/local).
+- **Supabase Auth Magic Link / Email OTP Setup:** Configure custom SMTP under *Supabase Dashboard → Authentication → SMTP Settings* (backend `.env` SMTP is only for backend worker emails, not Supabase Auth), and add `https://matchverse-admin.onrender.com` to *Authentication → URL Configuration → Redirect URLs*.
+
+---
+
 ## Security Notes
 - `.env` files, API keys, service-role keys, `google-services.json`, TLS certificates, keystores, and logs are **strictly excluded** via `.gitignore`.
 - Never commit secrets or personal credentials.
