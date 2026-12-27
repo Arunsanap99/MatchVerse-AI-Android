@@ -41,10 +41,32 @@ jobs:
           cache: npm
           cache-dependency-path: MatchVerse/package-lock.json
       - run: npm ci
+      - name: Materialize Firebase Android client config (temporary)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing GitHub secret GOOGLE_SERVICES_JSON_BASE64 (required to match EAS runtime fingerprint)"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const s = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            if (s.private_key || s.type === 'service_account') { console.error('ERROR: Refusing service account JSON'); process.exit(1); }
+            if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
+            console.log('Validated Firebase Android client config (contents hidden).');
+          "
       - name: Publish OTA update to production branch
         run: npx eas-cli@latest update --branch production --environment production --message "${{ inputs.message }}" --non-interactive
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
+      - name: Clean up temporary Firebase config
+        if: always()
+        run: rm -f google-services.json
 
   production-apk:
     if: github.event.inputs.mode == 'apk'
@@ -64,12 +86,61 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: npm ci
+      - name: Materialize Firebase Android client config (temporary)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing GitHub secret GOOGLE_SERVICES_JSON_BASE64 (required to match EAS runtime fingerprint)"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const s = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            if (s.private_key || s.type === 'service_account') { console.error('ERROR: Refusing service account JSON'); process.exit(1); }
+            if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
+            console.log('Validated Firebase Android client config (contents hidden).');
+          "
       - name: Trigger EAS production-apk build
         run: |
-          npx eas-cli@latest build -p android --profile production-apk --non-interactive --wait --json > build.json
-          cat build.json
+          set +e
+          npx eas-cli@latest build -p android --profile production-apk --non-interactive --wait --json > build.json 2> eas-stderr.log
+          EXIT_CODE=$?
+          set -e
+
+          echo "=== EAS STDERR ==="
+          cat eas-stderr.log || true
+          echo "=== EAS BUILD JSON ==="
+          cat build.json || true
+
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo "::error::EAS production-apk build failed with exit code $EXIT_CODE"
+            BUILD_ID=$(node -e "
+              const fs = require('fs');
+              const raw = fs.existsSync('build.json') ? fs.readFileSync('build.json','utf8').trim() : '';
+              try {
+                const d = JSON.parse(raw);
+                const b = Array.isArray(d) ? d[0] : d;
+                if (b?.id) console.log(b.id);
+                else if (b?.buildId) console.log(b.buildId);
+              } catch {}
+            " 2>/dev/null || true)
+            if [ -z "$BUILD_ID" ]; then
+              BUILD_ID=$(grep -Eo '/builds/[0-9a-f-]{36}' eas-stderr.log build.json 2>/dev/null | head -n 1 | sed 's|/builds/||' || true)
+            fi
+            if [ -n "$BUILD_ID" ]; then
+              echo "::error::Failed EAS build ID: $BUILD_ID"
+              echo "=== EAS BUILD DETAILS ($BUILD_ID) ==="
+              npx eas-cli@latest build:view "$BUILD_ID" --json 2>&1 || true
+            fi
+            exit "$EXIT_CODE"
+          fi
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
       - name: Verify package ID, ABI, versionCode, signing cert & SHA-256 and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -152,3 +223,6 @@ jobs:
           else
             echo "Skipping mv_releases auto-registration (MATCHVERSE_API_URL / ADMIN_RELEASE_TOKEN not configured)."
           fi
+      - name: Clean up temporary files
+        if: always()
+        run: rm -f google-services.json build.json eas-stderr.log certs.txt MatchVerse-arm64.apk
