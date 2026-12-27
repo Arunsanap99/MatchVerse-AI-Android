@@ -48,9 +48,12 @@ export function clearAdminReads() {
 }
 function cacheLifetime(path: string) {
   if (path === 'request-id') return 0;
-  if (path === 'permissions') return 6000;
-  if (path === 'catalog' || path === 'sources') return 10000;
-  return path.startsWith('scans') ? 1500 : 4000;
+  if (path === 'permissions') return 60_000;
+  if (path === 'catalog' || path === 'sources') return 60_000;
+  if (path === 'overview') return 20_000;
+  if (path.startsWith('scans') || path.startsWith('hiredoor') || path === 'cron') return 4_000;
+  if (path.startsWith('reports') || path === 'diagnostics' || path.startsWith('content') || path === 'intelligence' || path === 'releases' || path.startsWith('billing')) return 30_000;
+  return 12_000;
 }
 
 async function performRequest(

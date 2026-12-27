@@ -137,7 +137,6 @@ function Panel({ section }: { section?: Section }) {
       const n = ++serial.current;
       if (!quiet) {
         wait(true);
-        set(undefined);
       }
       try {
         const result = section
