@@ -1,4 +1,5 @@
 import {sandbox,webhook} from './routes/razorpay.js';
+import {razorpayLiveRouter,razorpayLiveWebhook} from './routes/razorpayLive.js';
 import cors from 'cors';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
@@ -35,9 +36,11 @@ export function createApp(options?: { tokenVerifier?: TokenVerifier }) {
   });
   app.use('/api', limiter);
   app.use(['/api/v1/candidate/resume/parse-file','/api/v1/candidate/resume/validate'], express.json({ limit: '7mb' }));
+  app.use('/api/v1/razorpay/live/webhook',razorpayLiveWebhook);
   app.use('/api/v1/razorpay/webhook',webhook);
   app.use(express.json({ limit: '1mb' }));
 
+  app.use('/api/v1/razorpay/live',razorpayLiveRouter);
   app.use('/api/v1/razorpay',sandbox);
   app.use('/health', healthRouter);
   app.use('/api/v1/recruitment', recruitmentRouter);
