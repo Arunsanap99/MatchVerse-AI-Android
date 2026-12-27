@@ -468,8 +468,18 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     }
   }
   if (key === 'tickets') {
-    const r = await request('support?offset=' + page * 40 + '&status=' + filter);
+    const [r, mail] = await Promise.all([
+      request('support?offset=' + page * 40 + '&status=' + filter),
+      visible(access.permissions, 'email') ? request('email').catch(() => null) : Promise.resolve(null),
+    ]);
     more = r.items.length === 40;
+    if (mail) {
+      add(
+        'SMTP Email Status',
+        line('State: ' + mail.state, mail.reason || (mail.queueAvailable ? 'Queue available' : 'Queue unavailable')),
+        btn('Verify SMTP', 'email/verify'),
+      );
+    }
     for (const t of r.items)
       add(
         t.subject,
@@ -486,8 +496,16 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       );
   }
   if (key === 'ai') {
-    const r = await request('intelligence'),
-      s = r.settings;
+    const [r, diag] = await Promise.all([
+      request('intelligence'),
+      visible(access.permissions, 'diagnostics') ? request('diagnostics').catch(() => null) : Promise.resolve(null),
+    ]);
+    const s = r.settings;
+    if (diag && Array.isArray(diag.ai)) {
+      for (const p of diag.ai) {
+        add('Provider · ' + p.name, line('Model: ' + p.model, 'State: ' + p.state));
+      }
+    }
     const cfg = { gap_threshold: s.gap_threshold, semantic_tiebreak: s.semantic_tiebreak };
     add(
       'Matching settings',
@@ -526,10 +544,12 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     const r = await request('content?page=' + page);
     if (key === 'content') {
       more = r.companies.length === 30;
-      for (const c of r.companies)
+      for (const c of r.companies) {
+        let host = '';
+        try { host = c.website ? new URL(c.website).hostname : ''; } catch { host = ''; }
         add(
           c.name,
-          line(c.industry, c.location),
+          line(c.industry, c.location, host),
           btn(
             'Edit company',
             'content/companies/' + c.id,
@@ -538,6 +558,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
             ['industry', 'location'],
           ),
         );
+      }
     }
     if (key === 'notifications') {
       add(
@@ -684,7 +705,25 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       );
     }
   }
-  if (key === 'settings') add('Help & Support', 'Open Help & Support in Settings to contact the team.');
+  if (key === 'settings') {
+    const ov = visible(access.permissions, 'overview') ? await request('overview').catch(() => null) : null;
+    if (ov) {
+      add(
+        'System Configuration',
+        line(
+          'Service role: ' + (ov.serviceRoleConfigured ? 'configured' : 'missing'),
+          'Push: ' + (ov.pushEnabled ? 'enabled' : 'disabled'),
+          'Uptime: ' + (ov.uptimeSeconds ?? 0) + 's',
+        ),
+      );
+      add(
+        'Email Service',
+        line('SMTP: ' + (ov.email?.state || 'unknown'), ov.email?.reason || ''),
+        ...(visible(access.permissions, 'email') ? [btn('Verify SMTP', 'email/verify')] : []),
+      );
+    }
+    add('Help & Support', 'Open Help & Support in Settings to contact the team.');
+  }
   if (key === 'updates') {
     const r = await request('releases');
     add(
@@ -699,7 +738,14 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         'notes',
       ]),
     );
-    for (const a of r.items) add(a.version, line(a.code, a.enabled ? 'Available' : 'Draft', a.notes));
+    for (const a of r.items) {
+      let host = '';
+      try { host = a.url ? new URL(a.url).hostname : ''; } catch { host = ''; }
+      add(
+        a.version,
+        line('Code ' + a.code, a.minimum ? 'Min ' + a.minimum : '', a.enabled ? 'Available' : 'Draft', host, a.created_at ? when(a.created_at) : '', a.notes),
+      );
+    }
   }
   if (key === 'health') {
     const r = await request('diagnostics');
@@ -723,6 +769,19 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       ),
     );
     for (const a of r.ai) add(a.name, line(a.model, a.state));
+    if (visible(access.permissions, 'scans')) {
+      const cron = await request('cron').catch(() => null);
+      if (cron && Array.isArray(cron.schedules)) {
+        add(
+          'Centralized Cron Scheduler',
+          line(
+            cron.schedulerRunning ? 'Running' : 'Idle',
+            cron.schedules.filter((s: Data) => s.enabled).length + '/' + cron.schedules.length + ' enabled',
+            'Worker: ' + (cron.workerId || 'N/A'),
+          ),
+        );
+      }
+    }
   }
   if (key === 'audit') {
     const r = await request('events');
