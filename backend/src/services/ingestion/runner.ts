@@ -29,6 +29,12 @@ import {
   fetchWorkingNomads,
 } from './adapters/zeroKey.js';
 import { fetchDevsUnite } from './adapters/devsunite.js';
+import {
+  EXPANDED_NEW_ATS_BOARDS,
+  EXPANDED_NEW_ATS_IDS,
+  fetchExpandedNewAtsBoard,
+  type ExpandedNewAtsType,
+} from './adapters/expandedAts.js';
 import { fetchTurboHireJobs } from './adapters/turbohire.js';
 import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
@@ -71,6 +77,7 @@ export function supportedSource(id: string) {
     Object.hasOwn(ZERO_KEY_FETCHERS, id) ||
     API_KEY_SOURCE_IDS.includes(id as ApiKeySourceId) ||
     boards.some(([type]) => type === id) ||
+    EXPANDED_NEW_ATS_IDS.has(id as ExpandedNewAtsType) ||
     id === 'turbohire' ||
     id === 'company_careers_jsonld'
   );
@@ -205,6 +212,32 @@ export async function fetchRawFromSource(
     const jobs = await fetchTurboHireJobs(config);
     await pageDone(jobs.length);
     return { jobs, errors: [] };
+  }
+
+  if (EXPANDED_NEW_ATS_IDS.has(sourceId as ExpandedNewAtsType)) {
+    const rawBoards = Array.isArray(config?.boards) ? config.boards : [];
+    const defaultBoards = EXPANDED_NEW_ATS_BOARDS.filter((b) => b.sourceId === sourceId);
+    const merged = new Map<string, { sourceId: ExpandedNewAtsType; identifier: string; companyName: string }>();
+    for (const b of defaultBoards) merged.set(b.identifier, { ...b });
+    for (const entry of rawBoards) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as { identifier?: unknown; companyName?: unknown };
+      const identifier = typeof obj.identifier === 'string' ? obj.identifier.trim() : '';
+      const approved = defaultBoards.find((b) => b.identifier === identifier);
+      if (approved) merged.set(approved.identifier, approved);
+    }
+    const jobs: RawJobCandidate[] = [];
+    const errors: string[] = [];
+    for (const target of merged.values()) {
+      try {
+        const boardJobs = await withRetry(() => fetchExpandedNewAtsBoard(target));
+        jobs.push(...boardJobs);
+        await pageDone(boardJobs.length);
+      } catch (err) {
+        errors.push(`${sourceId}/${target.identifier}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return { jobs, errors };
   }
 
   if (ATS_TYPES.has(sourceId as SupportedAtsType)) {
@@ -697,7 +730,10 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
       }
 
       const isAtsBoardSource = boards.some((b) => b[0] === sourceId);
-      const isZeroKeySource = Object.hasOwn(ZERO_KEY_FETCHERS, sourceId) || sourceId === 'turbohire';
+      const isZeroKeySource =
+        Object.hasOwn(ZERO_KEY_FETCHERS, sourceId) ||
+        sourceId === 'turbohire' ||
+        EXPANDED_NEW_ATS_IDS.has(sourceId as ExpandedNewAtsType);
 
       // For ATS sources require exact verified board URL.
       // For authorized zero-key public API/RSS sources accept official source or direct ATS HTTPS URLs.
