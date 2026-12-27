@@ -526,6 +526,10 @@ export function createCandidateRouter() {
   });
 
   router.delete('/saved-jobs/:jobId', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.jobId).success) {
+      res.status(400).json({ error: 'Invalid job ID.' });
+      return;
+    }
     const sb = clientFor(req);
     const { error } = await sb
       .from('saved_jobs')
@@ -612,6 +616,30 @@ export function createCandidateRouter() {
     res.json({ item: data });
   });
 
+  router.delete('/applications/:id', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid application ID.' });
+      return;
+    }
+    const sb = clientFor(req);
+    const { data, error } = await sb
+      .from('job_applications')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('user_id', req.user!.id)
+      .select('id')
+      .maybeSingle();
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Tracked application not found.' });
+      return;
+    }
+    res.status(204).send();
+  });
+
   // Simple Interviews (no AI mock interviews)
   router.get('/interviews', async (req, res) => {
     const sb = clientFor(req);
@@ -656,6 +684,30 @@ export function createCandidateRouter() {
     res.status(201).json({ item: data });
   });
 
+  router.delete('/interviews/:id', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid interview ID.' });
+      return;
+    }
+    const sb = clientFor(req);
+    const { data, error } = await sb
+      .from('interviews')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('user_id', req.user!.id)
+      .select('id')
+      .maybeSingle();
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Interview not found.' });
+      return;
+    }
+    res.status(204).send();
+  });
+
   // Notifications & Expo Push Device Tokens
   router.get('/notifications', async (req, res) => {
     const sb = clientFor(req);
@@ -673,6 +725,10 @@ export function createCandidateRouter() {
   });
 
   router.patch('/notifications/:id/read', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid notification ID.' });
+      return;
+    }
     const sb = clientFor(req);
     const { error } = await sb
       .from('notifications')
@@ -684,6 +740,49 @@ export function createCandidateRouter() {
       return;
     }
     res.status(204).send();
+  });
+
+  router.delete('/notifications/:id', async (req, res) => {
+    if (!z.string().uuid().safeParse(req.params.id).success) {
+      res.status(400).json({ error: 'Invalid notification ID.' });
+      return;
+    }
+    const sb = clientFor(req);
+    const { data, error } = await sb
+      .from('notifications')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('user_id', req.user!.id)
+      .select('id')
+      .maybeSingle();
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    if (!data) {
+      res.status(404).json({ error: 'Notification not found.' });
+      return;
+    }
+    res.status(204).send();
+  });
+
+  router.delete('/notifications', async (req, res) => {
+    const body = z
+      .object({ ids: z.array(z.string().uuid()).min(1).max(200).optional() })
+      .safeParse(req.body ?? {});
+    if (!body.success) {
+      res.status(400).json({ error: 'Invalid notification delete payload.' });
+      return;
+    }
+    const sb = clientFor(req);
+    let q = sb.from('notifications').delete().eq('user_id', req.user!.id);
+    if (body.data.ids?.length) q = q.in('id', body.data.ids);
+    const { data, error } = await q.select('id');
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ deleted: data?.length ?? 0 });
   });
 
   router.post('/devices', async (req, res) => {

@@ -2,9 +2,9 @@ import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Text } from '@/components/mv/Typography';
 import { ui, Choices, Mark } from '@/components/mv/Guide';
 import { router } from 'expo-router';
-import { Bookmark } from 'lucide-react-native';
+import { Bookmark, Trash2 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BackHeader } from '@/components/mv/AppHeader';
@@ -22,6 +22,7 @@ export default function SavedJobsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [removingIds, setRemovingIds] = useState<string[]>([]);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -50,14 +51,28 @@ export default function SavedJobsScreen() {
     return () => clearTimeout(initial);
   }, [load]);
 
-  const handleRemove = async (jobId: string) => {
-    if (!user) return;
-    try {
-      await unsaveJobForUser(user.id, jobId);
-      setItems((prev) => prev.filter((x) => x.job_id !== jobId));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to remove saved job.');
-    }
+  const handleRemove = (jobId: string, title?: string) => {
+    if (!user || removingIds.includes(jobId)) return;
+    Alert.alert('Remove saved job?', `Remove "${title ?? 'this job'}" from your saved list?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            setRemovingIds((ids) => [...ids, jobId]);
+            try {
+              await unsaveJobForUser(user.id, jobId);
+              setItems((prev) => prev.filter((x) => x.job_id !== jobId));
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Unable to remove saved job.');
+            } finally {
+              setRemovingIds((ids) => ids.filter((x) => x !== jobId));
+            }
+          })();
+        },
+      },
+    ]);
   };
 
   const companies = [...new Set(items.flatMap((x) => (x.jobs ? [x.jobs.company_name] : [])))];
@@ -115,8 +130,8 @@ export default function SavedJobsScreen() {
               return (
                 <View key={item.id} style={styles.card}>
                   <Text>Listing unavailable</Text>
-                  <Pressable onPress={() => void handleRemove(item.job_id)}>
-                    <Text style={{ color: COLORS.blue }}>Remove bookmark</Text>
+                  <Pressable onPress={() => handleRemove(item.job_id)}>
+                    <Text style={{ color: COLORS.redText }}>Remove bookmark</Text>
                   </Pressable>
                 </View>
               );
@@ -131,11 +146,14 @@ export default function SavedJobsScreen() {
                     </Text>
                   </View>
                   <Pressable
-                    accessibilityLabel="Remove bookmark"
-                    onPress={() => void handleRemove(job.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove saved job"
+                    disabled={removingIds.includes(job.id)}
+                    onPress={() => handleRemove(job.id, job.title)}
                     hitSlop={8}
+                    style={{ padding: 4, opacity: removingIds.includes(job.id) ? 0.4 : 1 }}
                   >
-                    <Bookmark size={19} fill={COLORS.blue} color={COLORS.blue} />
+                    <Trash2 size={17} color={COLORS.redText} />
                   </Pressable>
                 </View>
                 <SalaryLabel value={job.salary_text} />

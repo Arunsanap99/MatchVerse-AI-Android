@@ -2,7 +2,7 @@ import { Text } from '@/components/mv/Typography';
 import { ui, Choices } from '@/components/mv/Guide';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router, useFocusEffect } from 'expo-router';
-import { Bell, CalendarDays, Sparkles, ClipboardCheck, Trash2 } from 'lucide-react-native';
+import { Bell, CalendarDays, CheckSquare, Sparkles, Square, ClipboardCheck, Trash2 } from 'lucide-react-native';
 import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
@@ -35,6 +35,12 @@ export default function NotificationsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
+
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   const sequence = useRef(0);
   const load = useCallback(
@@ -106,24 +112,67 @@ export default function NotificationsScreen() {
     });
   };
 
-  const handleDeleteOne = async (notifId: string) => {
-    if (!user) return;
-    const prev = items;
-    setItems((list) => list.filter((n) => n.id !== notifId));
-    const { error: delErr } = await getSupabaseClient()
-      .from('notifications')
-      .delete()
-      .eq('user_id', user.id)
-      .eq('id', notifId);
-    if (delErr) {
-      setItems(prev);
-      setError('Unable to delete notification.');
-    }
+  const handleDeleteOne = (notif: NotificationItem) => {
+    if (!user || deletingIds.includes(notif.id)) return;
+    Alert.alert('Delete notification?', `Remove "${notif.title}" permanently?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            setDeletingIds((ids) => [...ids, notif.id]);
+            const prev = items;
+            setItems((list) => list.filter((n) => n.id !== notif.id));
+            setSelectedIds((ids) => ids.filter((x) => x !== notif.id));
+            const { error: delErr } = await getSupabaseClient()
+              .from('notifications')
+              .delete()
+              .eq('user_id', user.id)
+              .eq('id', notif.id);
+            setDeletingIds((ids) => ids.filter((x) => x !== notif.id));
+            if (delErr) {
+              setItems(prev);
+              setError('Unable to delete notification.');
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  const handleDeleteSelected = () => {
+    if (!user || !selectedIds.length) return;
+    const targets = [...selectedIds];
+    Alert.alert('Delete selected?', `Delete ${targets.length} selected notification(s)?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            const prev = items;
+            setItems((list) => list.filter((n) => !targets.includes(n.id)));
+            setSelectedIds([]);
+            setSelectMode(false);
+            const { error: delErr } = await getSupabaseClient()
+              .from('notifications')
+              .delete()
+              .eq('user_id', user.id)
+              .in('id', targets);
+            if (delErr) {
+              setItems(prev);
+              setError('Unable to delete selected notifications.');
+            }
+          })();
+        },
+      },
+    ]);
   };
 
   const handleClearAll = () => {
     if (!user || items.length === 0) return;
-    Alert.alert('Clear notifications', 'Delete all notifications?', [
+    Alert.alert('Clear notifications', `Delete all ${items.length} notification(s)?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete all',
@@ -131,6 +180,8 @@ export default function NotificationsScreen() {
         onPress: async () => {
           const prev = items;
           setItems([]);
+          setSelectedIds([]);
+          setSelectMode(false);
           const { error: delErr } = await getSupabaseClient()
             .from('notifications')
             .delete()
@@ -186,12 +237,49 @@ export default function NotificationsScreen() {
             <Text style={ui.link}>Notification preferences</Text>
           </Pressable>
           {items.length > 0 && (
-            <Pressable accessibilityRole="button" onPress={handleClearAll}>
-              <Text style={[ui.link, { color: COLORS.redText }]}>Clear all</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedIds([]);
+                }}
+              >
+                <Text style={ui.link}>{selectMode ? 'Done' : 'Select'}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={handleClearAll}>
+                <Text style={[ui.link, { color: COLORS.redText }]}>Delete all</Text>
+              </Pressable>
+            </View>
           )}
         </View>
-        <Choices labels={['All', 'Interviews', 'Matches', 'Updates']} index={tab} onChange={choose} />
+        {selectMode && (
+          <View style={[ui.row, { justifyContent: 'space-between', backgroundColor: '#EFF6FF', padding: 10, borderRadius: 10 }]}>
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: COLORS.navy }}>
+              {selectedIds.length} selected
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <Pressable onPress={() => setSelectedIds(shown.map((n) => n.id))}>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.blue }}>Select all</Text>
+              </Pressable>
+              {selectedIds.length > 0 && (
+                <Pressable onPress={handleDeleteSelected}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: COLORS.redText }}>Delete</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
+        <Choices
+          labels={[
+            `All (${items.length})`,
+            `Interviews (${items.filter((n) => n.kind === 'interview').length})`,
+            `Matches (${items.filter((n) => n.kind === 'job_match').length})`,
+            `Updates (${items.filter((n) => ['system', 'application'].includes(n.kind)).length})`,
+          ]}
+          index={tab}
+          onChange={choose}
+        />
         {error ? <Text style={styles.err}>{error}</Text> : null}
         {loading ? (
           <View style={styles.center}>
@@ -213,10 +301,23 @@ export default function NotificationsScreen() {
               )}
               <Pressable
                 key={n.id}
-                style={[styles.card, !n.read && styles.unreadCard]}
-                onPress={() => void handleMarkRead(n)}
+                style={[
+                  styles.card,
+                  !n.read && styles.unreadCard,
+                  selectedIds.includes(n.id) && { borderColor: COLORS.blue, backgroundColor: '#F8FAFF' },
+                ]}
+                onPress={() => (selectMode ? toggleSelect(n.id) : void handleMarkRead(n))}
               >
                 <View style={ui.row}>
+                  {selectMode && (
+                    <View style={{ paddingRight: 2 }}>
+                      {selectedIds.includes(n.id) ? (
+                        <CheckSquare size={20} color={COLORS.blue} />
+                      ) : (
+                        <Square size={20} color={COLORS.slateText} />
+                      )}
+                    </View>
+                  )}
                   <View
                     style={{
                       width: 34,
@@ -246,18 +347,21 @@ export default function NotificationsScreen() {
                   {!n.read && (
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.blue }} />
                   )}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Delete notification"
-                    hitSlop={10}
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      void handleDeleteOne(n.id);
-                    }}
-                    style={{ padding: 4 }}
-                  >
-                    <Trash2 size={16} color={COLORS.slateText} />
-                  </Pressable>
+                  {!selectMode && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete notification"
+                      disabled={deletingIds.includes(n.id)}
+                      hitSlop={10}
+                      onPress={(e) => {
+                        e.stopPropagation?.();
+                        handleDeleteOne(n);
+                      }}
+                      style={{ padding: 4, opacity: deletingIds.includes(n.id) ? 0.4 : 1 }}
+                    >
+                      <Trash2 size={16} color={COLORS.redText} />
+                    </Pressable>
+                  )}
                 </View>
               </Pressable>
             </React.Fragment>

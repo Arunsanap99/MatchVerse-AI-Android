@@ -145,6 +145,7 @@ function DashboardView() {
   const [hdBusy, setHdBusy] = useState(false);
   const [cronSchedules, setCronSchedules] = useState<import('./lib/api').CronScheduleRow[]>([]);
   const [cronExecs, setCronExecs] = useState<import('./lib/api').CronExecutionRow[]>([]);
+  const [expiryWorker, setExpiryWorker] = useState<import('./lib/api').ExpiryWorkerStatus | null>(null);
   const [cronBusy, setCronBusy] = useState<string | null>(null);
   const [jobs, setJobs] = useState<AdminJobRow[]>([]);
   const [page, setPage] = useState(0);
@@ -178,7 +179,11 @@ function DashboardView() {
     setCatalog(catRes);
     setScanLogs(logRes.items);
     if (hdRes) setHireDoor(hdRes);
-    if (cronRes) { setCronSchedules(cronRes.schedules); setCronExecs(cronRes.executions); }
+    if (cronRes) {
+      setCronSchedules(cronRes.schedules);
+      setCronExecs(cronRes.executions);
+      if (cronRes.expiryWorker) setExpiryWorker(cronRes.expiryWorker);
+    }
   }, []);
 
   const loadJobs = useCallback(async () => {
@@ -640,6 +645,9 @@ function DashboardView() {
                     <h2 style={{ fontSize: 15, margin: 0 }}>Centralized Cron Scheduler (IST)</h2>
                     <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
                       Supabase-locked schedules prevent duplicate runs across server &amp; worker instances.
+                      {expiryWorker
+                        ? ` · 5-min UTC expiry worker: ${expiryWorker.active ? 'ON' : 'OFF'} (last: ${expiryWorker.lastRunAt ? new Date(expiryWorker.lastRunAt).toLocaleTimeString() : 'pending'}, expired: ${expiryWorker.totalExpiredCount}${expiryWorker.lastError ? `, err: ${expiryWorker.lastError}` : ''})`
+                        : ''}
                     </p>
                   </div>
                   <button

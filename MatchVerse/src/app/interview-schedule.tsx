@@ -15,7 +15,7 @@ import {
   View,
 } from 'react-native';
 import { router } from 'expo-router';
-import { Calendar } from 'lucide-react-native';
+import { Calendar, Trash2 } from 'lucide-react-native';
 import React, { useCallback, useEffect, useState } from 'react';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -321,6 +321,40 @@ export default function InterviewScheduleScreen() {
                     label={iv.status}
                     tone={iv.status === 'scheduled' ? 'blue' : iv.status === 'completed' ? 'green' : 'slate'}
                   />
+                  {user && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Delete interview"
+                      hitSlop={8}
+                      onPress={() =>
+                        Alert.alert(
+                          'Delete interview?',
+                          `Remove "${iv.role_title}" at ${iv.company_name} and your notes?`,
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Delete',
+                              style: 'destructive',
+                              onPress: async () => {
+                                const result = await getSupabaseClient()
+                                  .from('interviews')
+                                  .delete()
+                                  .eq('id', iv.id)
+                                  .eq('user_id', user.id)
+                                  .select('id')
+                                  .single();
+                                if (result.error) Alert.alert('Error', 'Unable to delete interview.');
+                                else void load(true);
+                              },
+                            },
+                          ],
+                        )
+                      }
+                      style={{ padding: 4 }}
+                    >
+                      <Trash2 size={16} color={COLORS.redText} />
+                    </Pressable>
+                  )}
                 </View>
                 <Text style={styles.meta}>{new Date(iv.scheduled_at).toLocaleString()}</Text>
                 {iv.notes && <Text style={styles.sub}>{iv.notes}</Text>}
