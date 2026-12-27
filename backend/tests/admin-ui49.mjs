@@ -3,11 +3,15 @@ import {chromium} from 'playwright';
 import {resolve} from 'node:path';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
+import {validateConfig} from '../dist/routes/configuration.js';
 import {createApp} from '../dist/app.js';
 const root=resolve('../MatchVerse'), output=resolve('../artifacts');
 const token=randomUUID(),id=randomUUID();
 process.env.MV_OWNER_ID=id;
+const versions=[];
+const flow=process.argv.includes('--catalog');
 const stubs = {
+  '@react-native-async-storage/async-storage':"export default {getItem:async()=>null,setItem:async()=>{}}",
   '@react-native-community/datetimepicker':'export const DateTimePickerAndroid={}',
   '@/components/mv/RazorpayTestCheckoutCard': 'export const RazorpayTestCheckoutCard=()=>null',
 'expo-router':`import React from 'react';
@@ -20,15 +24,16 @@ export function useLocalSearchParams(){return {section:window.section}}`,
   '@/lib/supabase':"export const getAccessToken=async()=> 'test';export const getSupabaseClient=()=>({channel(){const handlers=window.handlers={};return {on(_,f,cb){handlers[f.table]=cb;return this},subscribe(cb){cb('CLOSED')}}},removeChannel(){}}),isSupabaseConfigured=true"
 };
 const bundle=await build({absWorkingDir:root,write:false,bundle:true,jsx:'automatic',platform:'browser',
- define:{'process.env.NODE_ENV':'"production"','process.env.EXPO_PUBLIC_ADMIN_API':'"https://admin.test"',__DEV__:'false'},
+ define:{'process.env.EXPO_PUBLIC_API_BASE_URL':'"https://admin.test"','process.env.NODE_ENV':'"production"','process.env.EXPO_PUBLIC_ADMIN_API':'"https://admin.test"',__DEV__:'false'},
  alias:{'react-native':resolve(root,'node_modules/react-native-web/dist'),'lucide-react-native':resolve('../admin/node_modules/lucide-react/dist/esm/lucide-react.js'),react:resolve(root,'node_modules/react')},
  plugins:[{name:'local-fixtures',setup(b){
  b.onResolve({filter:/.*/},args=>{let name=args.path==='./supabase'?'@/lib/supabase':args.path;if(Object.hasOwn(stubs,name))return {path:name,namespace:'stub'}});
  b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:stubs[a.path],resolveDir:root}));
  }}],
  stdin:{resolveDir:root,loader:'tsx',contents:`import React from 'react';import {createRoot} from 'react-dom/client';import Admin from './src/app/admin';import {sections} from './src/lib/adminNative';
+ import {ConfigProvider,PublishedCards} from './src/providers/ConfigProvider';
  const root=createRoot(document.getElementById('root'));window.sections=sections;
- window.go=p=>{window.section=p.split('/')[2];root.render(<Admin key={p}/>)};window.go('/admin');`}});
+ window.go=p=>{window.section=p.split('/')[2];root.render(<Admin key={p}/>)};if(location.search==='?candidate')root.render(<ConfigProvider><PublishedCards slot="plans"/><PublishedCards slot="home"/></ConfigProvider>);else window.go('/admin');`}});
 const app=createApp({tokenVerifier:async t=>t===token?{id,role:'admin',email:null,fullName:null}:null});
 const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
 const browser=await chromium.launch();
@@ -43,6 +48,13 @@ await page.route('**/*',async route=>{
  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><style>body,#root{height:100vh;margin:0;display:flex;flex-direction:column}'+fonts+'</style><div id="root"></div>'});
  if(!u.pathname.startsWith('/api/v1/admin/'))return route.abort();
  const path=u.pathname.slice(14);if(path==='configuration')configReads++;
+ if(flow&&path==='configuration'){
+   if(req.method()==='GET')return route.fulfill({json:{items:versions}});
+   const row=validateConfig(req.postDataJSON());
+   if(row.version!==(versions.find(v=>v.key===row.key)?.version||0))return route.fulfill({status:409,json:{}});
+   versions.unshift({...row,version:row.version+1,created_at:new Date().toISOString()});
+   return route.fulfill({json:{state:row.state}});
+ }
  if(req.method()!=='GET'){
   writes.push([path,req.method()]);console.log('simulated',path);
   if(path==='scans/start')simulated={phase:'running',completed:0,total:1,failed:[],stop_requested:false};
@@ -69,6 +81,47 @@ try{
  await page.goto('https://admin.test/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await wait('Job scanning');await wait('Active sources');
+ if(flow){
+   const candidate=await browser.newPage({viewport:{width:390,height:844}});
+   candidate.setDefaultTimeout(8000);
+   await candidate.route('**/*',r=>{
+     const u=new URL(r.request().url());
+     if(u.origin!=='https://admin.test')return r.abort();
+     if(u.pathname==='/')return r.fulfill({contentType:'text/html',body:'<div id="root"></div>'});
+     if(u.pathname!=='/api/v1/candidate/configuration')return r.abort();
+     const effective=versions.filter(v=>v.state!=='draft');
+     const items=effective.filter((v,i)=>effective.findIndex(x=>x.key===v.key)===i&&v.state==='published'&&v.audience==='public').map(v=>({...v,preview:false}));
+     return r.fulfill({json:{items,revision:versions.length,now:new Date().toISOString(),next:null,testCheckout:false}});
+   });
+   await candidate.goto('https://admin.test/?candidate');
+   await candidate.addScriptTag({content:bundle.outputFiles[0].text});
+   await candidate.getByText('Free',{exact:true}).first().waitFor();
+   const signal=()=>candidate.evaluate(n=>window.handlers.mv_config_signal({new:{revision:n}}),versions.length);
+   const submit=async()=>{await wait('Confirm');await click('Confirm');await wait('Action Completed');await click('OK')};
+   for(const [section,kind] of [['subscriptions','plan'],['promotions','offer']]){
+     await page.evaluate(s=>window.go('/admin/'+s),section);
+     await click('Draft '+kind);
+     await label('identifier').fill('qa-'+kind);
+     const name='Local QA '+kind;
+     await label('name').fill(name);
+     await label('description').fill('Local component check');
+     await click('Review');await submit();
+     await signal();await candidate.waitForTimeout(250);
+     const card=candidate.getByText(name,{exact:true});
+     if(await card.count())throw Error('Draft visible');
+     await click('Publish to everyone');await submit();await signal();
+     await card.waitFor();
+     if(kind==='offer'&&versions[0].payload.placement!=='home')throw Error('Wrong placement');
+     await wait('Pause');
+     await click('Pause');await submit();await signal();
+     await card.waitFor({state:'detached'});
+     await click('Resume');await submit();await signal();await card.waitFor();
+     await wait('Pause');
+     await click('Pause');await submit();await signal();await card.waitFor({state:'detached'});
+     console.log('Isolated draft, publish, pause and resume passed:',kind);
+   }
+   await candidate.close();
+ }else{
  await snap('admin49-home');await label('Recruitment').click();await wait('Job sources');await label('Recruitment').click();await click('More statistics');await click('Hide details');
  simulated={phase:'queued',completed:0,total:1,failed:[],stop_requested:false};
  await label('Refresh scan status').click();await wait('QUEUED');
@@ -110,12 +163,20 @@ try{
   if(!await label(title).isVisible())await label(group).click();
   await label(title).click();await wait(title);
   await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);
-  await page.waitForTimeout(2100);
+  await page.waitForTimeout(2300);
   if(k==='overview'){
     await page.setViewportSize({width:320,height:850});await snap('admin-clean-overview-320');
     await page.setViewportSize({width:390,height:844});
   }
-  if(['sources','overview','jobs'].includes(k))await snap('admin-clean-'+k);
+  if(k==='reports')await wait('Share CSV');
+  if(k==='subscriptions')await wait('Current plan');
+  if(k==='promotions')await wait('Home offers');
+  if(k==='settings')await wait('App maintenance');
+  if(k==='users')await wait('Complimentary access');
+  if(k==='jobs')await wait('Official posting');
+  if(k==='sources')await wait(count(registry.length));
+  await page.getByRole('progressbar').first().waitFor({state:'hidden',timeout:6000}).catch(()=>{});
+  await snap('admin-section-'+k);
   if(k==='settings'){
     const before=configReads;
     await page.evaluate(()=>{window.handlers.mv_config_signal();window.handlers.mv_config_signal()});
@@ -129,6 +190,7 @@ try{
     await click('New draft');await wait('Review');await click('Cancel');
     const listed=page.waitForResponse(r=>r.url().includes('&pay=listed'));
     await click('Pay listed');const payRows=(await (await listed).json()).items;
+    if(!Array.isArray(payRows))throw Error('Salary filter request failed');
     if(payRows.some(row=>!row.salary_text))throw Error('Missing advertised pay');
     if(payRows.length){await wait(payRows[0].salary_text);await snap('admin-clean-pay')}
     console.log('Real salary rows on first page',payRows.length);
@@ -147,7 +209,7 @@ try{
   if(k==='subscriptions')await review('Draft plan');
   if(k==='coupons')await review('Draft coupon');
   if(k==='promotions')await review('Draft offer');
-  if(k==='promotions')await review('Create disabled campaign');
+  if(k==='promotions')await review('New banner');
   if(k==='coupons'&&await txt('New coupon').isVisible())await review('New coupon');
   if(k==='subscriptions'&&await txt('New plan').isVisible())await review('New plan');
   if(k==='tickets'&&await txt('Reply').isVisible())await review('Reply');
@@ -158,6 +220,7 @@ try{
   await label('Go back').click();await wait('Job scanning');console.log('opened',k);
  }
  for(const width of [320,430]){await page.setViewportSize({width,height:850});await snap('admin49-home-'+width);if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Overflow')}
+ }
  console.log('GET endpoints',seen.size,'errors',bad,errors,'simulations',writes);
  if(errors.length||bad.length)process.exitCode=1;
 }catch(e){console.log('Failed on',await page.evaluate(()=>window.section),bad,writes);throw e}finally{await browser.close();server.close()}

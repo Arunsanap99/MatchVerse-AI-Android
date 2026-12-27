@@ -6,7 +6,7 @@ import {getAccessToken,getSupabaseClient} from '@/lib/supabase';
 import {useAuth} from '@/providers/AuthProvider';
 import {Text} from '@/components/mv/Typography';
 
-export type Release={key:string;version:number;ends_at:string|null;payload:Record<string,string|number>};
+export type Release={preview?:boolean;key:string;version:number;ends_at:string|null;payload:Record<string,string|number>};
 type Snapshot={testCheckout?:boolean;revision:number;now:string;next:string|null;items:Release[]};
 const empty:Release[]=[];
 const Config=createContext(empty);
@@ -67,8 +67,9 @@ export function ConfigProvider({children}:{children:React.ReactNode}){
     const channel=sb.channel('mv-published-'+account).on('postgres_changes',{event:'UPDATE',schema:'public',table:'mv_config_signal'},event=>{
       if(Number(event.new.revision)>latest)void sync();
     }).subscribe(status=>{if(status==='SUBSCRIBED')void sync()});
+    const fallback=setInterval(()=>{if(AppState.currentState==='active'&&Date.now()-lastTime>60000)void sync()},60000);
     const foreground=AppState.addEventListener('change',s=>{if(s==='active')void sync()});
-    return ()=>{active=false;seq++;clearTimeout(timer);clearTimeout(retry);inflight?.abort();foreground.remove();void sb.removeChannel(channel)};
+    return ()=>{active=false;clearInterval(fallback);seq++;clearTimeout(timer);clearTimeout(retry);inflight?.abort();foreground.remove();void sb.removeChannel(channel)};
   },[account]);
   return <Checkout.Provider value={!!current&&current.account===account&&current.checkout}><Config.Provider value={current&&current.account===account?current.items:empty}>{children}</Config.Provider></Checkout.Provider>;
 }
@@ -80,20 +81,24 @@ export function PublishedCards({slot}:{slot:'home'|'profile'|'matches'|'plans'})
   const items=useContext(Config);
   const plans=items.filter(x=>x.key.startsWith('plan:'));
   const cards=items.filter(x=>slot==='plans'&&x.key.startsWith('plan:')||
-    x.key.startsWith('offer:')&&x.payload.placement===slot&&plans.some(p=>p.key==='plan:'+x.payload.plan)&&
+    x.key.startsWith('offer:')&&x.payload.placement===slot&&(x.payload.plan==='free'||plans.some(p=>p.key==='plan:'+x.payload.plan))&&
     (!x.payload.coupon||items.some(c=>c.key==='coupon:'+x.payload.coupon&&c.payload.plan===x.payload.plan)))
     .sort((a,b)=>Number(b.payload.priority)-Number(a.payload.priority));
-  if(!cards.length)return null;
-  return <View style={{gap:10}}>{cards.map(({key,payload:p})=><View key={key} style={{backgroundColor:'white',borderRadius:18,padding:16,borderWidth:1,borderColor:'#b9e2ef',gap:5}}>
-    <Text style={{color:'#08776c',fontWeight:'700'}}>Test preview {p.badge}</Text>
+  if(!cards.length&&slot!=='plans')return null;
+  return <View style={{gap:10}}>
+    {slot==='plans'&&<View style={{backgroundColor:'#e3f7f2',borderRadius:16,padding:14,flexDirection:'row',justifyContent:'space-between'}}>
+      <Text style={{color:'#075c55',fontWeight:'700'}}>Current plan</Text><Text style={{color:'#075c55',fontWeight:'700'}}>Free</Text>
+    </View>}
+    {cards.map(({key,payload:p,preview})=><View key={key} style={{backgroundColor:'white',borderRadius:18,padding:16,borderWidth:1,borderColor:'#b9e2ef',gap:5}}>
+    <Text style={{color:'#08776c',fontWeight:'700'}}>{preview!==false?'Test preview':key.startsWith('plan:')?'Free plan':'Offer'}{p.badge?'  /  '+p.badge:''}</Text>
     <Text style={{fontSize:18,fontWeight:'700',color:'#162b4a'}}>{p.name}</Text>
     {!!p.description&&<Text style={{color:'#475569'}}>{p.description}</Text>}
-    {key.startsWith('plan:')?<><Text style={{fontWeight:'700',color:'#2563eb'}}>INR {(Number(p.price)/100).toFixed(2)} / {p.cadence}</Text>
+    {key.startsWith('plan:')?<><Text style={{fontWeight:'700',color:'#2563eb'}}>{Number(p.price)>0?'INR '+(Number(p.price)/100).toFixed(2)+' / '+String(p.cadence):'Free'}</Text>
       {Number(p.original)>0&&<Text style={{textDecorationLine:'line-through'}}>INR {(Number(p.original)/100).toFixed(2)}</Text>}
       {!!p.benefits&&<Text>{p.benefits}</Text>}{!!p.trialDays&&<Text>{p.trialDays} day trial</Text>}
-      <Text>MatchVerse remains free.</Text>{checkout&&<PreviewCheckout plan={key} />}</>:<>
+      {checkout&&preview!==false&&Number(p.price)>0&&<PreviewCheckout plan={key} />}</>:<>
       {!!p.coupon&&<Text>Code {String(p.coupon).toUpperCase()}</Text>}
-      {slot!=='plans'&&<Pressable accessibilityRole="button" style={{paddingVertical:13}} onPress={()=>router.push('/settings')}><Text style={{color:'#174eb8'}}>View plans</Text></Pressable>}</>}
+      {slot!=='plans'&&p.plan!=='free'&&<Pressable accessibilityRole="button" style={{paddingVertical:13}} onPress={()=>router.push('/settings')}><Text style={{color:'#174eb8'}}>View plans</Text></Pressable>}</>}
   </View>)}</View>;
 }
 

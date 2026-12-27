@@ -124,6 +124,7 @@ function Panel({ section }: { section?: Section }) {
   const [expanded, expand] = useState('');
   const [details, showDetails] = useState(false);
   const [scanRevision, updateScan] = useState(0);
+  const [showSecondary,toggleSecondary]=useState(false);
   const [actionRow, showActions] = useState('');
   const [query, search] = useState(''),
     [term, apply] = useState(''),
@@ -248,10 +249,10 @@ function Panel({ section }: { section?: Section }) {
   const remote = section === 'users' || section === 'jobs';
   const rows = useMemo(
     () =>
-      data?.rows.filter(
+      data?.rows.filter(r=>showSecondary||!r.secondary||!!query.trim()).filter(
         (r) => remote || (r.title + ' ' + r.info + ' ' + (r.status || '')+' '+(r.searchKey||'')).toLowerCase().includes(query.trim().toLowerCase()),
       ) || [],
-    [data, query, remote],
+    [data, query, remote,showSecondary],
   );
   const max = Math.max(1, ...rows.map((r) => r.metric || 0));
   function confirm(a: Action, subject: string, v: Record<string, string>) {
@@ -365,7 +366,7 @@ function Panel({ section }: { section?: Section }) {
           {error}
         </Text>
       )}
-      {!!section && busy && !pulling && section !== 'live' && section !== 'automation' && <ActivityIndicator color="#2563eb" />}
+      {!!section && busy && !pulling && section !== 'live' && <ActivityIndicator color="#2563eb" />}
     </>
   );
   if (!section)
@@ -552,14 +553,16 @@ function Panel({ section }: { section?: Section }) {
         }
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
-            {section !== 'live' && section !== 'automation' && common}
-            {(section === 'live' || section === 'automation') && (
+            {section !== 'live' && common}
+            {section === 'live' && (
               <LiveScrapingCard onChanged={refreshScans} />
             )}
-            {(section === 'payments' || section === 'subscriptions') && (
+            {section==='payments'&&button(showSecondary?'Close sandbox':'Open payment sandbox',()=>toggleSecondary(v=>!v))}
+            {section==='payments' && showSecondary && (
               <RazorpayTestCheckoutCard />
             )}
-            {(section === 'live' || section === 'automation') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+            {section === 'live' && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+            {data?.rows.some(r=>r.secondary)&&!query.trim()&&button((showSecondary?'Hide ':'Show ')+(section==='users'?'demo accounts':section==='audit'?'session checks':'archived and legacy items'),()=>toggleSecondary(v=>!v))}
             {section === 'sources' && <>
               <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>
               <Text style={s.note}>Operational: successful scan in the last 7 days. Ready: enabled and configured.</Text>
@@ -622,7 +625,7 @@ function Panel({ section }: { section?: Section }) {
             {!!item.actions.length && (
               <View style={s.row}>
                 {item.actions.slice(0,actionRow===item.title+index||item.actions.length<=3?undefined:2)
-                  .map(a=>button(a.label,()=>open(a,item)))}
+                  .map(a=>button(a.label,()=>open(a,item),a.route==='configuration'&&/^(Draft |Publish |Resume$)/.test(a.label)))}
                 {item.actions.length>3 && button(actionRow===item.title+index?'Less':'More actions',
                   ()=>showActions(v=>v===item.title+index?'':item.title+index))}
               </View>
@@ -659,10 +662,11 @@ function Panel({ section }: { section?: Section }) {
             keyboardShouldPersistTaps="handled"
           >
             <Text style={s.title}>{action?.label}</Text>
-            {action?.fields?.filter(k=>k!=='targets'||values.audience==='selected').map((k) => (
+            {action?.fields?.filter(k=>(k!=='targets'||values.audience==='selected')&&
+              (action.kind!=='configuration'||values.audience!=='public'||!['plan','coupon','price','original','trialDays','cadence'].includes(k))).map((k) => (
               <View key={k} style={{ gap: 6 }}>
                 <Text style={s.note}>
-                  {({identifier:'Unique ID (lowercase)',targets:'Selected account IDs (comma separated)',price:'Test price in paise',original:'Original price in paise',dailyLimit:'Daily requests (0 = unlimited)',trialDays:'Trial days',perUser:'Limit per account',intervalMinutes:'Minimum minutes between scheduled scans',plan:'Plan ID',minimum:action.kind==='configuration'?'Minimum in paise':'Minimum version code'} as Record<string,string>)[k]||k.replace(/_/g,' ')}
+                  {({identifier:'ID (optional, defaults to name)',targets:'Selected account IDs (comma separated)',price:'Test price in paise',original:'Original price in paise',dailyLimit:'Daily requests (0 = unlimited)',trialDays:'Trial days',perUser:'Limit per account',intervalMinutes:'Minimum minutes between scheduled scans',plan:'Plan ID',minimum:action.kind==='configuration'?'Minimum in paise':'Minimum version code'} as Record<string,string>)[k]||k.replace(/_/g,' ')}
                   {k === 'intervalMinutes' && ' (0 uses the global schedule, or enter 30 to 10080)'}
                   {k.endsWith('_at')
                     ? ' (Pick preset or YYYY-MM-DD HH:mm)'
@@ -703,8 +707,9 @@ function Panel({ section }: { section?: Section }) {
                     ))}
                   </View>
                 )}
-                {choices[k]?<View style={s.row}>{choices[k].filter(v=>v!=='public'||action.body?.key?.startsWith('feature:')).map(v=>button(v==='disabled'&&action.body?.key==='feature:maintenance'?'Pause supported features':v,()=>form(old=>({...old,[k]:v})),values[k]===v))}</View>:<TextInput
+                {choices[k]?<View style={s.row}>{choices[k].filter(v=>v!=='public'||!action.body?.key?.startsWith('coupon:')).map(v=>button(v==='disabled'&&action.body?.key==='feature:maintenance'?'Pause supported features':v==='public'?'Everyone':v==='test'?'Testers':v==='selected'?'Selected accounts':v,()=>form(old=>({...old,[k]:v,...(k==='audience'&&v==='public'?action.body?.key?.startsWith('plan:')?{price:'0',original:'0',trialDays:'0'}:action.body?.key?.startsWith('offer:')?{plan:'free',coupon:''}:{}:{})})),values[k]===v))}</View>:<TextInput
                   style={s.input}
+                  accessibilityLabel={k}
                   placeholder={
                     k.endsWith('_at')
                       ? 'YYYY-MM-DDTHH:mm:ssZ'
@@ -730,9 +735,9 @@ function Panel({ section }: { section?: Section }) {
               <Text style={s.title}>{values.name||'Preview'}</Text>
               {!!values.badge&&<Text style={{color:'#08776c'}}>{values.badge}</Text>}
               {!!values.description&&<Text style={s.note}>{values.description}</Text>}
-              {values.price!==undefined&&<Text style={s.note}>INR {(Number(values.price)/100).toFixed(2)} / {values.cadence}</Text>}
+              {values.price!==undefined&&values.audience!=='public'&&<Text style={s.note}>INR {(Number(values.price)/100).toFixed(2)} / {values.cadence}</Text>}
               {!!values.benefits&&<Text style={s.note}>{values.benefits}</Text>}
-              <Text style={s.note}>Draft only. Publish separately after review.</Text>
+              <Text style={s.note}>{values.audience==='public'?'Everyone':'Preview audience'}{values.placement?' / '+values.placement:''}. Save a draft, then publish.</Text>
             </View>}
             {saving ? (
               <ActivityIndicator />
@@ -754,7 +759,9 @@ function Panel({ section }: { section?: Section }) {
             <Text style={s.title}>{pendingConfirm?.a.label}?</Text>
             <ScrollView>
             <Text style={s.note}>
-              {pendingConfirm?.a.secret
+              {pendingConfirm?.a.route==='configuration'&&pendingConfirm.a.body?.state==='published'
+                ? [pendingConfirm.subject,pendingConfirm.a.body.payload?.description,pendingConfirm.a.body.payload?.placement, pendingConfirm.a.body.audience==='public'?'Visible to all signed-in users':'Limited audience'].filter(Boolean).join('\n')
+                : pendingConfirm?.a.secret
                 ? 'Save encrypted credentials on the server?'
                 : Object.entries(pendingConfirm?.v || {})
                     .map(([k, val]) => `${k.replace(/_/g, ' ')}: ${val || '—'}`)

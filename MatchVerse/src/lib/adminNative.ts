@@ -38,7 +38,7 @@ export type Action = {
   secret?: boolean;
   kind?: string;
 };
-export type Row = { searchKey?:string; pay?:string|null; status?:string; title: string; info: string; actions: Action[]; metric?: number };
+export type Row = { secondary?:boolean; searchKey?:string; pay?:string|null; status?:string; title: string; info: string; actions: Action[]; metric?: number };
 const inflightGets = new Map<string, Promise<Data>>();
 const getCache = new Map<string, { data: Data; expiresAt: number }>();
 let cachedSession: string | null = null;
@@ -170,7 +170,8 @@ export async function execute(action: Action, fields: Record<string, string>) {
       if(typeof v==='number'&&!/^\d+$/.test(raw))throw Error('Use a whole number for '+k);
       return [k,typeof v==='number'?Number(raw):raw];
     }));
-    const id=(fields.identifier||initial.identifier).trim().toLowerCase();
+    const fallback=String(fields.name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,52);
+    const id=(fields.identifier||initial.identifier||fallback).trim().toLowerCase();
     if(!/^[a-z0-9_-]{1,64}$/.test(id))throw Error('Enter a unique short ID using letters, numbers, - or _');
     const targets=(fields.targets||'').split(',').map(x=>x.trim()).filter(Boolean);
     return request(action.route,action.method,{key:initial.key.split(':')[0]+':'+id,version:initial.version,
@@ -259,10 +260,10 @@ export async function loadSection(key: Section, page: number, q: string, days: n
   if (key === 'users') {
     const r = await request('users?offset=' + page * 100 + '&role='+filter+'&q=' + encodeURIComponent(q));
     more = r.items.length === 100;
-    for (const u of r.items)
+    for (const u of r.items){
       add(
         u.full_name || u.email || 'Account',
-        line(u.email,u.role,'Joined '+when(u.created_at),'Updated '+when(u.updated_at)),
+        line(u.full_name?u.email:null,'Joined '+when(u.created_at)),
         ...(u.role === 'candidate'
           ? [
               ...(owner?[btn('Complimentary access','billing/items','POST',{kind:'grant',enabled:true,name:'Complimentary',user_id:u.id,starts_at:new Date().toISOString()},['ends_at'])]:[]),
@@ -271,12 +272,16 @@ export async function loadSection(key: Section, page: number, q: string, days: n
             ]
           : []),
       );
+      const row=rows[rows.length-1];
+      row.status=u.role;
+      row.secondary=/\(demo\)$|^demo account$|^test account$/i.test(u.full_name||'');
+    }
   }
   if (key === 'roles' || key === 'security') {
     add('Your access', access.role.replaceAll('_', ' '));
-    for (const [role, rights] of Object.entries(access.roles))
-      add(role.replaceAll('_', ' '), (rights as string[]).join(', '));
-    if (key === 'security') add('Connection', base + ' · Supabase user verification and server role checks');
+    if(key==='roles')for (const [role, rights] of Object.entries(access.roles))
+      add(role.replaceAll('_', ' '), (rights as string[]).includes('*')?'Full access':(rights as string[]).map(v=>v.replaceAll('_',' ')).join(', '));
+    if (key === 'security') add('Verified Admin API', base + ' · Supabase user verification and server role checks');
   }
   if (key === 'jobs') {
     const r = await request('jobs?offset=' + page * 50 + (filter==='pay listed'?'&pay=listed':'&status='+filter) + '&q=' + encodeURIComponent(q));
@@ -381,7 +386,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
   if (key === 'live' || key === 'automation') {
     const [c, logs, cronData] = await Promise.all([
       request('scans/control'),
-      request('scans'),
+      key==='live'?request('scans'):Promise.resolve({runs:[],errors:[]}),
       key === 'automation' ? request('cron').catch(() => null) : Promise.resolve(null),
     ]);
     const running = ['running', 'queued', 'verifying'].includes(c.phase);
@@ -398,7 +403,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           const infoLines = [
             `${cs.enabled ? 'Enabled' : 'Disabled'} · ${timing} · Next: ${nextIst}`,
             `Status: ${cs.last_status}${cs.last_run_at ? ' · Last: ' + when(cs.last_run_at) : ''}`,
-            cs.last_summary || cs.description || '',
+            cs.last_summary?.replaceAll('scan_control','a scan') || '',
           ]
             .filter(Boolean)
             .join('\n');
@@ -428,7 +433,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
               ),
             );
           }
-          add(`Cron: ${cs.name}`, infoLines, ...actions);
+          add(cs.name, infoLines, ...actions);
         }
         for (const ex of (cronData.executions || []).slice(0, 10)) {
           add(
@@ -438,8 +443,8 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         }
       } else {
         add(
-          'Centralized Cron Scheduler (IST)',
-          'Apply migration 0014_cron_schedules.sql in Supabase SQL Editor to activate 6 AM / 7 AM / 11 PM IST & 3h retry schedules.',
+          'Schedules',
+          cronData?'No schedules yet.':'Schedules unavailable. Pull down to retry.',
         );
       }
     }
@@ -516,7 +521,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         btn('Reply', 'support/' + t.id + '/reply', 'POST', { id: 'auto' }, ['body']),
         ...['open', 'in_progress', 'resolved']
           .filter((x) => x !== t.status)
-          .map((status) => btn(status, 'support/' + t.id, 'PATCH', { status, priority: t.priority })),
+          .map((status) => btn(status==='in_progress'?'In progress':status==='resolved'?'Resolve':'Reopen', 'support/' + t.id, 'PATCH', { status, priority: t.priority })),
         btn('Priority', 'support/' + t.id, 'PATCH', { status: t.status, priority: t.priority }, ['priority']),
       );
   }
@@ -618,16 +623,16 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         'ends_at',
       ];
       add(
-        'Campaigns',
+        'Banner campaigns',
         'Placements: home, resume, profile, interview',
         btn(
-          'Create disabled campaign',
+          'New banner',
           'content/promotions/' + (await uid()),
           'PUT',
           {
-            destination: 'https://skillverse.web.app',
+            destination: '',
             placements: ['home'],
-            creative: 'skillverse',
+            creative: 'custom',
             duration: 4,
             priority: 1,
             image_path: null,
@@ -675,7 +680,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       feature:{access:'free',dailyLimit:0},
       plan:{name:'',badge:'',description:'',benefits:'',price:0,original:0,cadence:'monthly',trialDays:0,priority:0},
       coupon:{name:'',plan:'',eligibility:'any',discount:'percent',value:10,minimum:0,total:100,perUser:1},
-      offer:{name:'',description:'',badge:'',plan:'',coupon:'',placement:'plans',priority:0},
+      offer:{name:'',description:'',badge:'',plan:'free',coupon:'',placement:'home',priority:0},
     };
     const now=new Date().toISOString();
     const read=await request('configuration').catch(()=>null);
@@ -685,34 +690,44 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       const create=(label:string,id='',version=0,row?:Data)=>{
         const payload=row?.payload||defaults[kind];
         return btn(label,'configuration','POST',{
-          key:kind+':'+id,version,state:'draft',audience:row?.audience||'test',
+          key:kind+':'+id,version,state:'draft',audience:row?.audience||(['offer','plan'].includes(kind)?'public':'test'),
           targets:row?.targets||[],payload,starts_at:row?.starts_at||now,ends_at:row?.ends_at||null,
           identifier:id,...payload,
         },[...(!id?['identifier']:[]),...Object.keys(payload),'audience','targets','starts_at','ends_at'],'configuration');
       };
-      if(kind!=='feature')add('Test '+kind+' studio','Save a draft, review it, then publish to test accounts. Amounts in INR paise.',create('Draft '+kind));
+      if(kind==='plan')add('Current plan','Free for everyone. Paid plans are available only for testing.',create('Draft plan'));
+      if(kind==='offer')add('Home offers','Publish a free offer to signed-in users or select a test audience.',create('Draft offer'));
+      if(kind==='coupon')add('Coupon previews','Available to selected test accounts only.',create('Draft coupon'));
       const keys=kind==='feature'?['matching','matchy','resume','tracker','maintenance'].map(id=>'feature:'+id):Array.from(new Set(versions.map(row=>String(row.key))));
       for(const k of keys){
         const history=versions.filter(row=>row.key===k),latest=history[0],id=k.split(':')[1];
         const title=({matching:'AI job matching',matchy:'Matchy AI',resume:'Resume analysis',tracker:'Job tracker',maintenance:'App maintenance'} as Record<string,string>)[id]||latest?.payload?.name||id;
-        if(!latest){add(title,'Default access is free',create('Configure',id));continue}
+        if(!latest){add(title,id==='maintenance'?'Off':'Free access',create('Configure',id));continue}
         const copy=(row:Data,state:string,label:string)=>btn(label,'configuration','POST',{
           key:k,version:latest.version,state,audience:row.audience,targets:row.targets,payload:row.payload,
           starts_at:state==='published'&&row===latest?row.starts_at:now,
-          ends_at:state==='published'?row.ends_at:null,
+          ends_at:state==='published'||(state==='paused'&&row.ends_at&&Date.parse(row.ends_at)>Date.now())?row.ends_at:null,
         });
         const active=history.find(r=>r.state!=='draft'&&Date.parse(r.starts_at)<=Date.now());
         const expired=latest.ends_at&&Date.parse(latest.ends_at)<=Date.now();
         const state=latest.state==='published'?(expired?'Expired':Date.parse(latest.starts_at)>Date.now()?'Scheduled':'Published'):latest.state;
-        const preview=Object.entries(latest.payload).map(([field,value])=>field+' '+String(value)).join(' / ');
-        const buttons=[create('Edit draft',id,latest.version,latest)];
+        const p=latest.payload;
+        const preview=kind==='offer'?line(p.placement,p.description):
+          kind==='plan'?line(p.price?'INR '+(p.price/100)+' / '+p.cadence:'Free',p.description,p.benefits):
+          kind==='coupon'?line(p.discount==='percent'?p.value+'% off':'INR '+(p.value/100)+' off',p.plan):
+          line(p.access,p.dailyLimit?p.dailyLimit+' per day':'');
+        const buttons=[create(latest.state==='draft'?'Edit draft':'Edit as draft',id,latest.version,latest)];
+
+        if(latest.state==='draft'&&!expired)buttons.push(copy(latest,'published',latest.audience==='public'?'Publish to everyone':'Publish to '+latest.audience));
+        if(latest.state==='published'||active?.state==='published')buttons.push(copy(latest.state==='published'?latest:active!,'paused','Pause'));
+        if(latest.state==='paused'&&!expired)buttons.unshift(copy({...latest,starts_at:now},'published','Resume'));
         if(kind!=='feature')buttons.push(create('Duplicate','',0,latest));
-        if(latest.state==='draft'&&!expired)buttons.push(copy(latest,'published','Publish v'+latest.version+' to '+latest.audience));
-        if(active?.state==='published'||latest.state==='published')buttons.push(copy(latest,'paused','Pause'));
         if(latest.state!=='archived')buttons.push(copy(latest,'archived','Archive'));
         for(const prior of history.slice(1).filter(r=>r.state==='published'&&(!r.ends_at||Date.parse(r.ends_at)>Date.now())).slice(0,3))
           buttons.push(copy(prior,'published','Restore v'+prior.version+' to '+prior.audience));
-        add(title,line(id,state,'v'+latest.version,latest.audience,when(latest.created_at))+'\n'+preview+'\n'+line('Starts '+when(latest.starts_at),latest.ends_at&&'Ends '+when(latest.ends_at)),...buttons);
+        add(title,line(preview,latest.audience==='public'?'Everyone':latest.audience,state==='Scheduled'?'Starts '+when(latest.starts_at):'',latest.ends_at&&'Ends '+when(latest.ends_at)),...buttons);
+        rows[rows.length-1].status=state+' v'+latest.version;
+        rows[rows.length-1].secondary=latest.state==='archived';
       }
     }
   }
@@ -729,19 +744,18 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       );
     if (key === 'subscriptions') {
       add(
-        'Memberships',
+        'Access management',
         line(
-          r.subscriptionCount + ' records',
-          'Net INR ' + r.revenue.net / 100,
-          'Refunds INR ' + r.revenue.refunds / 100,
-          'Payments off',
+          r.subscriptionCount ? r.subscriptionCount+' subscriptions' : 'No subscriptions yet',
+          r.revenue.net ? 'Net INR '+r.revenue.net/100 : '',
+          r.revenue.refunds ? 'Refunds INR '+r.revenue.refunds/100 : '',
         ),
-        create('plan', { cadence: 'monthly' }, ['cadence', 'amount_minor']),
+        ...(!owner?[create('plan', { cadence: 'monthly' }, ['cadence', 'amount_minor'])]:[]),
         create('grant', {}, ['user_id']),
         create('trial', { plan_id: null }, ['trial_days']),
       );
       for (const s of r.subscriptions) add(s.provider, line(s.status, when(s.ends_at)));
-    } else
+    } else if(!owner)
       add(
         'Offers',
         'New items start disabled',
@@ -780,6 +794,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           'billing',
         ),
       );
+      rows[rows.length-1].secondary=true;
     }
   }
   if (key === 'settings') {
@@ -799,7 +814,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         ...(visible(access.permissions, 'email') ? [btn('Verify SMTP', 'email/verify')] : []),
       );
     }
-    add('Help & Support', 'Open Help & Support in Settings to contact the team.');
+
   }
   if (key === 'updates') {
     const r = await request('releases');
@@ -862,8 +877,11 @@ export async function loadSection(key: Section, page: number, q: string, days: n
   }
   if (key === 'audit') {
     const r = await request('events');
-    for (const a of r.items)
+    for (const a of r.items){
       add(a.action + ' · ' + a.outcome, line(a.target, when(a.created_at), a.actor?.slice(0, 8)));
+      rows[rows.length-1].secondary=a.action==='GET'&&a.target==='/me';
+    }
   }
+  if(key==='promotions')rows.sort((a,b)=>Number(b.actions.some(x=>x.route==='configuration'))-Number(a.actions.some(x=>x.route==='configuration')));
   return { rows, more, access };
 }

@@ -23,3 +23,15 @@ test('coupon targeting, usage and discount boundaries',()=>{
     assert.throws(()=>validateConfig({...row,...patch}));
   }
 });
+
+test('public catalog permits only free offers and plans',()=>{
+ const row={key:'offer:home',version:0,state:'published',audience:'public',targets:[],
+ starts_at:'2026-01-01T00:00:00.000Z',ends_at:null,
+ payload:{name:'Home',badge:'',description:'',placement:'home',priority:1,plan:'free',coupon:''}};
+ assert.equal(validateConfig(row).audience,'public');
+ for(const patch of [{coupon:'vip'},{plan:'paid'}])assert.throws(()=>validateConfig({...row,payload:{...row.payload,...patch}}));
+ const plan={name:'Free',badge:'',description:'',benefits:'',cadence:'monthly',price:0,original:0,trialDays:0,priority:1};
+ assert.equal(validateConfig({...row,key:'plan:basic',payload:plan}).audience,'public');
+ assert.throws(()=>validateConfig({...row,key:'plan:paid',payload:{...plan,price:199}}));
+ assert.throws(()=>validateConfig({...row,ends_at:'2026-01-02T00:00:00.000Z'}));
+});

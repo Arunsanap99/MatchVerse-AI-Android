@@ -26,7 +26,12 @@ export function validateConfig(input:unknown){
   const row=command.parse(input);
   const [kind,key]=row.key.split(':') as [keyof typeof schemas,string];
   if(kind==='feature'&&!features.some(f=>f===key))throw Error('Unsupported feature');
-  if(kind!=='feature'&&row.audience==='public')throw Error('Sandbox audiences only');
+  if(row.audience==='public'){
+    if(kind==='coupon')throw Error('Coupon previews require a test audience');
+    if(kind==='plan'&&(row.payload.price!==0||row.payload.trialDays!==0||row.payload.original!==0))throw Error('Public plans must be free');
+    if(kind==='offer'&&(row.payload.plan!=='free'||row.payload.coupon!==''))throw Error('Only free offers can be public');
+  }
+  if(row.state==='published'&&row.ends_at&&Date.parse(row.ends_at)<=Date.now())throw Error('Cannot publish expired content');
   if(row.audience==='selected'&&!row.targets.length)throw Error('Select a recipient');
   if(row.ends_at&&Date.parse(row.ends_at)<=Date.parse(row.starts_at))throw Error('Check dates');
   if(kind==='coupon'&&!row.ends_at)throw Error('Expiry required');
@@ -65,7 +70,7 @@ async function snapshot(user:string){
   const r=await getSupabaseAdminClient()!.rpc('mv_config_snapshot');
   if(r.error||!r.data)throw Error('Configuration unavailable');
   const {revision,now,next}=r.data;
-  const items=(r.data.items as Row[]).filter(x=>audienceAllows(x,user)).map(({key,version,payload,ends_at})=>({key,version,payload,ends_at}));
+  const items=(r.data.items as Row[]).filter(x=>audienceAllows(x,user)).map(({key,version,payload,ends_at,audience})=>({key,version,payload,ends_at,preview:audience!=='public'}));
   return {revision,now,next,items};
 }
 export const readConfig:RequestHandler=async(req,res)=>{

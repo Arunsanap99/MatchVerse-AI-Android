@@ -357,17 +357,18 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         <View style={st.heroCard}>
           <View style={st.heroTop}>
             <View style={{ flex: 1 }}>
-              <Text style={st.heroTitle}>HireDoor Scraper</Text>
+              <Text style={st.heroTitle}>HireDoor</Text>
               <Text style={st.heroSub}>
                 {hireDoor.authorized!==true?'Provider authorization required':hireDoor.credentialsConfigured
                   ? `${hireDoor.accountMasked} · ${hireDoor.publishedJobs ?? 0} published`
-                  : 'Configure HIREDOOR_EMAIL / HIREDOOR_PASSWORD in backend .env'}
+                  : 'Worker credentials required'}
               </Text>
             </View>
             <Text style={[st.badgeTxt, { color: hireDoor.state?.isActive ? '#5eead4' : '#cbd5e1' }]}>
               {String(hireDoor.state?.status || 'idle').toUpperCase()}
             </Text>
           </View>
+          {(hireDoor.state?.isActive || (hireDoor.authorized && hireDoor.credentialsConfigured)) && <>
           <View style={st.btnRow}>
             {([['both', 'Both'], ['Tech', 'Tech'], ['Non-Tech', 'Non-Tech']] as const).map(([val, lbl]) => (
               <Pressable
@@ -492,6 +493,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               </Pressable>
             )}
           </View>
+          </>}
         </View>
       )}
 

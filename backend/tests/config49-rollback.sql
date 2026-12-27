@@ -27,6 +27,14 @@ begin
  values(k,4,'paused','selected',array[u],'{}',u);
  if exists(select from jsonb_array_elements(public.mv_config_snapshot()->'items') x where x->>'key'=k) then raise exception 'pause';end if;
  if not public.mv_consume(u,'resume',1) or public.mv_consume(u,'resume',1) then raise exception 'quota';end if;
+ insert into public.mv_config_versions(key,version,state,audience,payload,actor)
+ values('offer:'||u,1,'published','public','{"plan":"free","coupon":"","placement":"home"}',u);
+ if not exists(select from jsonb_array_elements(public.mv_config_snapshot()->'items') x where x->>'key'='offer:'||u and x#>>'{payload,placement}'='home') then raise exception 'free home offer';end if;
+ begin
+ insert into public.mv_config_versions(key,version,state,audience,payload,actor)
+ values(k,5,'published','public','{"price":100,"trialDays":0}',u);
+ raise exception 'paid catalog accepted';
+ exception when check_violation then null;end;
 end $check$;
 select 'passed' as rollback_checks;
 rollback;
