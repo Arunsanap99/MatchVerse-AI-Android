@@ -24,6 +24,14 @@ on:
         description: "Minimum supported versionCode (defaults to 15, capped at new versionCode)"
         required: false
         type: string
+      activate:
+        description: "For register-existing: activate release in mv_releases (default false = draft only)"
+        required: false
+        type: choice
+        default: "false"
+        options:
+          - "false"
+          - "true"
       notify:
         description: "For register-existing: send push notifications after activation (default false)"
         required: false
@@ -560,6 +568,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           MIN_CODE_INPUT: ${{ inputs.minimum_code }}
+          ACTIVATE: ${{ inputs.activate }}
           NOTIFY: ${{ inputs.notify }}
           ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
@@ -608,10 +617,18 @@ jobs:
           ")
           NOTIFY_QS="false"
           if [ "${NOTIFY:-false}" = "true" ]; then NOTIFY_QS="true"; fi
+          ENDPOINT="${ADMIN_API_URL%/}/api/v1/admin/releases"
+          if [ "${ACTIVATE:-false}" = "true" ]; then
+            ENDPOINT="${ADMIN_API_URL%/}/api/v1/admin/releases/publish?notify=$NOTIFY_QS"
+          elif [ "$NOTIFY_QS" = "true" ]; then
+            echo "::error::Cannot notify without activate=true"
+            exit 1
+          fi
+          echo "Target endpoint: $ENDPOINT"
           OK=0
           for attempt in 1 2 3; do
             HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
-              -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/publish?notify=$NOTIFY_QS" \
+              -X POST "$ENDPOINT" \
               -H "Authorization: Bearer $ADMIN_TOKEN" \
               -H "Content-Type: application/json" \
               -d "$PAYLOAD" || echo "000")
