@@ -43,6 +43,15 @@ const suggestionsCache = new Map<string, { value: string[]; expiresAt: number }>
 const SUGGESTIONS_TTL_MS = 20_000;
 const SUGGESTIONS_MAX_ENTRIES = 100;
 
+const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
+const JOBS_LIST_TTL_MS = 15_000;
+const JOBS_LIST_MAX_ENTRIES = 60;
+const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
+
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, '\\$&');
+}
+
 recruitmentRouter.get('/overview', async (_req, res) => {
   if (!env.hasSupabasePublic) {
     res.json({ totalJobs: 0, totalCompanies: 0, totalSources: 0, lastScanAt: null, configured: false });
@@ -100,16 +109,16 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     return;
   }
   const supabase = getSupabasePublicClient();
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
-  const company = typeof req.query.company === 'string' ? req.query.company.trim() : '';
-  const source = typeof req.query.source === 'string' ? req.query.source.trim() : '';
-  const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : '';
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 100) : '';
+  const location = typeof req.query.location === 'string' ? req.query.location.trim().slice(0, 80) : '';
+  const company = typeof req.query.company === 'string' ? req.query.company.trim().slice(0, 80) : '';
+  const source = typeof req.query.source === 'string' ? req.query.source.trim().slice(0, 40) : '';
+  const companyId = typeof req.query.companyId === 'string' ? req.query.companyId.trim().slice(0, 64) : '';
   const workMode = typeof req.query.workMode === 'string' ? req.query.workMode.trim().toLowerCase() : '';
   const experience = typeof req.query.experience === 'string' ? req.query.experience.trim().toLowerCase() : '';
-  const employmentType = typeof req.query.employmentType === 'string' ? req.query.employmentType.trim() : '';
+  const employmentType = typeof req.query.employmentType === 'string' ? req.query.employmentType.trim().slice(0, 40) : '';
   const driveType = typeof req.query.driveType === 'string' ? req.query.driveType.trim().toLowerCase() : '';
-  const skill = typeof req.query.skill === 'string' ? req.query.skill.trim() : '';
+  const skill = typeof req.query.skill === 'string' ? req.query.skill.trim().slice(0, 60) : '';
   const postedWithinDays = Number.parseInt(String(req.query.postedWithinDays ?? ''), 10);
   const hasSalary = req.query.hasSalary === 'true';
   const salaryMin = Number(req.query.salaryMin);
@@ -121,67 +130,101 @@ recruitmentRouter.get('/jobs', async (req, res) => {
       : req.query.remote === 'false' || workMode === 'onsite'
         ? false
         : undefined;
-  const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
   const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-  const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
-  const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
-
-  const nowIso = new Date().toISOString();
-  let query = supabase
-    .from('jobs')
-    .select(CARD_COLUMNS, { count: 'exact' })
-    .eq('status', 'published')
-    .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-    .order(orderCol, { ascending, nullsFirst: false })
-    .order('id')
-    .range(from, to);
-
-  if (q) query = query.textSearch('fts', q, { type: 'websearch' });
-  if (location) query = query.ilike('location', `%${location}%`);
-  if (company) query = query.ilike('company_name', `%${company}%`);
-  if (source) query = query.eq('source_id', source);
-  if (companyId) query = query.eq('company_id', companyId);
-  if (remote !== undefined) query = query.eq('remote', remote);
-  if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
-  if (employmentType) query = query.ilike('employment_type', `%${employmentType}%`);
-  if (experience === 'fresher') {
-    query = query.or('title.ilike.%fresher%,title.ilike.%graduate%,title.ilike.%entry%,title.ilike.%junior%,experience_level.ilike.%entry%');
-  } else if (experience === 'intern' || experience === 'internship') {
-    query = query.or('title.ilike.%intern%,employment_type.ilike.%intern%');
-  } else if (experience === 'experienced') {
-    query = query.or('title.ilike.%senior%,title.ilike.%staff%,title.ilike.%lead%,title.ilike.%principal%,title.ilike.%manager%');
-  }
-  if (driveType === 'campus') {
-    query = query.or('title.ilike.%campus%,description_text.ilike.%on-campus%');
-  } else if (driveType === 'off-campus') {
-    query = query.or('title.ilike.%off-campus%,title.ilike.%off campus%,description_text.ilike.%off-campus%');
-  }
-  if (skill) query = query.contains('skills', [skill]);
-  if (hasSalary) query = query.not('salary_text', 'is', null);
-  if (Number.isFinite(salaryMin) && salaryMin > 0) query = query.gte('salary_max', salaryMin);
-  if (Number.isFinite(salaryMax) && salaryMax > 0) query = query.lte('salary_min', salaryMax);
-  if (!Number.isNaN(postedWithinDays) && postedWithinDays > 0 && postedWithinDays <= 365) {
-    const cutoff = new Date(Date.now() - postedWithinDays * 86_400_000).toISOString();
-    query = query.gte('posted_at', cutoff);
+  const canCache = page <= 3 && !companyId;
+  const cacheKey = canCache
+    ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, remote, page, limit })
+    : '';
+  if (canCache) {
+    const hit = jobsListCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      res.setHeader('X-Cache', 'HIT');
+      res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+      res.json(hit.value);
+      return;
+    }
   }
 
-  const { data, count, error } = await query;
-  if (error) {
-    res.status(500).json({ error: error.message });
-    return;
-  }
+  const runQuery = async () => {
+    const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
+    const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
+    const nowIso = new Date().toISOString();
+    let query = supabase
+      .from('jobs')
+      .select(CARD_COLUMNS, { count: 'exact' })
+      .eq('status', 'published')
+      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+      .order(orderCol, { ascending, nullsFirst: false })
+      .order('id')
+      .range(from, to);
 
-  res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
-  res.json({
-    items: (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
-    total: count ?? 0,
-    page,
-    limit,
-    nextCursor: count && to + 1 < count ? String(page + 1) : null,
-  });
+    if (q) query = query.textSearch('fts', q, { type: 'websearch' });
+    if (location) query = query.ilike('location', `%${escapeLike(location)}%`);
+    if (company) query = query.ilike('company_name', `%${escapeLike(company)}%`);
+    if (source) query = query.eq('source_id', source);
+    if (companyId) query = query.eq('company_id', companyId);
+    if (remote !== undefined) query = query.eq('remote', remote);
+    if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
+    if (employmentType) query = query.ilike('employment_type', `%${escapeLike(employmentType)}%`);
+    if (experience === 'fresher') {
+      query = query.or('title.ilike.%fresher%,title.ilike.%graduate%,title.ilike.%entry%,title.ilike.%junior%,experience_level.ilike.%entry%');
+    } else if (experience === 'intern' || experience === 'internship') {
+      query = query.or('title.ilike.%intern%,employment_type.ilike.%intern%');
+    } else if (experience === 'experienced') {
+      query = query.or('title.ilike.%senior%,title.ilike.%staff%,title.ilike.%lead%,title.ilike.%principal%,title.ilike.%manager%');
+    }
+    if (driveType === 'campus') {
+      query = query.or('title.ilike.%campus%,description_text.ilike.%on-campus%');
+    } else if (driveType === 'off-campus') {
+      query = query.or('title.ilike.%off-campus%,title.ilike.%off campus%,description_text.ilike.%off-campus%');
+    }
+    if (skill) query = query.contains('skills', [skill]);
+    if (hasSalary) query = query.not('salary_text', 'is', null);
+    if (Number.isFinite(salaryMin) && salaryMin > 0) query = query.gte('salary_max', salaryMin);
+    if (Number.isFinite(salaryMax) && salaryMax > 0) query = query.lte('salary_min', salaryMax);
+    if (!Number.isNaN(postedWithinDays) && postedWithinDays > 0 && postedWithinDays <= 365) {
+      const cutoff = new Date(Date.now() - postedWithinDays * 86_400_000).toISOString();
+      query = query.gte('posted_at', cutoff);
+    }
+
+    const { data, count, error } = await query;
+    if (error) throw new Error('JOBS_QUERY_FAILED');
+    return {
+      items: (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
+      total: count ?? 0,
+      page,
+      limit,
+      nextCursor: count && to + 1 < count ? String(page + 1) : null,
+    };
+  };
+
+  try {
+    let payload: Record<string, unknown>;
+    if (canCache) {
+      let inflight = jobsListInflight.get(cacheKey);
+      if (!inflight) {
+        inflight = runQuery().finally(() => jobsListInflight.delete(cacheKey));
+        jobsListInflight.set(cacheKey, inflight);
+      }
+      payload = await inflight;
+      if (jobsListCache.size >= JOBS_LIST_MAX_ENTRIES) {
+        const oldest = jobsListCache.keys().next().value;
+        if (oldest) jobsListCache.delete(oldest);
+      }
+      jobsListCache.set(cacheKey, { value: payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
+      res.setHeader('X-Cache', 'MISS');
+    } else {
+      payload = await runQuery();
+    }
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+    res.json(payload);
+  } catch {
+    res.status(500).json({ error: 'Unable to load jobs.' });
+  }
 });
 
 recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
@@ -200,7 +243,7 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
     .maybeSingle();
 
   if (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Unable to load job details.' });
     return;
   }
   if (!data) {
@@ -216,8 +259,8 @@ recruitmentRouter.get('/companies', async (req, res) => {
     return;
   }
   const supabase = getSupabasePublicClient();
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-  const page = Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1);
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
   const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
   const from = (page - 1) * limit;
   const to = from + limit - 1;
@@ -228,11 +271,11 @@ recruitmentRouter.get('/companies', async (req, res) => {
     .order('name', { ascending: true })
     .range(from, to);
 
-  if (q) query = query.ilike('name', `%${q}%`);
+  if (q) query = query.ilike('name', `%${escapeLike(q)}%`);
 
   const { data, count, error } = await query;
   if (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Unable to load companies.' });
     return;
   }
 
@@ -266,7 +309,7 @@ recruitmentRouter.get('/companies/:companyId', async (req, res) => {
     .maybeSingle();
 
   if (error) {
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Unable to load company details.' });
     return;
   }
   if (!data) {
@@ -281,7 +324,7 @@ recruitmentRouter.get('/suggestions', async (req, res) => {
     res.json([]);
     return;
   }
-  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
   if (!q) {
     res.json([]);
     return;
@@ -300,7 +343,7 @@ recruitmentRouter.get('/suggestions', async (req, res) => {
     .select('title')
     .eq('status', 'published')
     .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-    .ilike('title', `%${q}%`)
+    .ilike('title', `%${escapeLike(q)}%`)
     .limit(10);
 
   const unique = Array.from(new Set((data ?? []).map((r) => String(r.title))));

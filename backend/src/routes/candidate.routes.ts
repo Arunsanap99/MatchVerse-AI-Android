@@ -148,7 +148,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .maybeSingle();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load profile.' });
       return;
     }
     res.json({ profile: data });
@@ -167,7 +167,7 @@ export function createCandidateRouter() {
       .select('*')
       .single();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to save profile.' });
       return;
     }
     res.json({ profile: data });
@@ -181,7 +181,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .maybeSingle();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load preferences.' });
       return;
     }
     res.json({ preferences: data });
@@ -200,7 +200,7 @@ export function createCandidateRouter() {
       .select('*')
       .single();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to save preferences.' });
       return;
     }
     res.json({ preferences: data });
@@ -241,7 +241,7 @@ export function createCandidateRouter() {
       .select('*')
       .single();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to save parsed resume.' });
       return;
     }
     res.json({ extracted, profile: data });
@@ -302,7 +302,7 @@ export function createCandidateRouter() {
         .select('*')
         .single();
       if (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Unable to save parsed resume.' });
         return;
       }
       const latest = await sb.from('current_analysis').select('id').eq('user_id', req.user!.id).maybeSingle();
@@ -396,7 +396,7 @@ export function createCandidateRouter() {
       return;
     }
     if (jobsRes.error) {
-      res.status(500).json({ error: jobsRes.error.message });
+      res.status(500).json({ error: 'Unable to compute job matches.' });
       return;
     }
 
@@ -495,7 +495,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .order('created_at', { ascending: false });
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load saved jobs.' });
       return;
     }
     const nowMs = Date.now();
@@ -519,7 +519,7 @@ export function createCandidateRouter() {
       .select('id, job_id, created_at')
       .single();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to save job.' });
       return;
     }
     res.json({ item: data });
@@ -537,7 +537,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .eq('job_id', req.params.jobId);
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to remove saved job.' });
       return;
     }
     res.status(204).send();
@@ -554,7 +554,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .order('updated_at', { ascending: false });
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load applications.' });
       return;
     }
     res.json({ items: data ?? [] });
@@ -610,7 +610,7 @@ export function createCandidateRouter() {
       return;
     }
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to save application.' });
       return;
     }
     res.json({ item: data });
@@ -630,7 +630,7 @@ export function createCandidateRouter() {
       .select('id')
       .maybeSingle();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to delete application.' });
       return;
     }
     if (!data) {
@@ -649,7 +649,7 @@ export function createCandidateRouter() {
       .eq('user_id', req.user!.id)
       .order('scheduled_at', { ascending: true });
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load interviews.' });
       return;
     }
     res.json({ items: data ?? [] });
@@ -678,7 +678,7 @@ export function createCandidateRouter() {
       .select('*')
       .single();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to create interview.' });
       return;
     }
     res.status(201).json({ item: data });
@@ -698,7 +698,7 @@ export function createCandidateRouter() {
       .select('id')
       .maybeSingle();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to delete interview.' });
       return;
     }
     if (!data) {
@@ -718,7 +718,7 @@ export function createCandidateRouter() {
       .order('created_at', { ascending: false })
       .limit(50);
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to load notifications.' });
       return;
     }
     res.json({ items: data ?? [] });
@@ -736,7 +736,7 @@ export function createCandidateRouter() {
       .eq('id', req.params.id)
       .eq('user_id', req.user!.id);
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to update notification.' });
       return;
     }
     res.status(204).send();
@@ -756,7 +756,7 @@ export function createCandidateRouter() {
       .select('id')
       .maybeSingle();
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to delete notification.' });
       return;
     }
     if (!data) {
@@ -779,7 +779,7 @@ export function createCandidateRouter() {
     if (body.data.ids?.length) q = q.in('id', body.data.ids);
     const { data, error } = await q.select('id');
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to delete notifications.' });
       return;
     }
     res.json({ deleted: data?.length ?? 0 });
@@ -817,7 +817,7 @@ export function createCandidateRouter() {
         .single());
     }
     if (error) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Unable to register device.' });
       return;
     }
     res.json({ device: data });
