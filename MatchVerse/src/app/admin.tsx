@@ -152,7 +152,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
   const [action, edit] = useState<Action>(),
     [values, form] = useState<Record<string, string>>({}),
     [pendingConfirm, setPendingConfirm] = useState<{ a: Action; subject: string; v: Record<string, string> } | null>(null),
-    [statusDialog, setStatusDialog] = useState<{ title: string; body: string; isError?: boolean } | null>(null),
+    [statusDialog, setStatusDialog] = useState<{ title: string; body: string; loading?: boolean; isError?: boolean } | null>(null),
     [saving, save] = useState(false);
   const serial = useRef(0),
     lock = useRef(false);
@@ -312,6 +312,8 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
   }
   function open(a: Action, r: Row) {
     if(a.method==='GET'&&a.route.endsWith('/details')){
+      const loading = { title: r.title, body: 'Loading job details...', loading: true };
+      setStatusDialog(loading);
       void request(a.route).then(j=>{
         const body=[j.company_name,j.companies?.industry,j.location,j.remote?'Remote':null,j.employment_type,
           'Pay: '+(j.salary_text||'Not disclosed'),'Experience: '+(j.experience_level||[j.min_years,j.max_years].filter(x=>x!=null).join(' - ')||'Not disclosed'),
@@ -319,8 +321,8 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
           'Posted: '+(j.posted_at?new Date(j.posted_at).toLocaleDateString():'Not disclosed'),
           'Deadline: '+(j.expires_at?new Date(j.expires_at).toLocaleDateString():'Not disclosed'),
           j.source_id,j.apply_url,j.description_text||'No description disclosed'].filter(Boolean).join('\n');
-        setStatusDialog({title:r.title,body});
-      }).catch(()=>setStatusDialog({title:'Details unavailable',body:'Please try again.',isError:true}));
+        setStatusDialog(current => current === loading ? {title:r.title,body} : current);
+      }).catch(()=>setStatusDialog(current => current === loading ? {title:'Details unavailable',body:'Please try again.',isError:true} : current));
       return;
     }
     if (a.fields) {
@@ -799,20 +801,22 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
           <View style={[s.card,{maxHeight:'90%'}]}>
             <Text style={s.title}>{pendingConfirm?.a.label}?</Text>
             <ScrollView>
-            <Text style={s.note}>
-              {pendingConfirm?.a.route==='configuration'&&pendingConfirm.a.body?.state==='published'
-                ? [pendingConfirm.subject,pendingConfirm.a.body.payload?.description,pendingConfirm.a.body.payload?.placement, pendingConfirm.a.body.audience==='public'?'Visible to all signed-in users':'Limited audience'].filter(Boolean).join('\n')
-                : pendingConfirm?.a.secret
-                ? 'Save encrypted credentials on the server?'
-                : Object.entries(pendingConfirm?.v || {})
-                    .map(([k, val]) => `${k.replace(/_/g, ' ')}: ${val || '—'}`)
-                    .join('\n')
-                    .slice(0, 500) || pendingConfirm?.subject}
-            </Text>
+            {pendingConfirm?.a.secret ? <Text style={s.note}>Save encrypted credentials on the server?</Text>
+              : pendingConfirm?.a.route==='configuration' && pendingConfirm.a.body?.state==='published' ? (
+                <View style={s.reviewField}>
+                  <Text style={s.reviewLabel}>{pendingConfirm.a.body.audience==='public'?'Visible to all signed-in users':'Limited audience'}</Text>
+                  <Text style={s.note}>{[pendingConfirm.subject,pendingConfirm.a.body.payload?.description,pendingConfirm.a.body.payload?.placement].filter(Boolean).join('\n')}</Text>
+                </View>
+              ) : pendingConfirm && Object.keys(pendingConfirm.v).length ? Object.entries(pendingConfirm.v).map(([key,value])=>(
+                <View key={key} style={s.reviewField}>
+                  <Text style={s.reviewLabel}>{key.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/^./,c=>c.toUpperCase())}</Text>
+                  <Text selectable style={s.note}>{value || 'Not set'}</Text>
+                </View>
+              )) : <Text style={s.note}>{pendingConfirm?.subject}</Text>}
             </ScrollView>
             <View style={s.row}>
               {button('Cancel', () => setPendingConfirm(null))}
-              <Pressable accessibilityRole="button" disabled={saving} style={[s.button, s.selected]} onPress={runConfirmed}>
+              <Pressable accessibilityRole="button" disabled={saving} style={[s.button, s.selected, /^(suspend|delete|revoke|remove|expire|purge|disable|hide)\b/i.test(pendingConfirm?.a.label || '') && {backgroundColor:'#b42335'}]} onPress={runConfirmed}>
                 <Text style={{ color: 'white', fontWeight: '700' }}>Confirm</Text>
               </Pressable>
             </View>
@@ -823,8 +827,9 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
         <View style={{ flex: 1, backgroundColor: '#0f172a88', justifyContent: 'center', padding: 24 }}>
           <View style={s.card}>
             <Text style={[s.title, statusDialog?.isError && { color: '#991b1b' }]}>{statusDialog?.title}</Text>
+            {statusDialog?.loading && <ActivityIndicator color="#225bb8"/>}
             <ScrollView style={{maxHeight:350}}><Text selectable style={s.note}>{statusDialog?.body}</Text></ScrollView>
-            {button('OK', () => setStatusDialog(null), true)}
+            {button(statusDialog?.loading ? 'Cancel' : 'OK', () => setStatusDialog(null), true)}
           </View>
         </View>
       </Modal>
@@ -836,6 +841,8 @@ const s = StyleSheet.create({
   clear: { height:44, width:36, alignItems:'center', justifyContent:'center' },
   glyph: { borderRadius:11, backgroundColor:'#eaf2ff', padding:8 },
   stat: { flex: 1, borderRadius: 14, backgroundColor: '#164579', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
+  reviewField: { paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: '#e5edf8' },
+  reviewLabel: { color: '#08796f', fontSize: 12, fontWeight: '700', marginBottom: 3 },
   sectionGroupTitle: { color: '#0f172a', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
   bar: { flexDirection: 'row', padding: 16, gap: 16, alignItems: 'center', backgroundColor: 'white' },
   list: { padding: 16, paddingBottom: 44, gap: 10 },

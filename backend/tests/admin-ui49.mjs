@@ -65,7 +65,7 @@ await page.route('**/*',async route=>{
   if(path==='scans/start')simulated={phase:'running',completed:0,total:1,failed:[],stop_requested:false};
   if(path==='scans/stop')simulated={phase:'partial',completed:1,total:1,failed:['greenhouse'],stop_requested:false};
   if(path==='scans/retry')simulated={phase:'idle',completed:0,total:0,failed:[],stop_requested:false};
-  return route.fulfill({json:{simulated:true}});
+  return route.fulfill({json:{simulated:true,state:'Simulated'}});
  }
  if(simulated&&path==='scans/control')return route.fulfill({json:simulated});
  try{
@@ -201,7 +201,10 @@ try{
  await page.getByPlaceholder('Search job sources...').fill('linkedin');await wait('1 source');
  await label('Go back').click();await wait('Job scanning');
  console.log('Navigation, filters, source search and terminal passed');
- for(const [k,title,,group] of await page.evaluate(()=>window.sections)){
+ const sections=await page.evaluate(()=>window.sections);
+ const from=process.argv.find(x=>x.startsWith('--from='))?.slice(7);
+ if(from&&!sections.some(([key])=>key===from))throw Error('Unknown section');
+ for(const [k,title,,group] of sections.slice(from?sections.findIndex(([key])=>key===from):0)){
   if(!await label(title).isVisible())await label(group).click();
   await label(title).click();await wait(title);
   await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);
@@ -255,7 +258,7 @@ try{
   }
   if(await txt('More actions').isVisible()){await click('More actions');await wait('Less');}
   if(k==='jobs'){
-    await click('Details');await wait('OK');await click('OK');
+    await click('Details');await wait('OK');await page.getByText(/Pay: /).first().waitFor();await snap('admin-job-detail');await click('OK');
     await click('New draft');await wait('Review');await click('Cancel');
     const listed=page.waitForResponse(r=>r.url().includes('&pay=listed'));
     await click('Pay listed');const payRows=(await (await listed).json()).items;
@@ -270,8 +273,26 @@ try{
   if(k==='sources'){await wait(count(registry.length));await click('Failed');await page.getByText(/^\d+ sources?$/).first().waitFor();await click('All');await wait(count(registry.length))}
   if(k==='users'){await page.getByPlaceholder('Search users by name or email...').fill('no-results-test');await click('Find');await wait('No matching records.');await label('Clear search').click()}
   if(k==='reports'){for(const days of ['1','30','90','7']){await click(days+'d');await wait('Last '+days+(days==='1'?' day':' days'));await wait('Share CSV')}}
-  const review=async name=>{await click(name);await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');console.log('reviewed',name)};
-  const cancel=async name=>{await click(name);await wait('Confirm');await click('Cancel');console.log('cancelled',name)};
+  const checkConfirm=async name=>{
+    await wait('Confirm');
+    if(!process.argv.includes('--controls')){await click('Cancel');return false}
+    if(name==='Edit company')await snap('admin-confirm');
+    const before=writes.length;
+    await click('Confirm');await wait(name==='Verify SMTP'?'SMTP Status':'Action Completed');await click('OK');
+    if(writes.length!==before+1)throw Error('Unexpected dispatch: '+name);
+    await page.waitForTimeout(900);
+    return true;
+  };
+  const review=async name=>{await click(name);await wait('Review');
+    if(name==='New coupon'){await label('code').fill('LOCALQA');await label('discount_percent').fill('10')}
+    if(name.startsWith('Draft ')&&process.argv.includes('--controls')){
+      await label('identifier').fill('qa-'+k);
+      await label('name').fill('Local QA '+k);
+      if(k==='coupons')await label('plan').fill('free');
+      else await label('description').fill('Isolated control check');
+    }
+    await click('Review');if(!await checkConfirm(name))await click('Cancel');console.log('reviewed',name)};
+  const cancel=async name=>{await click(name);await checkConfirm(name);console.log('checked',name)};
   if(k==='users'){
     await review('Complimentary access');await cancel('Suspend 30 days');await cancel('Restore');
     await click('Show demo accounts');await click('Hide demo accounts');
