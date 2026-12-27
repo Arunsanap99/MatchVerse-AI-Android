@@ -7,6 +7,14 @@
     "icon": "./assets/mv-icon.png",
     "scheme": "matchverse",
     "userInterfaceStyle": "automatic",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa",
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
     "ios": {
       "icon": "./assets/expo.icon"
     },
@@ -45,6 +53,17 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "efa3e35b-ea91-4c67-9d19-b145d88668aa"
+      }
+    },
+    "owner": "arun_sanap"
   }
 }

@@ -37,7 +37,8 @@ jobs:
           cache: npm
           cache-dependency-path: MatchVerse/package-lock.json
       - run: npm ci
-      - run: npx eas-cli@latest update --branch production --message "${{ inputs.message }}" --non-interactive
+      - name: Publish OTA update to production branch
+        run: npx eas-cli@latest update --branch production --environment production --message "${{ inputs.message }}" --non-interactive
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
 
@@ -54,6 +55,10 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: MatchVerse/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
       - run: npm ci
       - name: Trigger EAS production-apk build
         run: |
@@ -61,16 +66,31 @@ jobs:
           cat build.json
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      - name: Download, verify package/cert/SHA-256 and publish GitHub Release
+      - name: Download, verify package ID, ABI, versionCode, cert & SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           NOTES: ${{ inputs.message }}
         run: |
+          set -euo pipefail
           if [ -z "$TAG" ]; then echo "Release tag is required for APK mode"; exit 1; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release tag $TAG already exists (preventing duplicate)"; exit 1; fi
           APK_URL=$(node -e "const d=JSON.parse(require('fs').readFileSync('build.json','utf8')); console.log((Array.isArray(d)?d[0]:d).artifacts?.buildUrl||'')")
           if [ -z "$APK_URL" ]; then echo "Missing APK artifact URL"; exit 1; fi
           curl -fsSL "$APK_URL" -o MatchVerse-arm64.apk
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging MatchVerse-arm64.apk)
+          echo "$BADGING" | grep -E "^package:|^native-code:"
+          echo "$BADGING" | grep -q "name='ai.matchverse.careers'" || { echo "Package ID mismatch"; exit 1; }
+          echo "$BADGING" | grep -q "arm64-v8a" || { echo "Missing arm64-v8a ABI"; exit 1; }
+          "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
+          VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          if [ -z "$VERSION_CODE" ]; then echo "Could not extract versionCode"; exit 1; fi
           SHA256=$(sha256sum MatchVerse-arm64.apk | awk '{print $1}')
-          echo "APK SHA-256: $SHA256"
-          gh release create "$TAG" MatchVerse-arm64.apk --title "MatchVerse $TAG" --notes "$NOTES\n\nSHA-256: \`$SHA256\`" --latest
+          echo "Verified versionCode=$VERSION_CODE SHA-256=$SHA256"
+
+          gh release create "$TAG" MatchVerse-arm64.apk \
+            --title "MatchVerse $TAG" \
+            --notes "$NOTES"$'\n\n'"versionCode: $VERSION_CODE"$'\n'"SHA-256: \`$SHA256\`"$'\n\n'"Permanent URL: https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/latest/download/MatchVerse-arm64.apk" \
+            --latest
