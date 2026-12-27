@@ -326,27 +326,34 @@ jobs:
           // Insert release signingConfig immediately inside signingConfigs { ... }
           g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
 
-          // Point buildTypes.release.signingConfig at signingConfigs.release
+          // Point buildTypes.release.signingConfig (NOT debug!) at signingConfigs.release
           const btIdx = g.indexOf('buildTypes');
           if (btIdx === -1) {
             console.error('buildTypes block missing in build.gradle');
             process.exit(1);
           }
           const head = g.slice(0, btIdx);
-          let tail = g.slice(btIdx);
-          if (/signingConfig\s+signingConfigs\.debug/.test(tail)) {
-            tail = tail.replace(/signingConfig\s+signingConfigs\.debug/, 'signingConfig signingConfigs.release');
-          } else if (/release\s*\{/.test(tail) && !/signingConfig\s+signingConfigs\.release/.test(tail)) {
-            tail = tail.replace(/release\s*\{/, 'release {\n            signingConfig signingConfigs.release');
-          }
-          g = head + tail;
-
-          if (!/signingConfig\s+signingConfigs\.release/.test(g)) {
-            console.error('Failed to wire signingConfigs.release in build.gradle');
+          const tail = g.slice(btIdx);
+          const relMatch = tail.match(/\brelease\s*\{/);
+          if (!relMatch) {
+            console.error('buildTypes.release block missing in build.gradle');
             process.exit(1);
           }
+          const relStart = relMatch.index;
+          const btHead = tail.slice(0, relStart);
+          let relTail = tail.slice(relStart);
+          if (/signingConfig\s+signingConfigs\.debug/.test(relTail)) {
+            relTail = relTail.replace(/signingConfig\s+signingConfigs\.debug/, 'signingConfig signingConfigs.release');
+          } else if (!/signingConfig\s+signingConfigs\.release/.test(relTail)) {
+            relTail = relTail.replace(/\brelease\s*\{/, 'release {\n            signingConfig signingConfigs.release');
+          }
+          if (!/signingConfig\s+signingConfigs\.release/.test(relTail)) {
+            console.error('Failed to wire signingConfigs.release in buildTypes.release');
+            process.exit(1);
+          }
+          g = head + btHead + relTail;
           fs.writeFileSync(gradlePath, g);
-          console.log('Configured android/app/build.gradle with versionCode=' + process.env.VERSION_CODE + ' and env-driven release signing.');
+          console.log('Configured android/app/build.gradle with versionCode=' + process.env.VERSION_CODE + ' and buildTypes.release -> signingConfigs.release.');
           EOF
       - name: Compile signed release APK with Gradle
         working-directory: MatchVerse/android
