@@ -137,8 +137,8 @@ export async function fetchPublishedJobs(params?: {
   }
 
   let query = supabase
-    .from('active_listings')
-    .select(CARD_COLS, { count: 'exact' })
+    .from('jobs')
+    .select(CARD_COLS, { count: 'estimated' })
     .eq('status', 'published')
     .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
     .order(
@@ -230,7 +230,7 @@ export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | nu
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
-    .from('active_listings')
+    .from('jobs')
     .select(`${CARD_COLS}, description_text`)
     .eq('id', jobId)
     .eq('status', 'published')
@@ -276,8 +276,8 @@ export async function fetchCatalogCounts(): Promise<{ jobs: number; companies: n
   const supabase = getSupabaseClient();
   countsInflight = Promise.all([
     supabase
-      .from('active_listings')
-      .select('id', { count: 'exact', head: true })
+      .from('jobs')
+      .select('id', { count: 'estimated', head: true })
       .eq('status', 'published')
       .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString()),
     supabase

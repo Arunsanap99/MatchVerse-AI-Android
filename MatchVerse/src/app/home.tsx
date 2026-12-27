@@ -1,5 +1,4 @@
 import {PublishedCards} from '@/providers/ConfigProvider';
-import {UpdateCard} from '@/components/mv/UpdateCard';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Hero } from '@/components/mv/Hero';
 import { Text } from '@/components/mv/Typography';
@@ -204,7 +203,6 @@ export default function Home() {
         )}
         {section('Hiring companies', '/jobs?category=Companies')}
         <Text style={ui.muted}>Most active across the latest {recent.length} listings</Text>
-<UpdateCard compact/>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
           {[...companies]
             .sort((a, b) => b[1] - a[1])
