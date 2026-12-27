@@ -260,7 +260,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     more = r.items.length === 50;
     add(
       'Official posting',
-      'Verified employer boards only',
+      'Verified employer boards only · Run link verification to check apply URLs',
       btn('New draft', 'jobs', 'POST', {}, [
         'companyName',
         'title',
@@ -269,11 +269,21 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         'applyUrl',
         'descriptionText',
       ]),
+      btn('Verify Links', 'scans/revalidate'),
     );
-    for (const j of r.items)
+    for (const j of r.items) {
+      let applyHost = '';
+      try { applyHost = j.apply_url ? new URL(j.apply_url).hostname : ''; } catch { applyHost = ''; }
       add(
         j.title,
-        line(j.company_name, j.status, j.location, j.salary_text, j.source_id),
+        line(
+          j.company_name,
+          j.status,
+          j.remote ? 'Remote' : j.location || 'On-site',
+          j.salary_text || 'Not disclosed',
+          j.source_id,
+          applyHost,
+        ),
         btn(
           'Edit',
           'content/jobs/' + j.id,
@@ -298,6 +308,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
             ),
           ),
       );
+    }
   }
   if (key === 'sources') {
     const [r, c] = await Promise.all([request('sources'), request('catalog')]);
