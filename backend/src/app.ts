@@ -40,6 +40,22 @@ export function createApp(options?: { tokenVerifier?: TokenVerifier }) {
   app.use('/api/v1/razorpay/webhook',webhook);
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/api/v1/billing/mode', (_req, res) => {
+    const live =
+      process.env.PAYMENT_MODE === 'live' &&
+      process.env.MONETIZATION_ENABLED === 'true' &&
+      process.env.RAZORPAY_LIVE_APPROVED === 'true' &&
+      Boolean(process.env.RAZORPAY_LIVE_KEY_ID?.startsWith('rzp_live_')) &&
+      Boolean(process.env.RAZORPAY_LIVE_KEY_SECRET) &&
+      Boolean(process.env.RAZORPAY_LIVE_WEBHOOK_SECRET);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      mode: live ? 'live' : 'test',
+      liveEnabled: live,
+      monetizationEnabled: live,
+      provider: 'razorpay',
+    });
+  });
   app.use('/api/v1/razorpay/live',razorpayLiveRouter);
   app.use('/api/v1/razorpay',sandbox);
   app.use('/health', healthRouter);

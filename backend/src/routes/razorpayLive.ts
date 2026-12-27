@@ -137,13 +137,19 @@ razorpayLiveWebhook.post(
     const eventHash = createHash('sha256').update(req.body).digest('hex');
     const payment = result.data.payload?.payment?.entity;
 
-    // Revoke active subscription entitlement on processed refund
+    // Revoke active subscription entitlement on FULL processed refund; record partial refunds for audit
     if (result.data.event === 'refund.processed' && payment?.id) {
-      await db
-        .from('billing_subscriptions')
-        .update({ status: 'revoked' })
-        .eq('provider', 'razorpay')
-        .eq('external_ref', payment.id);
+      const isFullRefund =
+        typeof payment.amount === 'number' &&
+        typeof payment.amount_refunded === 'number' &&
+        payment.amount_refunded >= payment.amount;
+      if (isFullRefund) {
+        await db
+          .from('billing_subscriptions')
+          .update({ status: 'revoked' })
+          .eq('provider', 'razorpay')
+          .eq('external_ref', payment.id);
+      }
     }
 
     // Activate subscription on captured payment only if notes carry user_id & plan_id and event is valid
@@ -310,6 +316,13 @@ razorpayLiveRouter.post('/verify', async (req, res) => {
       Number(payment.amount_refunded ?? 0) !== 0
     ) {
       return void res.status(409).json({ error: 'Payment not captured or refunded.' });
+    }
+    const notes = (payment.notes ?? {}) as Record<string, string>;
+    if (notes.mv_user_id && notes.mv_user_id !== req.user!.id) {
+      return void res.status(403).json({ error: 'Payment ownership mismatch.' });
+    }
+    if (notes.mv_plan_id && notes.mv_plan_id !== parsed.data.planId) {
+      return void res.status(409).json({ error: 'Payment plan mismatch.' });
     }
 
     const { data: existing } = await db

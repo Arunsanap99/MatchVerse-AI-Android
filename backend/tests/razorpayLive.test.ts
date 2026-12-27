@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
+import { canAccess } from '../src/services/billing.js';
 import { applyCouponDiscount, subscriptionWindow } from '../src/routes/razorpayLive.js';
 
 const NOW = Date.parse('2026-12-27T10:00:00.000Z');
@@ -81,7 +82,42 @@ test('live Razorpay routes fail closed with 503 when PAYMENT_MODE=test and MONET
       body: JSON.stringify({ event: 'payment.captured' }),
     });
     assert.equal(rWebhook.status, 503);
+
+    const rMode = await fetch(`${base}/api/v1/billing/mode`);
+    assert.equal(rMode.status, 200);
+    const mode = (await rMode.json()) as Record<string, unknown>;
+    assert.equal(mode.mode, 'test');
+    assert.equal(mode.liveEnabled, false);
+    assert.equal(mode.monetizationEnabled, false);
+    assert.equal(mode.provider, 'razorpay');
   } finally {
     server.close();
   }
+});
+
+test('canAccess supports razorpay provider strictly with ownership, verification, active status, and expiry', () => {
+  const gates = {
+    monetization_enabled: true,
+    verifiedProvider: 'razorpay' as const,
+    explicitActivation: true,
+  };
+  const validSub = {
+    user_id: 'user-1',
+    status: 'active' as const,
+    starts_at: '2026-12-01T00:00:00.000Z',
+    ends_at: '2027-01-01T00:00:00.000Z',
+    verified_at: '2026-12-01T00:00:00.000Z',
+    provider: 'razorpay' as const,
+    external_ref: 'pay_123',
+  };
+
+  assert.equal(canAccess('future_premium', 'user-1', gates, [validSub], [], NOW), true);
+  assert.equal(canAccess('future_premium', 'user-2', gates, [validSub], [], NOW), false);
+  assert.equal(canAccess('future_premium', 'user-1', gates, [{ ...validSub, status: 'revoked' }], [], NOW), false);
+  assert.equal(
+    canAccess('future_premium', 'user-1', gates, [{ ...validSub, ends_at: '2026-12-20T00:00:00.000Z' }], [], NOW),
+    false,
+  );
+  assert.equal(canAccess('future_premium', 'user-1', gates, [{ ...validSub, provider: 'google_play' }], [], NOW), false);
+  assert.equal(canAccess('existing', 'user-2', gates, [], [], NOW), true);
 });

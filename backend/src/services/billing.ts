@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export type BillingProvider = 'google_play' | 'revenuecat';
+export type BillingProvider = 'google_play' | 'revenuecat' | 'razorpay';
 export type Subscription = {
   user_id: string;
   status: 'active' | 'trial' | 'expired' | 'revoked';
@@ -32,7 +32,9 @@ export function billingActive(g: Gates) {
   return (
     g.monetization_enabled === true &&
     g.explicitActivation === true &&
-    (g.verifiedProvider === 'google_play' || g.verifiedProvider === 'revenuecat')
+    (g.verifiedProvider === 'google_play' ||
+      g.verifiedProvider === 'revenuecat' ||
+      g.verifiedProvider === 'razorpay')
   );
 }
 type Grant = { user_id: string; enabled: boolean; starts_at: string; ends_at: string };
