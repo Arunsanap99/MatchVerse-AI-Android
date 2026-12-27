@@ -4,6 +4,7 @@ import {EXPANDED_NEW_ATS_IDS} from '../services/ingestion/adapters/expandedAts.j
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
+import { isReleaseTokenConfigured } from './admin.routes.js';
 
 export const healthRouter = Router();
 
@@ -24,6 +25,7 @@ healthRouter.get('/', (_req, res) => {
     expandedAtsCount: EXPANDED_NEW_ATS_IDS.size,
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
+    releaseAuthConfigured: isReleaseTokenConfigured(),
     supabaseHost,
     pubKeyFormatOk:
       env.SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_') ||

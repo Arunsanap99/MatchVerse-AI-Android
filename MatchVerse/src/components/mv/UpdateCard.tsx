@@ -1,52 +1,292 @@
-import {useCallback,useEffect,useState} from 'react';
-import {AppState,NativeModules,Platform,Pressable,View} from 'react-native';
-import {nativeBuildVersion} from 'expo-application';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, NativeModules, Platform, Pressable, View } from 'react-native';
+import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
 import * as FS from 'expo-file-system/legacy';
-import {getSupabaseClient,isSupabaseConfigured} from '@/lib/supabase';
-import {Text} from './Typography';
-import {ui} from './Guide';
-import {availableRelease,type Release} from '@/lib/releases';
-export function UpdateCard({compact=false}:{compact?:boolean}){
- const [release,set]=useState<Release|null>(null),[status,report]=useState('Checking for updates...'),[busy,lock]=useState(false);
- const check=useCallback(async(isActive:()=>boolean)=>{
-  if(Platform.OS!=='android'||!isSupabaseConfigured)return;
-  const db=getSupabaseClient();
-  const {data,error}=await db.from('mv_releases').select('code,version,minimum,notes,url,sha256').eq('enabled',true).order('code',{ascending:false}).limit(1).maybeSingle();
-  if(!isActive())return;
-  if(error){report('Update service unavailable.');return;}
-  const installed=Number(nativeBuildVersion);
-  if(!data||installed>=data.code){set(null);report(data?'Up to date':'No published updates.');return;}
-  if(!availableRelease(data,installed)){set(null);report('Update metadata could not be verified.');return;}
-  set(data);report('Update available');
- },[]);
- useEffect(()=>{
-  if(Platform.OS!=='android'||!isSupabaseConfigured)return;
-  let active=true;
-  const isActive=()=>active;
-  void check(isActive);
-  const appSub=AppState.addEventListener('change',s=>{if(s==='active')void check(isActive);});
-  const db=getSupabaseClient();
-  const ch=db.channel('mv-releases-watch').on('postgres_changes',{event:'*',schema:'public',table:'mv_releases'},()=>{void check(isActive);}).subscribe();
-  return ()=>{active=false;appSub.remove();void db.removeChannel(ch);};
- },[check]);
- if(Platform.OS!=='android'||(!release&&compact))return null;
- async function install(r:Release){
- if(busy||!FS.cacheDirectory)return;
- lock(true);
- const path=FS.cacheDirectory+'mv-'+r.code+'.apk';
- try{
- report('Downloading...');
- const task=FS.createDownloadResumable(r.url,path,{},p=>{if(p.totalBytesExpectedToWrite>0)report(Math.floor(100*p.totalBytesWritten/p.totalBytesExpectedToWrite)+'% downloaded')});
- const file=await task.downloadAsync();
- if(file?.status!==200)throw Error();
- report('Verifying download...');
- const uri=await FS.getContentUriAsync(path);
- await NativeModules.MatchTools.confirmUpdate(path,r.sha256,r.code,uri);
- report('Confirm installation in Android. If prompted, allow installs for MatchVerse and retry.');
- }catch{await FS.deleteAsync(path,{idempotent:true}).catch(()=>{});report('Update could not be downloaded, verified or opened. Retry or contact support.')}
- finally{lock(false)}
- }
- return <View style={ui.box}><Text style={ui.title}>{release?(Number(nativeBuildVersion)<release.minimum?'Update required':'Update available')+' - '+release.version:'Android updates'}</Text>
- {release&&<><Text style={ui.muted}>{release.notes}</Text><Pressable disabled={busy} onPress={()=>void install(release)}><Text style={ui.link}>Download and verify APK</Text></Pressable></>}
- {!!status&&<Text accessibilityLiveRegion="polite" style={ui.muted}>{status}</Text>}</View>
+import * as Notifications from 'expo-notifications';
+import { router, useFocusEffect } from 'expo-router';
+import { ChevronRight, Download, CheckCircle2 } from 'lucide-react-native';
+
+import { COLORS, VERSION } from '@/constants/mockData';
+import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
+import {
+  availableRelease,
+  formatBytes,
+  isUpdateRequired,
+  shouldClearUpdateState,
+  type Release,
+} from '@/lib/releases';
+import { ui } from './Guide';
+import { PrimaryButton, StatusPill } from './Primitives';
+import { Text } from './Typography';
+
+async function clearDeliveredUpdateNotifications(installedCode: number) {
+  if (Platform.OS === 'web') return;
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const item of presented) {
+      const data = item.request.content.data ?? {};
+      const relCode = Number(data.releaseCode);
+      if (data.kind === 'app_update' && (!relCode || shouldClearUpdateState(installedCode, relCode))) {
+        await Notifications.dismissNotificationAsync(item.request.identifier).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-fatal if notifications are unavailable or disabled
+  }
+}
+
+export function useAvailableAppUpdate() {
+  const [release, setRelease] = useState<Release | null>(null);
+  const [status, setStatus] = useState('Checking for updates...');
+  const [checking, setChecking] = useState(false);
+
+  const check = useCallback(async (isActive: () => boolean = () => true) => {
+    if (Platform.OS !== 'android' || !isSupabaseConfigured) {
+      if (isActive()) setStatus('Android APK updates are checked on device.');
+      return;
+    }
+    setChecking(true);
+    try {
+      const db = getSupabaseClient();
+      let q = await db
+        .from('mv_releases')
+        .select('code,version,minimum,notes,url,sha256,size_bytes,runtime_version')
+        .eq('enabled', true)
+        .order('code', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (q.error && /size_bytes|runtime_version/i.test(q.error.message || '')) {
+        q = await db
+          .from('mv_releases')
+          .select('code,version,minimum,notes,url,sha256')
+          .eq('enabled', true)
+          .order('code', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+      }
+      if (!isActive()) return;
+      if (q.error) {
+        // Keep any previously known pending update visible when offline
+        setStatus('Unable to reach update service. Retry when online.');
+        return;
+      }
+      const data = q.data as Release | null;
+      const installed = Number(nativeBuildVersion);
+      if (!data || shouldClearUpdateState(installed, data.code)) {
+        setRelease(null);
+        setStatus("You're up to date");
+        if (installed > 0) void clearDeliveredUpdateNotifications(installed);
+        return;
+      }
+      if (!availableRelease(data, installed)) {
+        setRelease(null);
+        setStatus('Update metadata could not be verified.');
+        return;
+      }
+      setRelease(data);
+      setStatus('');
+    } catch {
+      if (isActive()) setStatus('Offline. Retry when connected.');
+    } finally {
+      if (isActive()) setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !isSupabaseConfigured) return;
+    let active = true;
+    const isActive = () => active;
+    void check(isActive);
+    const appSub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') void check(isActive);
+    });
+    const db = getSupabaseClient();
+    const ch = db
+      .channel('mv-releases-watch')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'mv_releases' }, () => {
+        void check(isActive);
+      })
+      .subscribe();
+    return () => {
+      active = false;
+      appSub.remove();
+      void db.removeChannel(ch);
+    };
+  }, [check]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void check(() => active);
+      return () => {
+        active = false;
+      };
+    }, [check]),
+  );
+
+  return { release, status, checking, check, setStatus };
+}
+
+export function UpdateCard({ compact = false }: { compact?: boolean }) {
+  const { release, status, checking, check, setStatus } = useAvailableAppUpdate();
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const downloadRef = useRef<FS.DownloadResumable | null>(null);
+
+  const installedCode = Number(nativeBuildVersion) || 0;
+  const installedVersion = nativeApplicationVersion || VERSION;
+
+  if (Platform.OS !== 'android' && compact) return null;
+  if (compact && !release) return null;
+
+  if (compact && release) {
+    const required = isUpdateRequired(release, installedCode);
+    const sizeText = formatBytes(release.size_bytes);
+    return (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => router.push('/app-update' as import('expo-router').Href)}
+        style={[ui.box, { borderColor: required ? COLORS.redText : COLORS.blue, borderWidth: 1 }]}
+      >
+        <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+          <View style={[ui.row, { gap: 8, flex: 1 }]}>
+            <Download size={18} color={required ? COLORS.redText : COLORS.blue} />
+            <View style={{ flex: 1 }}>
+              <Text style={ui.title}>
+                {required ? 'Update required' : 'Update available'} · {release.version}
+              </Text>
+              <Text style={ui.muted} numberOfLines={1}>
+                {sizeText ? `${sizeText} · ` : ''}Tap to review and install
+              </Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color={COLORS.slateText} />
+        </View>
+      </Pressable>
+    );
+  }
+
+  async function startUpdate(r: Release) {
+    if (busy || !FS.cacheDirectory) return;
+    setBusy(true);
+    setFailed(false);
+    setProgress(0);
+    const path = `${FS.cacheDirectory}mv-${r.code}.apk`;
+    try {
+      setStatus('Downloading update...');
+      const task = FS.createDownloadResumable(r.url, path, {}, (p) => {
+        if (p.totalBytesExpectedToWrite > 0) {
+          const pct = Math.min(100, Math.floor((100 * p.totalBytesWritten) / p.totalBytesExpectedToWrite));
+          setProgress(pct);
+          setStatus(`Downloading... ${pct}%`);
+        }
+      });
+      downloadRef.current = task;
+      const file = await task.downloadAsync();
+      downloadRef.current = null;
+      if (!file || file.status !== 200) throw Error('Download failed');
+
+      setProgress(100);
+      setStatus('Verifying checksum...');
+      const uri = await FS.getContentUriAsync(path);
+      await NativeModules.MatchTools.confirmUpdate(path, r.sha256, r.code, uri);
+      // Do NOT clear update state here — only clear after nativeBuildVersion >= r.code is observed!
+      setStatus('Confirm installation in Android. The update indicator clears automatically after install.');
+    } catch {
+      downloadRef.current = null;
+      await FS.deleteAsync(path, { idempotent: true }).catch(() => {});
+      setFailed(true);
+      setProgress(null);
+      setStatus('Update could not be downloaded, verified, or opened. Tap Retry to try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cancelDownload() {
+    const task = downloadRef.current;
+    downloadRef.current = null;
+    if (task) {
+      await task.cancelAsync().catch(() => {});
+    }
+    setBusy(false);
+    setProgress(null);
+    setFailed(true);
+    setStatus('Download cancelled. Update remains available whenever you are ready.');
+  }
+
+  const required = release ? isUpdateRequired(release, installedCode) : false;
+  const sizeText = formatBytes(release?.size_bytes);
+
+  return (
+    <View style={ui.box}>
+      <View style={[ui.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+        <Text style={ui.title}>
+          {release ? `${required ? 'Update required' : 'Update available'} · ${release.version}` : 'App Updates'}
+        </Text>
+        <StatusPill
+          label={release ? (required ? 'Required' : 'Available') : "You're up to date"}
+          tone={release ? (required ? 'slate' : 'blue') : 'green'}
+        />
+      </View>
+
+      <Text style={ui.muted}>
+        Installed: {installedVersion}
+        {installedCode > 0 ? ` (build ${installedCode})` : ''}
+      </Text>
+
+      {release ? (
+        <>
+          <Text style={ui.muted}>
+            Latest: {release.version} (build {release.code}){sizeText ? ` · ${sizeText}` : ''}
+          </Text>
+          <Text style={{ color: COLORS.navy, fontSize: 13.5, lineHeight: 20 }}>{release.notes}</Text>
+          {progress !== null && (
+            <View style={{ height: 6, borderRadius: 3, backgroundColor: COLORS.slate, overflow: 'hidden' }}>
+              <View style={{ width: `${progress}%`, height: '100%', backgroundColor: COLORS.blue }} />
+            </View>
+          )}
+          <PrimaryButton
+            disabled={busy}
+            title={busy ? (progress !== null && progress < 100 ? `Downloading ${progress}%...` : 'Verifying...') : failed ? 'Retry Update' : 'Update Now'}
+            onPress={() => void startUpdate(release)}
+          />
+          {busy && progress !== null && progress < 100 && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void cancelDownload()}
+              style={{ alignItems: 'center', paddingVertical: 8 }}
+            >
+              <Text style={{ color: COLORS.redText, fontWeight: '600', fontSize: 13 }}>Cancel download</Text>
+            </Pressable>
+          )}
+        </>
+      ) : (
+        <View style={[ui.row, { gap: 8, alignItems: 'center', paddingVertical: 4 }]}>
+          <CheckCircle2 size={18} color={COLORS.blue} />
+          <Text style={ui.muted}>{status || "You're up to date"}</Text>
+        </View>
+      )}
+
+      {release && !!status && (
+        <Text accessibilityLiveRegion="polite" style={ui.muted}>
+          {status}
+        </Text>
+      )}
+
+      {!busy && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void check()}
+          disabled={checking}
+          style={{ alignItems: 'center', paddingVertical: 6 }}
+        >
+          <Text style={{ color: COLORS.blue, fontWeight: '600', fontSize: 13 }}>
+            {checking ? 'Checking...' : 'Check for updates'}
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
 }

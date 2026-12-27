@@ -3,15 +3,17 @@ import {adminChanges} from '../services/adminChanges.js';
 import {configAdmin} from './configuration.js';
 import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
 import {operations,allowed,scope} from './operations.js';
+import rateLimit from 'express-rate-limit';
 import {createHash, timingSafeEqual} from 'node:crypto';
-import {releases, insertDraftRelease} from './releases.js';
+import {releases, insertDraftRelease, disableRelease} from './releases.js';
+import {dispatchAppUpdatePush} from '../services/notifications/pushSender.js';
 import {intelligence} from './matchy.js';
 import {content} from './content.js';
 import {billing} from './billing.js';
 import {providerStatus} from '../services/matching/providers.js';
 import { mailStatus, verifyMail } from '../services/notifications/mail.js';
 import { storeKeys } from '../services/ingestion/credentials.js';
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 
 import { approvedPortal } from '../services/ingestion/portal.js';
@@ -79,8 +81,20 @@ function publicSource<T extends { config: { urls?: unknown } | null }>(source: T
       }) : [] } };
 }
 
+function cleanReleaseSecret(raw?: string): string {
+  return (raw || '').trim().replace(/^["']+|["']+$/g, '').trim();
+}
+
+export function isReleaseTokenConfigured(): boolean {
+  return cleanReleaseSecret(process.env.ADMIN_RELEASE_TOKEN).length >= 32;
+}
+
+function looksLikeJwt(token: string): boolean {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
+}
+
 export function isValidReleaseToken(authHeader?: string): boolean {
-  const expected = process.env.ADMIN_RELEASE_TOKEN?.trim() || '';
+  const expected = cleanReleaseSecret(process.env.ADMIN_RELEASE_TOKEN);
   if (expected.length < 32) return false;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
   const provided = authHeader.slice(7).trim();
@@ -90,24 +104,108 @@ export function isValidReleaseToken(authHeader?: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+const CI_SYSTEM_ACTOR = '00000000-0000-0000-0000-000000000000';
+
 export function createAdminRouter(verifier?: TokenVerifier) {
   const router = Router();
   const authenticate = createAuthMiddleware(verifier);
+  const releaseAuthLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many release authentication attempts.' },
+  });
 
-  // Restricted, revocable CI token scoped EXCLUSIVELY to draft APK release registration (enabled: false).
-  // Cannot access any other admin route, cannot publish, and cannot mutate users/billing/sources.
-  router.post('/releases', async (req, res, next) => {
-    if (!isValidReleaseToken(req.get('authorization'))) return next();
+  const guardReleaseToken = (req: Request, res: Response): boolean => {
+    res.set('Cache-Control', 'no-store');
+    if (!isReleaseTokenConfigured()) {
+      res.status(503).json({ error: 'Release token authentication is not configured.' });
+      return false;
+    }
+    if (!isValidReleaseToken(req.get('authorization'))) {
+      const db = getSupabaseAdminClient();
+      if (db) {
+        void db
+          .from('admin_events')
+          .insert({ actor: CI_SYSTEM_ACTOR, action: req.method, target: req.path.slice(0, 180), outcome: 401 })
+          .then(() => undefined, () => undefined);
+      }
+      res.status(401).json({ error: 'Invalid release token.' });
+      return false;
+    }
+    return true;
+  };
+
+  // Dedicated read-only auth preflight for CI release automation (never exposes secret or DB data).
+  router.get('/releases/auth-check', releaseAuthLimiter, (req, res) => {
+    if (!guardReleaseToken(req, res)) return;
+    res.json({ ok: true, scope: 'releases:auto' });
+  });
+
+  // Automated CI endpoint: registers, activates (after CI verification), and dispatches push notifications idempotently.
+  // Pass ?notify=false (or body header X-Release-Notify: false) for isolated recovery/validation without notifying users.
+  router.post('/releases/publish', releaseAuthLimiter, async (req, res) => {
+    if (!guardReleaseToken(req, res)) return;
+    const out = await insertDraftRelease(req.body, undefined, { activate: true });
+    const db = getSupabaseAdminClient();
+    if (db) {
+      void db
+        .from('admin_events')
+        .insert({ actor: CI_SYSTEM_ACTOR, action: 'POST', target: '/releases/publish', outcome: out.status })
+        .then(() => undefined, () => undefined);
+    }
+    if (!out.data) return void res.status(out.status).json({ error: out.error || 'Release activation failed.' });
+    const skipNotify = req.query.notify === 'false' || req.get('x-release-notify') === 'false';
+    let push = { eligible: 0, sent: 0, skippedDuplicate: 0, unregistered: 0, failed: 0, skipped: skipNotify };
+    if (!skipNotify && out.data.enabled) {
+      push = { ...(await dispatchAppUpdatePush(out.data)), skipped: false };
+    }
+    res.status(out.status).json({
+      ...out.data,
+      duplicate: Boolean(out.duplicate),
+      activated: Boolean(out.data.enabled),
+      push,
+    });
+  });
+
+  // Emergency rollback / disable endpoint (not exposed in Admin Panel UI).
+  router.post('/releases/:code/disable', releaseAuthLimiter, async (req, res, next) => {
+    const auth = req.get('authorization');
+    if (!auth || !auth.startsWith('Bearer ') || looksLikeJwt(auth.slice(7).trim())) return next();
+    if (!guardReleaseToken(req, res)) return;
+    const code = Number(req.params.code);
+    if (!Number.isSafeInteger(code) || code <= 0) return void res.status(400).json({ error: 'Invalid versionCode.' });
+    const out = await disableRelease(code);
+    const db = getSupabaseAdminClient();
+    if (db) {
+      void db
+        .from('admin_events')
+        .insert({ actor: CI_SYSTEM_ACTOR, action: 'POST', target: `/releases/${code}/disable`, outcome: out.status })
+        .then(() => undefined, () => undefined);
+    }
+    if (!out.data) return void res.sendStatus(out.status);
+    res.json(out.data);
+  });
+
+  // Restricted, revocable CI token scoped to automated APK registration (backward compatible draft route).
+  router.post('/releases', releaseAuthLimiter, async (req, res, next) => {
+    const auth = req.get('authorization');
+    if (!auth || !auth.startsWith('Bearer ')) return next();
+    const raw = auth.slice(7).trim();
+    if (!raw || looksLikeJwt(raw)) return next();
+    if (!guardReleaseToken(req, res)) return;
+
     const out = await insertDraftRelease(req.body);
     const db = getSupabaseAdminClient();
     if (db) {
       void db
         .from('admin_events')
-        .insert({ actor: 'ci:release-token', action: 'POST', target: '/releases', outcome: out.status })
+        .insert({ actor: CI_SYSTEM_ACTOR, action: 'POST', target: '/releases', outcome: out.status })
         .then(() => undefined, () => undefined);
     }
-    if (!out.data) return void res.sendStatus(out.status);
-    res.status(201).json(out.data);
+    if (!out.data) return void res.status(out.status).json({ error: out.error || 'Release registration failed.' });
+    res.status(out.status).json(out.duplicate ? { ...out.data, duplicate: true } : out.data);
   });
 
   router.use(authenticate, requireAdmin);

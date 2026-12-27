@@ -62,6 +62,8 @@ const deviceSchema = z.object({
   platform: z.enum(['android', 'ios', 'web']),
   pushToken: z.string().min(10).max(512),
   enabled: z.boolean().optional(),
+  appVersionCode: z.number().int().positive().max(2100000000).optional(),
+  runtimeVersion: z.string().min(1).max(128).optional(),
 });
 
 const resumeParseSchema = z.object({
@@ -681,19 +683,30 @@ export function createCandidateRouter() {
       return;
     }
     const sb = clientFor(req);
-    const { data, error } = await sb
+    const basePayload = {
+      user_id: req.user!.id,
+      platform: parsed.data.platform,
+      push_token: parsed.data.pushToken,
+      enabled: parsed.data.enabled ?? true,
+    };
+    const extPayload = {
+      ...basePayload,
+      ...(parsed.data.appVersionCode !== undefined ? { app_version_code: parsed.data.appVersionCode } : {}),
+      ...(parsed.data.runtimeVersion !== undefined ? { runtime_version: parsed.data.runtimeVersion } : {}),
+      last_seen_at: new Date().toISOString(),
+    };
+    let { data, error } = await sb
       .from('user_devices')
-      .upsert(
-        {
-          user_id: req.user!.id,
-          platform: parsed.data.platform,
-          push_token: parsed.data.pushToken,
-          enabled: parsed.data.enabled ?? true,
-        },
-        { onConflict: 'push_token' },
-      )
+      .upsert(extPayload, { onConflict: 'push_token' })
       .select('id, platform, enabled, updated_at')
       .single();
+    if (error && /app_version_code|runtime_version|last_seen_at/i.test(error.message || '')) {
+      ({ data, error } = await sb
+        .from('user_devices')
+        .upsert(basePayload, { onConflict: 'push_token' })
+        .select('id, platform, enabled, updated_at')
+        .single());
+    }
     if (error) {
       res.status(500).json({ error: error.message });
       return;

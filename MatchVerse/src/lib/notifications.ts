@@ -1,3 +1,4 @@
+import { nativeBuildVersion } from 'expo-application';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import * as Device from 'expo-device';
@@ -34,12 +35,21 @@ export async function registerExpoPushToken(userId: string): Promise<string | nu
   if (!pushToken) return null;
 
   const platform = Platform.OS === 'ios' ? 'ios' : 'android';
-  const { error } = await getSupabaseClient()
+  const appVersionCode = Number(nativeBuildVersion);
+  const baseRow = { user_id: userId, platform, push_token: pushToken, enabled: true };
+  const extRow = {
+    ...baseRow,
+    ...(Number.isSafeInteger(appVersionCode) && appVersionCode > 0 ? { app_version_code: appVersionCode } : {}),
+    last_seen_at: new Date().toISOString(),
+  };
+  let { error } = await getSupabaseClient()
     .from('user_devices')
-    .upsert(
-      { user_id: userId, platform, push_token: pushToken, enabled: true },
-      { onConflict: 'push_token' },
-    );
+    .upsert(extRow, { onConflict: 'push_token' });
+  if (error && /app_version_code|last_seen_at/i.test(error.message || '')) {
+    ({ error } = await getSupabaseClient()
+      .from('user_devices')
+      .upsert(baseRow, { onConflict: 'push_token' }));
+  }
 
   if (error) throw Error(error.message);
   await SecureStore.setItemAsync('mv-device', pushToken);

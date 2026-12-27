@@ -25,13 +25,13 @@ if (Platform.OS !== 'web')
   });
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
-const PUBLIC_ROUTES = new Set(['/', '/home', '/jobs','/search','/auth', '/register', '/forgot-password', '/legal', '/help']);
+const PUBLIC_ROUTES = new Set(['/', '/home', '/jobs','/search','/auth', '/register', '/forgot-password', '/legal', '/help', '/app-update']);
 
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { loading, isAuthenticated } = useAuth();
   const pathname = usePathname();
   useEffect(() => {
-    if (Platform.OS === 'web' || !isAuthenticated || loading) return;
+    if (Platform.OS === 'web' || loading) return;
     let active = true;
     const opened = new Set<string>();
     const open = (response: Notifications.NotificationResponse | null) => {
@@ -40,8 +40,13 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       if (opened.has(id)) return;
       opened.add(id);
       const d = response.notification.request.content.data ?? {};
-      if (d.kind === 'support' || response.notification.request.content.title === 'New support reply') router.push('/help');
-      else if (d.kind === 'application') router.push('/applications');
+      if (d.kind === 'app_update' || d.url === '/app-update') {
+        router.push('/app-update' as import('expo-router').Href);
+      } else if (!isAuthenticated) {
+        return;
+      } else if (d.kind === 'support' || response.notification.request.content.title === 'New support reply') {
+        router.push('/help');
+      } else if (d.kind === 'application') router.push('/applications');
       else if (d.kind === 'interview') router.push('/interview-schedule');
       else if (typeof d.jobId === 'string' && /^[a-f0-9-]{36}$/i.test(d.jobId))
         router.push(('/job/' + d.jobId) as import('expo-router').Href);
