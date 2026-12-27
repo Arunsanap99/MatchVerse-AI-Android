@@ -1,10 +1,11 @@
 FROM node:24-bookworm-slim AS builder
 WORKDIR /app
-ENV NODE_OPTIONS="--max-old-space-size=384"
+# Build-time heap separated from 384 MB runtime limit so tsc (incl. Zod 4 types) never OOMs.
+ENV NODE_OPTIONS="--max-old-space-size=1024"
 COPY package*.json tsconfig.json ./
 RUN npm ci --no-audit --no-fund
 COPY src ./src
-RUN npm run build && npm prune --omit=dev
+RUN NODE_OPTIONS="--max-old-space-size=1024" npm run build && npm prune --omit=dev
 FROM node:24-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production PORT=5000 NODE_OPTIONS="--max-old-space-size=384"
