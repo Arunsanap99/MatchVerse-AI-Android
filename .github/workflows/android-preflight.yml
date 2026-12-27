@@ -1,0 +1,85 @@
+name: Android Preflight Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MatchVerse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-preflight-${{ runner.os }}-${{ hashFiles('MatchVerse/package-lock.json') }}
+          restore-keys: |
+            gradle-preflight-${{ runner.os }}-
+      - name: Install JS dependencies
+        run: npm ci
+      - name: Verify Gradle Plugin Portal & Foojay artifact availability
+        run: |
+          set -euo pipefail
+          MARKER="https://plugins.gradle.org/m2/org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0.pom"
+          JAR="https://plugins.gradle.org/m2/org/gradle/toolchains/foojay-resolver/1.0.0/foojay-resolver-1.0.0.jar"
+          echo "=== Marker POM ==="
+          curl -fsSL -I "$MARKER" | grep -iE "^(HTTP/|content-length:|location:)"
+          echo "=== Foojay JAR (follows 303 redirect) ==="
+          curl -fsSL -I "$JAR" | grep -iE "^(HTTP/|content-length:|location:)"
+      - name: Verify Foojay plugin resolves cleanly via Gradle
+        run: |
+          set -euo pipefail
+          PREFLIGHT_DIR="$RUNNER_TEMP/foojay-preflight"
+          rm -rf "$PREFLIGHT_DIR"
+          mkdir -p "$PREFLIGHT_DIR"
+          cat > "$PREFLIGHT_DIR/settings.gradle.kts" << 'EOF'
+          pluginManagement {
+            repositories {
+              mavenCentral()
+              google()
+              gradlePluginPortal()
+            }
+          }
+          plugins {
+            id("org.gradle.toolchains.foojay-resolver-convention").version("1.0.0")
+          }
+          rootProject.name = "foojay-preflight"
+          EOF
+          cat > "$PREFLIGHT_DIR/build.gradle.kts" << 'EOF'
+          tasks.register("preflightOk") {
+            doLast {
+              println("PREFLIGHT_OK: foojay-resolver-convention:1.0.0 resolved on GitHub runner")
+            }
+          }
+          EOF
+          gradle_bin=$(command -v gradle || true)
+          if [ -z "$gradle_bin" ]; then
+            echo "Installing Gradle 9.4.1 into RUNNER_TEMP (no system changes)..."
+            curl -fsSL "https://services.gradle.org/distributions/gradle-9.4.1-bin.zip" -o "$RUNNER_TEMP/gradle.zip"
+            unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle-dist"
+            gradle_bin="$RUNNER_TEMP/gradle-dist/gradle-9.4.1/bin/gradle"
+          fi
+          "$gradle_bin" -p "$PREFLIGHT_DIR" preflightOk --no-daemon --stacktrace
+      - name: Run Expo Doctor & dependency compatibility checks
+        run: |
+          npx expo-doctor
+          npx expo install --check
+      - name: Clean up preflight temp files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/foojay-preflight" "$RUNNER_TEMP/gradle.zip" "$RUNNER_TEMP/gradle-dist"
