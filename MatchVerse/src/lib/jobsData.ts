@@ -35,6 +35,22 @@ export interface LiveCompany {
 const CARD_COLS =
   'id, min_years, title, company_id, company_name, location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
 
+const JOBS_CACHE_TTL_MS = 15_000;
+const JOBS_CACHE_MAX = 20;
+const jobsCache = new Map<string, { value: { items: LiveJob[]; total: number }; expiresAt: number }>();
+const jobsInflight = new Map<string, Promise<{ items: LiveJob[]; total: number }>>();
+let countsCache: { value: { jobs: number; companies: number }; expiresAt: number } | null = null;
+let countsInflight: Promise<{ jobs: number; companies: number }> | null = null;
+
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, '\\$&');
+}
+
+export function clearJobsDataCache(): void {
+  jobsCache.clear();
+  countsCache = null;
+}
+
 function mapJob(r: Record<string, unknown>): LiveJob {
   return {
     id: String(r.id),
@@ -90,6 +106,35 @@ export async function fetchPublishedJobs(params?: {
   const supabase = getSupabaseClient();
   const limit = Math.min(50, Math.max(1, params?.limit ?? 20));
   const offset = Math.max(0, params?.offset ?? 0);
+  const canCache = offset === 0 && !params?.companyId;
+  const cacheKey = canCache
+    ? JSON.stringify({
+        c: params?.category ?? '',
+        co: params?.company ?? '',
+        s: params?.sort ?? '',
+        p: Boolean(params?.pay),
+        k: params?.kind ?? '',
+        q: params?.q ?? '',
+        r: params?.remote ?? null,
+        rg: params?.region ?? '',
+        l: params?.location ?? '',
+        lm: limit,
+      })
+    : '';
+  if (canCache) {
+    const hit = jobsCache.get(cacheKey);
+    const nowMs = Date.now();
+    if (
+      hit &&
+      hit.expiresAt > nowMs &&
+      !hit.value.items.some((j) => j.expiresAt && Date.parse(j.expiresAt) <= nowMs)
+    ) {
+      return hit.value;
+    }
+    if (hit) jobsCache.delete(cacheKey);
+    const pending = jobsInflight.get(cacheKey);
+    if (pending) return pending;
+  }
 
   let query = supabase
     .from('active_listings')
@@ -103,9 +148,9 @@ export async function fetchPublishedJobs(params?: {
     .order('id')
     .range(offset, offset + limit - 1);
 
-  if (params?.company?.trim()) query = query.ilike('company_name', '%' + params.company.trim() + '%');
+  if (params?.company?.trim()) query = query.ilike('company_name', '%' + escapeLike(params.company.trim()) + '%');
   if (params?.pay) query = query.not('salary_text', 'is', null);
-  if (params?.kind) query = query.ilike('employment_type', '%' + params.kind + '%');
+  if (params?.kind) query = query.ilike('employment_type', '%' + escapeLike(params.kind) + '%');
   switch (params?.category) {
     case 'Freshers':
       query = query
@@ -151,18 +196,34 @@ export async function fetchPublishedJobs(params?: {
     query = query.not('country', 'ilike', '%india%').neq('country', 'IN');
   }
   if (params?.location?.trim()) {
-    query = query.ilike('location', `%${params.location.trim()}%`);
+    query = query.ilike('location', `%${escapeLike(params.location.trim())}%`);
   }
   if (params?.companyId) {
     query = query.eq('company_id', params.companyId);
   }
 
-  const { data, count, error } = await query;
-  if (error) throw new Error(error.message);
-  return {
-    items: (data ?? []).map((r) => mapJob(r as Record<string, unknown>)),
-    total: count ?? 0,
-  };
+  const run = (async () => {
+    const { data, count, error } = await query;
+    if (error) throw new Error(error.message);
+    const result = {
+      items: (data ?? []).map((r) => mapJob(r as Record<string, unknown>)),
+      total: count ?? 0,
+    };
+    if (canCache) {
+      if (jobsCache.size >= JOBS_CACHE_MAX) {
+        const oldest = jobsCache.keys().next().value;
+        if (oldest) jobsCache.delete(oldest);
+      }
+      jobsCache.set(cacheKey, { value: result, expiresAt: Date.now() + JOBS_CACHE_TTL_MS });
+    }
+    return result;
+  })();
+
+  if (canCache) {
+    jobsInflight.set(cacheKey, run);
+    run.finally(() => jobsInflight.delete(cacheKey)).catch(() => {});
+  }
+  return run;
 }
 
 export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | null> {
@@ -210,8 +271,10 @@ export async function fetchCompanies(params?: { q?: string; limit?: number }): P
 
 export async function fetchCatalogCounts(): Promise<{ jobs: number; companies: number }> {
   if (!isSupabaseConfigured) return { jobs: 0, companies: 0 };
+  if (countsCache && countsCache.expiresAt > Date.now()) return countsCache.value;
+  if (countsInflight) return countsInflight;
   const supabase = getSupabaseClient();
-  const [j, c] = await Promise.all([
+  countsInflight = Promise.all([
     supabase
       .from('active_listings')
       .select('id', { count: 'exact', head: true })
@@ -221,8 +284,16 @@ export async function fetchCatalogCounts(): Promise<{ jobs: number; companies: n
       .from('companies')
       .select('id,jobs!inner(id)', { count: 'exact', head: true })
       .eq('jobs.status', 'published'),
-  ]);
-  return { jobs: j.count ?? 0, companies: c.count ?? 0 };
+  ])
+    .then(([j, c]) => {
+      const val = { jobs: j.count ?? 0, companies: c.count ?? 0 };
+      countsCache = { value: val, expiresAt: Date.now() + 30_000 };
+      return val;
+    })
+    .finally(() => {
+      countsInflight = null;
+    });
+  return countsInflight;
 }
 
 export const boards = [

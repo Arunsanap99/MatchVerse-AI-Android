@@ -19,6 +19,7 @@ import { z } from 'zod';
 import { approvedPortal } from '../services/ingestion/portal.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
 import { env } from '../config/env.js';
+import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
@@ -376,14 +377,15 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     const {data,error}=await accounts;
 
     if (error) {
-      res.status(500).json({ error: error.message });
+      logError('admin.profiles.list', error);
+      res.status(500).json({ error: 'Unable to load profiles.' });
       return;
     }
     res.json({ items: data ?? [] });
   });
 
   router.put('/sources/:sourceId/credentials', async (req, res) => {
-    const parsed = z.record(z.string().min(1).max(4096)).safeParse(req.body);
+    const parsed = z.record(z.string(), z.string().min(1).max(4096)).safeParse(req.body);
     if (!parsed.success) {
       res.sendStatus(400);
       return;
@@ -414,7 +416,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       .order('id');
 
     if (error) {
-      res.status(500).json({ error: error.message });
+      logError('admin.sources.list', error);
+      res.status(500).json({ error: 'Unable to load sources.' });
       return;
     }
     res.json({
@@ -493,7 +496,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       .maybeSingle();
 
     if (error) {
-      res.status(500).json({ error: error.message });
+      logError('admin.sources.update', error, { sourceId: req.params.sourceId });
+      res.status(500).json({ error: 'Unable to update source.' });
       return;
     }
     if (!data) {
@@ -796,7 +800,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     try {
       res.status(202).json(await queue(parsed.data.sourceId));
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Scan failed.' });
+      logError('admin.scans.queue', err, { sourceId: parsed.data.sourceId });
+      res.status(500).json({ error: 'Unable to start scan.' });
     }
   });
 
@@ -820,7 +825,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       const summary = await revalidatePublishedJobs({ applyStatusUpdates: true });
       res.json({ summary });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Revalidation failed.' });
+      logError('admin.scans.revalidate', err);
+      res.status(500).json({ error: 'Unable to revalidate jobs.' });
     }
   });
 
@@ -887,14 +893,19 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
     if (req.query.pay==='listed') query=query.not('salary_text','is',null).neq('salary_text','');
     if (source) query = query.eq('source_id', source);
-    if (company) query = query.ilike('company_name', `%${company}%`);
-    if (q) query = query.or(`title.ilike.%${q}%,company_name.ilike.%${q}%`);
+    const esc = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+    if (company) query = query.ilike('company_name', `%${esc(company.slice(0, 80))}%`);
+    if (q) {
+      const safeQ = esc(q.slice(0, 100));
+      query = query.or(`title.ilike.%${safeQ}%,company_name.ilike.%${safeQ}%`);
+    }
     if (dateFrom && !Number.isNaN(Date.parse(dateFrom))) query = query.gte('created_at', new Date(dateFrom).toISOString());
     if (dateTo && !Number.isNaN(Date.parse(dateTo))) query = query.lte('created_at', new Date(dateTo).toISOString());
 
     const { data, error } = await query;
     if (error) {
-      res.status(500).json({ error: error.message });
+      logError('admin.jobs.list', error);
+      res.status(500).json({ error: 'Unable to load jobs.' });
       return;
     }
     res.json({ items: data ?? [] });
@@ -928,7 +939,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     const { data, error } = await update.select('id, title, status').maybeSingle();
 
     if (error) {
-      res.status(500).json({ error: error.message });
+      logError('admin.jobs.status', error, { jobId: req.params.jobId });
+      res.status(500).json({ error: 'Unable to update job status.' });
       return;
     }
     if (!data) {

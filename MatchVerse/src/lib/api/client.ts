@@ -1,4 +1,4 @@
-import { create, AxiosError, type InternalAxiosRequestConfig } from 'axios';
+import { create, AxiosError, type AxiosRequestConfig, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 
 import { getAccessToken } from '@/lib/supabase';
 
@@ -16,6 +16,28 @@ export const apiClient = create({
     Accept: 'application/json',
   },
 });
+
+const inflightGets = new Map<string, Promise<AxiosResponse>>();
+
+export function clearApiClientCache(): void {
+  inflightGets.clear();
+}
+
+const rawGet = apiClient.get.bind(apiClient);
+apiClient.get = (<T = unknown, R = AxiosResponse<T>, D = unknown>(
+  url: string,
+  config?: AxiosRequestConfig<D>,
+): Promise<R> => {
+  if (config?.signal) return rawGet(url, config) as Promise<R>;
+  const key = `${url}?${JSON.stringify(config?.params ?? {})}`;
+  const existing = inflightGets.get(key);
+  if (existing) return existing as Promise<R>;
+  const req = rawGet<T, R, D>(url, config).finally(() => {
+    inflightGets.delete(key);
+  }) as Promise<AxiosResponse>;
+  inflightGets.set(key, req);
+  return req as Promise<R>;
+}) as typeof apiClient.get;
 
 apiClient.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
   if(!API_BASE_URL||(!__DEV__&&!API_BASE_URL.startsWith('https://')))throw Error('Secure API endpoint unavailable');if(!config.url?.startsWith('/api/')||config.baseURL!==API_BASE_URL)throw Error('Unexpected API destination');

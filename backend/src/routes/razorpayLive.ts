@@ -120,7 +120,7 @@ razorpayLiveWebhook.post(
                 currency: z.string().max(10).optional(),
                 status: z.string().max(40).optional(),
                 amount_refunded: z.number().int().optional(),
-                notes: z.record(z.string()).optional(),
+                notes: z.record(z.string(), z.string()).optional(),
               }),
             })
             .optional(),

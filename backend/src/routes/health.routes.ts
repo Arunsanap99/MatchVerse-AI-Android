@@ -32,11 +32,9 @@ healthRouter.get('/', (_req, res) => {
     pubKeyFormatOk:
       env.SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_') ||
       env.SUPABASE_PUBLISHABLE_KEY.startsWith('eyJ'),
-    pubKeyLen: env.SUPABASE_PUBLISHABLE_KEY.length,
     secKeyFormatOk:
       env.SUPABASE_SERVICE_ROLE_KEY.startsWith('sb_secret_') ||
       env.SUPABASE_SERVICE_ROLE_KEY.startsWith('eyJ'),
-    secKeyLen: env.SUPABASE_SERVICE_ROLE_KEY.length,
     timestamp: new Date().toISOString(),
   });
 });

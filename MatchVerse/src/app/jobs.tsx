@@ -1,6 +1,6 @@
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert } from 'react-native';
+import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ExternalLink } from 'lucide-react-native';
@@ -87,14 +87,22 @@ export default function Jobs() {
   const invalidate = useCallback(() => {
     sequence.current++;
   }, []);
+  const hasMountedRef = useRef(false);
   useEffect(() => {
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      void load();
+      return () => {
+        invalidate();
+      };
+    }
     const timer = setTimeout(() => void load(), 280);
     return () => {
       invalidate();
       clearTimeout(timer);
     };
   }, [load, invalidate]);
-  const openDirectApply = async (j: LiveJob) => {
+  const openDirectApply = useCallback(async (j: LiveJob) => {
     try {
       const url = await resolveApplication(j.id);
       if (!url) {
@@ -105,7 +113,55 @@ export default function Jobs() {
     } catch {
       Alert.alert('Unable to open', 'Could not open the official application link. Please retry.');
     }
-  };
+  }, []);
+  const keyExtractor = useCallback((j: LiveJob) => j.id, []);
+  const renderItem = useCallback(
+    ({ item: j }: { item: LiveJob }) => {
+      const available = verifiedJobUrl(j);
+      return (
+        <Pressable style={[ui.box, { gap: 8 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
+          <View style={[ui.row, { alignItems: 'flex-start' }]}>
+            <Mark name={j.companyName} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={ui.title} numberOfLines={2}>{j.title}</Text>
+              <Text style={[ui.muted, { fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
+            </View>
+          </View>
+          <Text style={ui.muted} numberOfLines={2}>{formatMeta(j)}</Text>
+          <SalaryLabel value={j.salaryText} />
+          {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
+          <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
+            <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+            {available ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Apply Now to ${j.title}`}
+                onPress={(e) => {
+                  e.stopPropagation?.();
+                  void openDirectApply(j);
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  backgroundColor: C.blue,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 10,
+                }}
+              >
+                <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply Now</Text>
+                <ExternalLink size={12} color="white" />
+              </Pressable>
+            ) : (
+              <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
+            )}
+          </View>
+        </Pressable>
+      );
+    },
+    [openDirectApply],
+  );
   const chip = (s: string, active: boolean, action: () => void) => (
     <Pressable
       key={s}
@@ -210,7 +266,11 @@ export default function Jobs() {
       )}
       <FlatList
         data={items}
-        keyExtractor={(j) => j.id}
+        keyExtractor={keyExtractor}
+        initialNumToRender={10}
+        maxToRenderPerBatch={10}
+        windowSize={7}
+        removeClippedSubviews={Platform.OS === 'android'}
         contentContainerStyle={{ gap: 12, padding: 16, paddingTop: 4, paddingBottom: 100 }}
         keyboardShouldPersistTaps="handled"
         refreshing={busy && !items.length}
@@ -220,50 +280,7 @@ export default function Jobs() {
             <Text style={ui.muted}>No openings match these filters. Try another location, region or category.</Text>
           ) : undefined
         }
-        renderItem={({ item: j }) => {
-          const available = verifiedJobUrl(j);
-          return (
-            <Pressable style={[ui.box, { gap: 8 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
-              <View style={[ui.row, { alignItems: 'flex-start' }]}>
-                <Mark name={j.companyName} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={ui.title} numberOfLines={2}>{j.title}</Text>
-                  <Text style={[ui.muted, { fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
-                </View>
-              </View>
-              <Text style={ui.muted} numberOfLines={2}>{formatMeta(j)}</Text>
-              <SalaryLabel value={j.salaryText} />
-              {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
-              <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
-                <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
-                {available ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Apply Now to ${j.title}`}
-                    onPress={(e) => {
-                      e.stopPropagation?.();
-                      void openDirectApply(j);
-                    }}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 5,
-                      backgroundColor: C.blue,
-                      paddingHorizontal: 12,
-                      paddingVertical: 7,
-                      borderRadius: 10,
-                    }}
-                  >
-                    <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply Now</Text>
-                    <ExternalLink size={12} color="white" />
-                  </Pressable>
-                ) : (
-                  <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
-                )}
-              </View>
-            </Pressable>
-          );
-        }}
+        renderItem={renderItem}
         ListFooterComponent={
           busy ? (
             <ActivityIndicator color={C.blue} />

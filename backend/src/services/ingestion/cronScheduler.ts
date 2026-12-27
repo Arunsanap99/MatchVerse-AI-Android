@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clearPublicJobsCache } from '../../routes/recruitment.routes.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { emitScanLog } from './logStream.js';
 import { queue, state as getScanControlState } from './control.js';
@@ -97,6 +98,7 @@ export async function runExpiryWorkerTick(): Promise<{ expired: number; skipped:
     expiryState.totalExpiredCount += expired;
     expiryState.lastError = null;
     if (expired > 0) {
+      clearPublicJobsCache();
       logCron('info', 'expiry_5m', `Expired ${expired} job(s) via 5-minute UTC sweep.`);
     }
     return { expired, skipped: false, error: null };

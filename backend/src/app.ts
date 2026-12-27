@@ -15,7 +15,17 @@ import { recruitmentRouter } from './routes/recruitment.routes.js';
 export function createApp(options?: { tokenVerifier?: TokenVerifier }) {
   const app = express();
 
-  app.set('trust proxy', 1);
+  // Trust exactly 1 reverse-proxy hop when deployed behind Render/production load balancer;
+  // stay fail-closed (false) for direct local traffic so clients cannot spoof X-Forwarded-For.
+  const trustProxy =
+    process.env.TRUST_PROXY === 'false'
+      ? false
+      : process.env.TRUST_PROXY && Number.isInteger(Number(process.env.TRUST_PROXY))
+        ? Math.max(0, Number(process.env.TRUST_PROXY))
+        : process.env.RENDER === 'true' || process.env.NODE_ENV === 'production'
+          ? 1
+          : false;
+  app.set('trust proxy', trustProxy);
   app.disable('x-powered-by');
   app.use(
     helmet({

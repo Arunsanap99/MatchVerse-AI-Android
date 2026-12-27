@@ -5,14 +5,18 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
-import { clearAuthCache } from '../src/middleware/auth.js';
+import { redactText, redactValue } from '../src/lib/logger.js';
+import { clearAuthCache, createAuthMiddleware, requireAdmin } from '../src/middleware/auth.js';
+import { clearPublicJobsCache } from '../src/routes/recruitment.routes.js';
 
 async function withServer(
   fn: (baseUrl: string) => Promise<void>,
   tokenVerifier?: Parameters<typeof createApp>[0] extends { tokenVerifier?: infer T } ? T : never,
 ) {
   const app = createApp({ tokenVerifier });
-  assert.equal(app.get('trust proxy'), 1);
+  const expectedTrustProxy =
+    process.env.RENDER === 'true' || process.env.NODE_ENV === 'production' ? 1 : false;
+  assert.equal(app.get('trust proxy'), expectedTrustProxy);
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
@@ -27,9 +31,11 @@ async function withServer(
   }
 }
 
-test('security headers, trust proxy, billing safety lock, and clearAuthCache', async () => {
+test('security headers, minimal health metadata, billing safety lock, and cache clearers', async () => {
   assert.equal(typeof clearAuthCache, 'function');
+  assert.equal(typeof clearPublicJobsCache, 'function');
   clearAuthCache();
+  clearPublicJobsCache();
 
   await withServer(async (baseUrl) => {
     const health = await fetch(`${baseUrl}/health`);
@@ -38,6 +44,10 @@ test('security headers, trust proxy, billing safety lock, and clearAuthCache', a
     assert.equal(health.headers.get('referrer-policy'), 'no-referrer');
     assert.equal(health.headers.get('cross-origin-resource-policy'), 'cross-origin');
     assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+    const healthBody = (await health.json()) as Record<string, unknown>;
+    assert.equal('pubKeyLen' in healthBody, false);
+    assert.equal('secKeyLen' in healthBody, false);
+    assert.equal(healthBody.boardsVersion, 261);
 
     const billing = await fetch(`${baseUrl}/api/v1/billing/mode`);
     assert.equal(billing.status, 200);
@@ -50,7 +60,7 @@ test('security headers, trust proxy, billing safety lock, and clearAuthCache', a
   });
 });
 
-test('CORS denies disallowed origins, malformed JSON sanitized, and 404 sanitized', async () => {
+test('CORS denies disallowed origins, malformed JSON/UUID/404 sanitized', async () => {
   await withServer(async (baseUrl) => {
     const badOrigin = await fetch(`${baseUrl}/health`, {
       headers: { Origin: 'https://malicious.example' },
@@ -62,6 +72,14 @@ test('CORS denies disallowed origins, malformed JSON sanitized, and 404 sanitize
     assert.equal(notFound.status, 404);
     assert.deepEqual(await notFound.json(), { error: 'Endpoint not found.' });
 
+    const badJobId = await fetch(`${baseUrl}/api/v1/recruitment/jobs/not-a-uuid`);
+    assert.equal(badJobId.status, 404);
+    assert.deepEqual(await badJobId.json(), { error: 'Job not found.' });
+
+    const badCompanyId = await fetch(`${baseUrl}/api/v1/recruitment/companies/not-a-uuid`);
+    assert.equal(badCompanyId.status, 404);
+    assert.deepEqual(await badCompanyId.json(), { error: 'Company not found.' });
+
     const badJson = await fetch(`${baseUrl}/api/v1/candidate/questions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -72,7 +90,10 @@ test('CORS denies disallowed origins, malformed JSON sanitized, and 404 sanitize
   });
 });
 
-test('admin routes enforce RBAC and expensive candidate routes enforce 20/min rate limit', async () => {
+test('admin RBAC, saved-job UUID check, and expensive candidate rate limit (20/min)', async () => {
+  assert.equal(typeof createAuthMiddleware, 'function');
+  assert.equal(typeof requireAdmin, 'function');
+
   await withServer(
     async (baseUrl) => {
       const noAuth = await fetch(`${baseUrl}/api/v1/admin/cron`);
@@ -99,13 +120,32 @@ test('admin routes enforce RBAC and expensive candidate routes enforce 20/min ra
   );
 });
 
-test('route files do not leak raw error.message in 500 JSON responses & nginx hardened', () => {
+test('structured logger redacts tokens, JWTs, API keys, emails, and sensitive keys', () => {
+  const sample =
+    'Bearer abc.def.ghi email=alice@example.com key=sb_secret_1234567890123 jwt=eyJhbGciOi.eyJzdWIiOi.sig12345';
+  const redacted = redactText(sample);
+  assert.doesNotMatch(redacted, /abc\.def\.ghi/);
+  assert.doesNotMatch(redacted, /alice@example\.com/);
+  assert.doesNotMatch(redacted, /sb_secret_1234567890123/);
+  assert.doesNotMatch(redacted, /eyJhbGciOi/);
+
+  const obj = redactValue({ password: 'secret', textContent: 'my resume', ok: 'fine' }) as Record<string, unknown>;
+  assert.equal(obj.password, '[REDACTED]');
+  assert.equal(obj.textContent, '[REDACTED]');
+  assert.equal(obj.ok, 'fine');
+});
+
+test('route files sanitize all 500 JSON responses, validate saved-job UUID, and harden nginx', () => {
   const recSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../src/routes/recruitment.routes.ts'), 'utf8');
   const candSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../src/routes/candidate.routes.ts'), 'utf8');
+  const adminSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../src/routes/admin.routes.ts'), 'utf8');
   assert.doesNotMatch(recSrc, /status\(500\)\.json\(\{\s*error:\s*[a-zA-Z0-9_.]*error\.message/);
   assert.doesNotMatch(candSrc, /status\(500\)\.json\(\{\s*error:\s*[a-zA-Z0-9_.]*error\.message/);
+  assert.doesNotMatch(adminSrc, /status\(500\)\.json\(\{\s*error:\s*(?:err\s+instanceof|[a-zA-Z0-9_.]*error\.message)/);
+  assert.match(recSrc, /hasExpiredItem/);
   assert.match(recSrc, /escapeLike/);
   assert.match(recSrc, /JOBS_LIST_MAX_ENTRIES/);
+  assert.match(candSrc, /router\.post\('\/saved-jobs\/:jobId'[\s\S]{0,120}z\.string\(\)\.uuid\(\)/);
 
   const nginx = fs.readFileSync(path.resolve(import.meta.dirname, '../../admin/nginx.conf'), 'utf8');
   assert.match(nginx, /server_tokens off;/);
