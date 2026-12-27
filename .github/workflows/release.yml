@@ -18,6 +18,10 @@ on:
         description: "GitHub release tag for APK (e.g. v1.0.15)"
         required: false
         type: string
+      minimum_code:
+        description: "Minimum supported versionCode (defaults to new versionCode for optional = 1 or lower)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -66,15 +70,20 @@ jobs:
           cat build.json
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      - name: Download, verify package ID, ABI, versionCode, cert & SHA-256
+      - name: Verify package ID, ABI, versionCode, signing cert & SHA-256 and publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           NOTES: ${{ inputs.message }}
+          MIN_CODE_INPUT: ${{ inputs.minimum_code }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
         run: |
           set -euo pipefail
           if [ -z "$TAG" ]; then echo "Release tag is required for APK mode"; exit 1; fi
           if gh release view "$TAG" >/dev/null 2>&1; then echo "Release tag $TAG already exists (preventing duplicate)"; exit 1; fi
+
           APK_URL=$(node -e "const d=JSON.parse(require('fs').readFileSync('build.json','utf8')); console.log((Array.isArray(d)?d[0]:d).artifacts?.buildUrl||'')")
           if [ -z "$APK_URL" ]; then echo "Missing APK artifact URL"; exit 1; fi
           curl -fsSL "$APK_URL" -o MatchVerse-arm64.apk
@@ -84,13 +93,61 @@ jobs:
           echo "$BADGING" | grep -E "^package:|^native-code:"
           echo "$BADGING" | grep -q "name='ai.matchverse.careers'" || { echo "Package ID mismatch"; exit 1; }
           echo "$BADGING" | grep -q "arm64-v8a" || { echo "Missing arm64-v8a ABI"; exit 1; }
-          "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
+
           VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
-          if [ -z "$VERSION_CODE" ]; then echo "Could not extract versionCode"; exit 1; fi
+          VERSION_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then echo "Could not extract version metadata"; exit 1; fi
+
+          # Enforce strictly increasing versionCode relative to latest published GitHub release
+          PREV_NOTES=$(gh release view --json body -q .body 2>/dev/null || echo "")
+          PREV_CODE=$(echo "$PREV_NOTES" | sed -n 's/.*versionCode: \([0-9]*\).*/\1/p' | head -n 1 || true)
+          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
+            echo "versionCode ($VERSION_CODE) must exceed previous release ($PREV_CODE)"
+            exit 1
+          fi
+
+          # Verify signing certificate matches approved EAS production keystore (never debug)
+          "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
+          ACTUAL_CERT=$(grep -i "SHA-256 digest:" certs.txt | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          DEBUG_CERT="fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+          if [ -z "$ACTUAL_CERT" ]; then echo "Failed to read signing certificate digest"; exit 1; fi
+          if [ "$ACTUAL_CERT" = "$DEBUG_CERT" ]; then echo "ERROR: APK is signed with Android Debug keystore"; exit 1; fi
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            NORM_EXPECTED=$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+            if [ "$ACTUAL_CERT" != "$NORM_EXPECTED" ]; then
+              echo "ERROR: Signing cert mismatch! Actual=$ACTUAL_CERT Expected=$NORM_EXPECTED"
+              exit 1
+            fi
+            echo "Signing certificate verified against ANDROID_SIGNING_CERT_SHA256."
+          else
+            echo "WARNING: ANDROID_SIGNING_CERT_SHA256 secret not set yet. Record $ACTUAL_CERT after first approved build."
+          fi
+
           SHA256=$(sha256sum MatchVerse-arm64.apk | awk '{print $1}')
-          echo "Verified versionCode=$VERSION_CODE SHA-256=$SHA256"
+          PERM_URL="https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/latest/download/MatchVerse-arm64.apk"
+          echo "Verified version=$VERSION_NAME code=$VERSION_CODE SHA-256=$SHA256"
 
           gh release create "$TAG" MatchVerse-arm64.apk \
             --title "MatchVerse $TAG" \
-            --notes "$NOTES"$'\n\n'"versionCode: $VERSION_CODE"$'\n'"SHA-256: \`$SHA256\`"$'\n\n'"Permanent URL: https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/latest/download/MatchVerse-arm64.apk" \
+            --notes "$NOTES"$'\n\n'"versionCode: $VERSION_CODE"$'\n'"SHA-256: \`$SHA256\`"$'\n'"Cert SHA-256: \`$ACTUAL_CERT\`"$'\n\n'"Permanent URL: $PERM_URL" \
             --latest
+
+          # Register draft release metadata via authenticated admin API (idempotent on 409)
+          if [ -n "$ADMIN_API_URL" ] && [ -n "$ADMIN_TOKEN" ]; then
+            MIN_CODE="${MIN_CODE_INPUT:-15}"
+            if [ "$MIN_CODE" -gt "$VERSION_CODE" ]; then MIN_CODE="$VERSION_CODE"; fi
+            PAYLOAD=$(node -e "console.log(JSON.stringify({version:process.argv[1],code:Number(process.argv[2]),minimum:Number(process.argv[3]),url:process.argv[4],sha256:process.argv[5],notes:process.argv[6]}))" \
+              "$VERSION_NAME" "$VERSION_CODE" "$MIN_CODE" "$PERM_URL" "$SHA256" "$NOTES")
+            HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
+              -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases" \
+              -H "Authorization: Bearer $ADMIN_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD")
+            echo "Release API status: $HTTP_CODE"
+            if [ "$HTTP_CODE" != "201" ] && [ "$HTTP_CODE" != "409" ]; then
+              cat /tmp/rel_resp.txt
+              exit 1
+            fi
+          else
+            echo "Skipping mv_releases auto-registration (MATCHVERSE_API_URL / ADMIN_RELEASE_TOKEN not configured)."
+          fi
