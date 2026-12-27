@@ -37,7 +37,7 @@ function LoginView() {
     setSubmitting(true);
     try {
       if(otp&&!sent){
- const result=await getSupabaseClient().auth.signInWithOtp({email:email.trim().toLowerCase(),options:{shouldCreateUser:false}});
+ const result=await getSupabaseClient().auth.signInWithOtp({email:email.trim().toLowerCase(),options:{shouldCreateUser:false,emailRedirectTo:window.location.origin}});
  if(result.error)setError(result.error.message);else requested(true);
  return;
  }
