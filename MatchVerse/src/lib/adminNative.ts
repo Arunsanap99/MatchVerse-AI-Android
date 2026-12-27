@@ -161,6 +161,9 @@ export async function execute(action: Action, fields: Record<string, string>) {
       [
         'minutes',
         'intervalMinutes',
+        'hour_ist',
+        'minute_ist',
+        'interval_minutes',
         'priority',
         'duration',
         'gap_threshold',
@@ -340,8 +343,70 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     }
   }
   if (key === 'live' || key === 'automation') {
-    const [c, logs] = await Promise.all([request('scans/control'), request('scans')]);
+    const [c, logs, cronData] = await Promise.all([
+      request('scans/control'),
+      request('scans'),
+      key === 'automation' ? request('cron').catch(() => null) : Promise.resolve(null),
+    ]);
     const running = ['running', 'queued', 'verifying'].includes(c.phase);
+    if (key === 'automation') {
+      if (cronData && Array.isArray(cronData.schedules) && cronData.schedules.length > 0) {
+        for (const cs of cronData.schedules) {
+          const timing =
+            cs.schedule_kind === 'daily_ist'
+              ? `${String(cs.hour_ist ?? 0).padStart(2, '0')}:${String(cs.minute_ist ?? 0).padStart(2, '0')} IST`
+              : `Every ${cs.interval_minutes ?? 180} min`;
+          const nextIst = cs.next_run_at
+            ? new Date(cs.next_run_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true })
+            : 'N/A';
+          const infoLines = [
+            `${cs.enabled ? 'Enabled' : 'Disabled'} · ${timing} · Next: ${nextIst}`,
+            `Status: ${cs.last_status}${cs.last_run_at ? ' · Last: ' + when(cs.last_run_at) : ''}`,
+            cs.last_summary || cs.description || '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          const actions: Action[] = [];
+          if (cs.last_status !== 'running') {
+            actions.push(btn('Run Now', `cron/${cs.id}/run`, 'POST'));
+          }
+          actions.push(btn(cs.enabled ? 'Disable' : 'Enable', `cron/${cs.id}`, 'PATCH', { enabled: !cs.enabled }));
+          if (cs.schedule_kind === 'daily_ist') {
+            actions.push(
+              btn(
+                'Edit Time (IST)',
+                `cron/${cs.id}`,
+                'PATCH',
+                { schedule_kind: 'daily_ist', hour_ist: cs.hour_ist ?? 6, minute_ist: cs.minute_ist ?? 0 },
+                ['hour_ist', 'minute_ist'],
+              ),
+            );
+          } else {
+            actions.push(
+              btn(
+                'Edit Interval',
+                `cron/${cs.id}`,
+                'PATCH',
+                { schedule_kind: 'interval', interval_minutes: cs.interval_minutes ?? 180 },
+                ['interval_minutes'],
+              ),
+            );
+          }
+          add(`Cron: ${cs.name}`, infoLines, ...actions);
+        }
+        for (const ex of (cronData.executions || []).slice(0, 10)) {
+          add(
+            `Run: ${ex.schedule_id} (${ex.trigger_type})`,
+            `${ex.status} · ${when(ex.started_at)} · proc ${ex.jobs_processed} / ins ${ex.jobs_inserted} / upd ${ex.jobs_updated} / exp ${ex.jobs_expired}${ex.error_count ? ' · err ' + ex.error_count : ''}\n${ex.summary || ex.error_message || ''}`.trim(),
+          );
+        }
+      } else {
+        add(
+          'Centralized Cron Scheduler (IST)',
+          'Apply migration 0014_cron_schedules.sql in Supabase SQL Editor to activate 6 AM / 7 AM / 11 PM IST & 3h retry schedules.',
+        );
+      }
+    }
     add(
       'Schedule',
       c.enabled ? 'Every ' + c.minutes + ' min · Next: ' + when(c.next_at) : 'Schedule disabled',
