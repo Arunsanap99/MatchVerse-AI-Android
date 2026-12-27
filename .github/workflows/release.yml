@@ -134,7 +134,43 @@ jobs:
             if [ -n "$BUILD_ID" ]; then
               echo "::error::Failed EAS build ID: $BUILD_ID"
               echo "=== EAS BUILD DETAILS ($BUILD_ID) ==="
-              npx eas-cli@latest build:view "$BUILD_ID" --json 2>&1 || true
+              npx eas-cli@latest build:view "$BUILD_ID" --json > build-view.json 2> build-view-err.log || true
+              cat build-view.json || true
+              if [ -s build-view-err.log ]; then cat build-view-err.log; fi
+              echo "=== DECODED EAS FAILURE LOG ==="
+              node -e "
+                const fs = require('fs'), zlib = require('zlib');
+                try {
+                  const raw = fs.readFileSync('build-view.json', 'utf8');
+                  const data = JSON.parse(raw);
+                  const url = data?.logFileUrls?.[0];
+                  if (!url) { console.log('No logFileUrls found in build-view.json'); process.exit(0); }
+                  fetch(url).then(async (res) => {
+                    const buf = Buffer.from(await res.arrayBuffer());
+                    let txt;
+                    try { txt = zlib.brotliDecompressSync(buf).toString('utf8'); }
+                    catch { try { txt = zlib.gunzipSync(buf).toString('utf8'); } catch { txt = buf.toString('utf8'); } }
+                    const lines = txt.split(/\r?\n/).filter(Boolean).map((l) => {
+                      try { const j = JSON.parse(l); return '[' + (j.phase || '') + '] ' + (j.msg || ''); }
+                      catch { return l; }
+                    });
+                    const interesting = lines.filter((l) =>
+                      /\[RUN_GRADLEW\]|\[CONFIGURE_EXPO_UPDATES\]|\[PREBUILD\]|\[EAGER_BUNDLE\]|\[FAIL_BUILD\]/.test(l)
+                    );
+                    const gradlewErrors = lines.filter((l) =>
+                      /FAILURE:|What went wrong:|BUILD FAILED|Exception:|Error:|was not found|Could not resolve/i.test(l)
+                    );
+                    if (gradlewErrors.length) {
+                      console.log('--- MATCHED ERRORS ---');
+                      console.log(gradlewErrors.slice(-60).join('\n'));
+                    }
+                    console.log('--- TAIL OF KEY PHASES ---');
+                    console.log((interesting.length ? interesting : lines).slice(-80).join('\n'));
+                  }).catch((e) => console.log('Failed to download EAS log:', e.message));
+                } catch (e) {
+                  console.log('Failed to parse build-view.json:', e.message);
+                }
+              " || true
             fi
             exit "$EXIT_CODE"
           fi
@@ -225,4 +261,4 @@ jobs:
           fi
       - name: Clean up temporary files
         if: always()
-        run: rm -f google-services.json build.json eas-stderr.log certs.txt MatchVerse-arm64.apk
+        run: rm -f google-services.json build.json eas-stderr.log build-view.json build-view-err.log certs.txt MatchVerse-arm64.apk
