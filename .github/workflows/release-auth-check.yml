@@ -1,0 +1,32 @@
+﻿name: Release Auth Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  auth-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify ADMIN_RELEASE_TOKEN against Render (read-only)
+        env:
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ADMIN_API_URL" ] || [ -z "$ADMIN_TOKEN" ]; then
+            echo "::error::Missing MATCHVERSE_API_URL or ADMIN_RELEASE_TOKEN"
+            exit 1
+          fi
+          HTTP_CODE=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" \
+            "${ADMIN_API_URL%/}/api/v1/admin/releases/auth-check")
+          echo "HTTP_STATUS=$HTTP_CODE"
+          cat /tmp/resp.txt
+          echo ""
+          rm -f /tmp/resp.txt
+          if [ "$HTTP_CODE" != "200" ]; then
+            exit 1
+          fi
