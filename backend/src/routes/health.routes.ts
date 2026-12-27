@@ -1,4 +1,5 @@
 import {browserCheck} from '../services/ingestion/renderCheck.js';
+import {BOARDS_VERSION} from '../services/ingestion/urlVerifier.js';
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
@@ -18,6 +19,7 @@ healthRouter.get('/', (_req, res) => {
     phase: '0043',
     browserCheck,
     revision: process.env.RENDER_GIT_COMMIT?.match(/^[a-f0-9]{40}$/i)?.[0].slice(0, 8) ?? null,
+    boardsVersion: BOARDS_VERSION,
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
     supabaseHost,

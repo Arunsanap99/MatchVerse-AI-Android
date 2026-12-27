@@ -234,22 +234,67 @@ export const boards = [
   ['rippling', 'aalyria-careers', 'Aalyria'],
   ['rippling', 'accelerant', 'Accelerant'],
   ['rippling', 'absencesoft', 'AbsenceSoft'],
+  // --- Verified ATS coverage expansion (live HTTP 200 + job data verified) ---
+  ['workday', 'capitalone:wd12:Capital_One', 'Capital One'],
+  ['workday', 'disney:wd5:disneycareer', 'Disney'],
+  ['workable', 'fortanix', 'Fortanix'],
+  ['workable', 'youtrip', 'YouTrip'],
+  ['workable', 'zenara-health', 'Zenara Health'],
+  ['workable', 'mercari', 'Mercari'],
+  ['teamtailor', 'imaginarycloud', 'Imaginary Cloud'],
+  ['teamtailor', 'polestar', 'Polestar'],
+  ['teamtailor', 'storytel', 'Storytel'],
+  ['teamtailor', 'starship', 'Starship'],
+  ['breezy', 'ninjaholdings', 'NinjaHoldings'],
+  ['breezy', 'adquick', 'AdQuick'],
+  ['breezy', 'serious-development', 'Serious Development'],
+  ['breezy', 'euler', 'Euler'],
+  ['breezy', 'strive', 'Strive'],
+  ['recruitee', 'chaos', 'Chaos'],
+  ['recruitee', 'enersee', 'Enersee'],
+  ['recruitee', 'miaplatform', 'Mia-Platform'],
+  ['recruitee', 'aikidosecurity', 'Aikido Security'],
+  ['recruitee', 'toku', 'Toku'],
+  ['recruitee', 'holepunch', 'Holepunch'],
+  ['recruitee', 'prismic', 'Prismic'],
+  ['pinpoint', 'oaknorth', 'OakNorth'],
+  ['pinpoint', 'cazoo', 'Cazoo'],
+  // --- Phase 2 verified India & remote tech boards ---
+  ['ashby', 'level-ai', 'Level AI'],
+  ['ashby', 'smallest', 'Smallest AI'],
+  ['ashby', 'overview', 'Overview Corporation'],
+  ['workable', 'astrome-technologies', 'Astrome Technologies'],
+  ['workable', 'accurant', 'Accurant International'],
+  ['workable', 'weatherbug', 'WeatherBug'],
+  ['workable', 'ajaia', 'AJAIA'],
 ] as const;
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
   smartrecruiters: ['jobs.smartrecruiters.com'],
   lever: ['jobs.lever.co'],
   ashby: ['jobs.ashbyhq.com'],
-  bamboohr: ['kiln.bamboohr.com'],
+  bamboohr: boards.filter(([type])=>type==='bamboohr').map(([,slug])=>slug+'.bamboohr.com'),
   jazzhr: boards.filter(([type])=>type==='jazzhr').map(([,slug])=>slug+'.applytojob.com'),
   greenhouse: ['job-boards.eu.greenhouse.io', 'job-boards.greenhouse.io', 'boards.greenhouse.io'],
-  recruitee: ['careers.bunq.com', 'bunq.recruitee.com', '11bitstudios.recruitee.com', 'amilia.recruitee.com', 'anchr.recruitee.com', 'academyofdigitalindustries.recruitee.com', '12build.recruitee.com'],
+  recruitee: [
+    'careers.bunq.com',
+    'careers.chaos.com',
+    'careers.toku.co',
+    ...boards.filter(([type])=>type==='recruitee').map(([,slug])=>slug+'.recruitee.com'),
+  ],
   rippling: ['ats.rippling.com'],
-  personio: ['personio.jobs.personio.de'],
-  workday: ['salesforce.wd12.myworkdayjobs.com'],
-  breezy: ['breezy.breezy.hr'],
-  pinpoint: ['atombank.pinpointhq.com', 'lendable.pinpointhq.com', 'kpmg.pinpointhq.com'],
-  teamtailor: ['career.teamtailor.com'],
+  personio: boards.filter(([type])=>type==='personio').map(([,slug])=>slug+'.jobs.personio.de'),
+  workday: boards.filter(([type])=>type==='workday').map(([,slug])=>{
+    const [company,wd]=slug.split(':');
+    return `${company}.${wd}.myworkdayjobs.com`;
+  }),
+  breezy: boards.filter(([type])=>type==='breezy').map(([,slug])=>slug+'.breezy.hr'),
+  pinpoint: boards.filter(([type])=>type==='pinpoint').map(([,slug])=>slug+'.pinpointhq.com'),
+  teamtailor: [
+    'teamtailor.imaginarycloud.com',
+    'jobs.storytel.com',
+    ...boards.filter(([type])=>type==='teamtailor').map(([,slug])=>slug.includes('.')?slug:slug+'.teamtailor.com'),
+  ],
   manatal: ['www.careers-page.com'],
 };
 const norm = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -323,7 +368,13 @@ export function boardFor(source: string, company: string, url: string) {
               : type === 'personio'
                 ? /^\/job\/[0-9]+$/.test(u.pathname)
                 : type === 'workday'
-                  ? /^\/External_Career_Site\/job\/.+/.test(u.pathname)
+                  ? (() => {
+                      const [company, wd, site] = slug.split(':');
+                      return (
+                        u.hostname === `${company}.${wd}.myworkdayjobs.com` &&
+                        new RegExp(`^/${site}/job/.+`).test(u.pathname)
+                      );
+                    })()
                   : type === 'breezy'
                     ? /^\/p\/[a-f0-9]+-[a-z0-9-]+$/i.test(u.pathname)
                     : type === 'pinpoint'
@@ -378,6 +429,18 @@ const ATS_DIRECT_HOSTS = new Set([
 ]);
 
 export function isApprovedPublicFeedUrl(source: string, url: string): boolean {
+  if (source === 'turbohire') {
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+      const host = u.hostname.toLowerCase();
+      if (!host.endsWith('.turbohire.co') || host === 'turbohire.co') return false;
+      if (/(^|\.)(localhost|local|internal)$/i.test(host)) return false;
+      return /^\/job\/publicjobs\/[A-Za-z0-9%._-]+$/.test(u.pathname) || u.pathname === '/dashboardv2';
+    } catch {
+      return false;
+    }
+  }
   if (source === 'hiredoor') {
     try {
       const u = new URL(url);
