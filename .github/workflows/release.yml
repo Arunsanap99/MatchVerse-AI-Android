@@ -25,13 +25,13 @@ on:
         required: false
         type: string
       notify:
-        description: "For register-existing: send push notifications after activation (default false)"
+        description: "Send push notifications to eligible outdated users after activation (default true for automatic releases; choose false for silent rollout)"
         required: false
         type: choice
-        default: "false"
+        default: "true"
         options:
-          - "false"
           - "true"
+          - "false"
 
 permissions:
   contents: read
@@ -504,6 +504,7 @@ jobs:
           RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
           ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+          NOTIFY: ${{ inputs.notify }}
         run: |
           set -euo pipefail
           PERM_URL="https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/latest/download/MatchVerse-arm64.apk"
@@ -520,10 +521,12 @@ jobs:
             APK_BYTES=$(stat -c%s MatchVerse-arm64.apk)
             PAYLOAD=$(node -e "console.log(JSON.stringify({version:process.argv[1],code:Number(process.argv[2]),minimum:Number(process.argv[3]),url:process.argv[4],sha256:process.argv[5],notes:process.argv[6],sizeBytes:Number(process.argv[7]),runtimeVersion:process.argv[8]}))" \
               "$VERSION_NAME" "$VERSION_CODE" "$MIN_CODE" "$IMMUTABLE_URL" "$SHA256" "$NOTES" "$APK_BYTES" "$RUNTIME_VERSION")
+            NOTIFY_QS="true"
+            if [ "${NOTIFY:-true}" = "false" ]; then NOTIFY_QS="false"; fi
             OK=0
             for attempt in 1 2 3; do
               HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
-                -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/publish" \
+                -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/publish?notify=$NOTIFY_QS" \
                 -H "Authorization: Bearer $ADMIN_TOKEN" \
                 -H "Content-Type: application/json" \
                 -d "$PAYLOAD" || echo "000")
