@@ -1,26 +1,30 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet, AppState, ActivityIndicator } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { Activity, Database, CalendarClock, Terminal, Play, RefreshCw } from 'lucide-react-native';
 import { Text } from './Typography';
-import { request, type Data } from '@/lib/adminNative';
+import { invalidateAdminReads, request, type Data } from '@/lib/adminNative';
 
-export function ScanSummary({ sources }: { sources: boolean }) {
+export function ScanSummary({ sources, revision }: { sources: boolean; revision?: number }) {
   const [scan, set] = useState<Data>();
   const [error, failed] = useState(false);
   const [triggering, setTriggering] = useState(false);
 
+  const sequence = useRef(0);
   const read = useCallback(async () => {
+    const id=++sequence.current;
     try {
       const value = await request('scans/control');
+      if (id!==sequence.current) return;
       set(value);
       failed(false);
     } catch {
-      failed(true);
+      if (id===sequence.current) failed(true);
     }
   }, []);
 
   useFocusEffect(useCallback(() => {
+    if (revision) invalidateAdminReads('scans/control');
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -30,10 +34,11 @@ export function ScanSummary({ sources }: { sources: boolean }) {
     }
     timer = setTimeout(poll, 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [read]));
+  }, [read, revision]));
 
+  const inProgress = ['running','queued','verifying'].includes(String(scan?.phase));
   const handleScanNow = async () => {
-    if (triggering) return;
+    if (triggering || inProgress) return;
     setTriggering(true);
     try {
       await request('scans/start', 'POST', {});
@@ -56,10 +61,10 @@ export function ScanSummary({ sources }: { sources: boolean }) {
             ? scan.workerKind === 'windows' ? 'Windows worker connected' : 'Render worker connected'
             : scan ? 'Worker idle (no active lease)' : 'Checking worker...'}</Text>
         </View>
-        <Pressable accessibilityLabel="Refresh scan status" accessibilityRole="button" onPress={() => void read()} style={s.refreshBtn}>
+        <Pressable accessibilityLabel="Refresh scan status" accessibilityRole="button" onPress={() => {invalidateAdminReads('scans/control');void read();}} style={s.refreshBtn}>
           <RefreshCw size={14} color="#174eb8" />
         </Pressable>
-        <Text style={s.badge}>{error ? 'OFFLINE' : String(scan?.phase || 'idle').toUpperCase()+(scan?.verification_warnings?' / WARN':'')}</Text>
+        <Text style={[s.badge,(error||scan?.phase==='partial'||!!scan?.verification_warnings)&&{color:'#92400e',backgroundColor:'#fef3c7'}]}>{error ? 'OFFLINE' : String(scan?.phase || 'sync').toUpperCase()+(scan?.verification_warnings?' / WARN':'')}</Text>
       </View>
       {scan && !error && (
         <>
@@ -73,11 +78,11 @@ export function ScanSummary({ sources }: { sources: boolean }) {
         </>
       )}
       <View style={s.actionsGrid}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Scan Now" onPress={() => void handleScanNow()}
+        <Pressable accessibilityRole="button" disabled={triggering||inProgress} accessibilityLabel="Scan Now" onPress={() => void handleScanNow()}
           android_ripple={{ color: '#1d4ed8' }}
           style={[s.actionBtn, s.primaryBtn]}>
           {triggering ? <ActivityIndicator size="small" color="white" /> : <Play size={14} color="white" />}
-          <Text style={s.primaryText}>{triggering ? 'Starting...' : 'Scan Now'}</Text>
+          <Text style={s.primaryText}>{triggering ? 'Starting...' : inProgress?'In progress':'Scan Now'}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Terminal" onPress={() => router.push('/admin/live' as never)}
           android_ripple={{ color: '#dbeafe' }}

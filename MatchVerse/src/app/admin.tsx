@@ -13,7 +13,7 @@ import {
   Share,
   StyleSheet,
   View,
-  useWindowDimensions,
+
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
@@ -119,7 +119,10 @@ export default function NativeAdmin() {
   );
 }
 function Panel({ section }: { section?: Section }) {
-  const { width } = useWindowDimensions();
+  const [expanded, expand] = useState('');
+  const [details, showDetails] = useState(false);
+  const [scanRevision, updateScan] = useState(0);
+  const [actionRow, showActions] = useState('');
   const [query, search] = useState(''),
     [term, apply] = useState(''),
     [page, go] = useState(0),
@@ -149,11 +152,12 @@ function Panel({ section }: { section?: Section }) {
           ? await loadSection(section, page, term, days, filter)
           : { access: await request('permissions'), rows: [], more: false };
         if (!section) {
-          if (visible(result.access.permissions, 'overview')) request('overview')
+          if (!visible(result.access.permissions,'overview')) setOverview(null);
+          else request('overview')
             .then((o) => {
               if (n === serial.current) setOverview(o);
             })
-            .catch(() => { if (n === serial.current) setOverview(null); });
+            .catch(() => { if (n === serial.current) fail('Could not refresh statistics. Pull down to retry.'); });
         }
         if (n === serial.current) {
           set(result);
@@ -161,7 +165,7 @@ function Panel({ section }: { section?: Section }) {
         }
       } catch (e) {
         if (n === serial.current) {
-          if (!quiet) set(undefined);
+          if (!quiet) { set(undefined);setOverview(null); }
           fail(e instanceof Error ? e.message : 'Could not load data');
         }
       } finally {
@@ -172,18 +176,14 @@ function Panel({ section }: { section?: Section }) {
   );
   useFocusEffect(useCallback(() => {
     const initial=setTimeout(()=>void refresh(),0);
-    const timer =
-      !section || section === 'live' || section === 'overview' || section === 'automation'
-        ? setInterval(
-            () => {
-              if (!lock.current && AppState.currentState === 'active') void refresh(true);
-            },
-            section === 'live' || section === 'automation' ? 15000 : 45000,
-          )
-        : null;
+    const timer = setInterval(() => {
+      if (lock.current || AppState.currentState !== 'active') return;
+      if (section==='sources') invalidateAdminReads('sources','catalog');
+      void refresh(true);
+    }, section==='live'||section==='automation' ? 15000 : 45000);
     return () => {
       clearTimeout(initial);
-      if (timer) clearInterval(timer);
+      clearInterval(timer);
       serial.current++;
     };
   }, [refresh, section]));
@@ -198,8 +198,7 @@ function Panel({ section }: { section?: Section }) {
   }, [error, refresh]));
 
   useFocusEffect(useCallback(() => {
-    if (!isSupabaseConfigured) return;
-    const sb=getSupabaseClient();
+    const sb=isSupabaseConfigured ? getSupabaseClient() : null;
     let pending: ReturnType<typeof setTimeout> | undefined;
     let current=true;
     const invalidate=(...keys:string[])=>{
@@ -207,25 +206,32 @@ function Panel({ section }: { section?: Section }) {
       if (pending || !current) return;
       pending=setTimeout(()=>{
         pending=undefined;
-        if (current && !lock.current && AppState.currentState==='active') void refresh(true);
+        if (current && !lock.current && AppState.currentState==='active') {
+          void refresh(true);
+        }
       },500);
     };
-    const channel=sb.channel('mv-admin-realtime-'+(section||'hub'));
-    const listen=(table:string,...paths:string[])=>channel.on('postgres_changes',{event:'*',schema:'public',table},()=>invalidate(...paths));
-    if (!section || ['live','automation','overview','reports','health','sources'].includes(section)) {
-      listen('scan_control','scans/control','cron','overview');
-      listen('scan_runs','scans','catalog','sources','reports','overview');
+    const channel=sb?.channel('mv-admin-realtime-'+(section||'hub'));
+    let subscribedTables=0;
+    const listen=(table:string,...paths:string[])=>{
+      subscribedTables++;
+      channel?.on('postgres_changes',{event:'*',schema:'public',table},()=>invalidate(...paths));
+    };
+    if (!section || ['overview','reports'].includes(section)) {
+      listen('job_applications','overview','reports');
+      listen('application_events','overview','reports');
     }
-    if (!section || ['jobs','overview','reports'].includes(section)) listen('jobs','overview','jobs','reports');
-    if (!section || ['tickets','overview','reports'].includes(section)) listen('support_tickets','support','overview','reports');
-    if (!section || ['users','overview','reports'].includes(section)) listen('profiles','users','overview','reports');
+    if (!section || ['tickets','overview','reports'].includes(section)) {
+      listen('support_tickets','support','overview','reports');
+      listen('support_replies','support','overview','reports');
+    }
     if (section && ['promotions','coupons','subscriptions','settings'].includes(section)) listen('mv_config_signal','configuration');
+    if (section==='notifications') listen('notifications','content','delivery');
     if (!section || ['promotions','notifications','content','overview'].includes(section)) listen('promotions','content','overview');
-    if (!section || ['subscriptions','coupons','payments','overview'].includes(section)) listen('billing_items','billing','overview');
-    if (!section || ['automation','live','health','overview'].includes(section)) listen('cron_schedules','cron','overview');
-    channel.subscribe(status=>{if(current)setRtLive(status==='SUBSCRIBED')});
-    const foreground=AppState.addEventListener('change',state=>{if(state==='active')invalidate('overview','scans/control')});
-    return ()=>{current=false;clearTimeout(pending);foreground.remove();void sb.removeChannel(channel)};
+    if (!section || ['subscriptions','coupons','payments','overview'].includes(section)) listen('billing_items','billing','transactions','overview');
+    if(subscribedTables) channel?.subscribe(status=>{if(current)setRtLive(status==='SUBSCRIBED')});
+    const foreground=AppState.addEventListener('change',state=>{if(state==='active'){if(!section)updateScan(v=>v+1);clearAdminReads();invalidate('overview','scans/control')}});
+    return ()=>{current=false;clearTimeout(pending);foreground.remove();if(channel)void sb?.removeChannel(channel)};
   },[section,refresh]));
   const refreshScans = useCallback(() => void refresh(true), [refresh]);
   const remote = section === 'users' || section === 'jobs';
@@ -339,7 +345,7 @@ function Panel({ section }: { section?: Section }) {
             },
             true,
           )}
-        <Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); void refresh(); }}>
+        <Pressable accessibilityLabel="Refresh" accessibilityRole="button" style={s.button} onPress={() => { clearAdminReads(); updateScan(v=>v+1); void refresh(); }}>
           <RefreshCw size={19} color="#2563eb" />
         </Pressable>
       </View>}
@@ -390,7 +396,7 @@ function Panel({ section }: { section?: Section }) {
               </Text>
             )}
           </View>
-          {overview && (
+          {overview && data && visible(data.access.permissions,'overview') && (
             <View style={{ gap: 8, marginTop: 8 }}>
               {[
                 [
@@ -427,6 +433,11 @@ function Panel({ section }: { section?: Section }) {
                   })}
                 </View>
               ))}
+              <Pressable accessibilityRole="button" accessibilityState={{expanded:details}} onPress={()=>showDetails(v=>!v)} style={s.detailToggle}>
+                <Text style={{color:'#b2f5ec',fontSize:13,fontWeight:'600'}}>{details?'Hide details':'More statistics'}</Text>
+                <ChevronRight size={16} color="#b2f5ec" style={{transform:[{rotate:details?'270deg':'90deg'}]}} />
+              </Pressable>
+              {details && <>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
                 {[
                   ['Today', overview.jobsToday],
@@ -465,10 +476,11 @@ function Panel({ section }: { section?: Section }) {
                     ? `Last scan: ${new Date(overview.lastScanAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: true })}`
                     : 'No scans recorded yet'}
               </Text>
+              </>}
             </View>
           )}
         </View>}
-        {!query && data && visible(data.access.permissions, 'scans') && <ScanSummary sources={visible(data.access.permissions, 'sources')} />}
+        {!query && data && visible(data.access.permissions, 'scans') && <ScanSummary revision={scanRevision} sources={visible(data.access.permissions, 'sources')} />}
         {common}
         {data && !!query.trim() && !sections.some((t) => visible(data.access.permissions, t[2]) && t[1].toLowerCase().includes(query.trim().toLowerCase())) ? <Text style={s.note}>No matching admin tools.</Text> : null}
         {data &&
@@ -480,44 +492,28 @@ function Panel({ section }: { section?: Section }) {
                 t[1].toLowerCase().includes(query.trim().toLowerCase()),
             );
             if (!list.length) return null;
-            const cols = width > 680 ? 3 : width < 340 ? 1 : 2;
-            const gridRows: typeof list[] = [];
-            for (let i = 0; i < list.length; i += cols) gridRows.push(list.slice(i, i + cols));
+            const searching=!!query.trim();
+            const openGroup=expanded===group || searching;
+            const Icon=icons[list[0][0]];
             return (
-              <View key={group} style={{ gap: 10 }}>
-                <Text style={s.sectionGroupTitle}>{group}</Text>
-                <View style={{ gap: 10 }}>
-                  {gridRows.map((rowItems, rIdx) => (
-                    <View key={rIdx} style={{ flexDirection: 'row', gap: 10 }}>
-                      {rowItems.map(([key, label]) => {
-                        const Icon = icons[key];
-                        return (
-                          <Pressable
-                            key={key}
-                            accessibilityRole="button"
-                            accessibilityLabel={label}
-                            android_ripple={{ color: '#e0f2fe' }}
-                            style={[s.tile, { flex: 1 }]}
-                            onPress={() => router.push(('/admin/' + key) as never)}
-                          >
-                            <View style={[s.glyph, group === 'Recruitment' && { backgroundColor: '#daf7f0' }]}>
-                              <Icon size={18} color={group === 'Recruitment' ? '#077669' : '#225bb8'} />
-                            </View>
-                            <View style={{ flex: 1, gap: 2 }}>
-                              <Text style={{ color: '#0f172a', fontWeight: '700', fontSize: 13 }} numberOfLines={2}>
-                                {label}
-                              </Text>
-                            </View>
-                            <ChevronRight size={14} color="#94a3b8" />
-                          </Pressable>
-                        );
-                      })}
-                      {Array.from({ length: cols - rowItems.length }).map((_, padIdx) => (
-                        <View key={`pad-${padIdx}`} style={{ flex: 1 }} />
-                      ))}
-                    </View>
-                  ))}
-                </View>
+              <View key={group} style={s.group}>
+                {!searching && <Pressable accessibilityRole="button" accessibilityLabel={group}
+                  accessibilityState={{expanded:openGroup}} style={s.groupHead}
+                  onPress={()=>expand(openGroup?'':group)}>
+                  <View style={[s.glyph,openGroup && {backgroundColor:'#daf7f0'}]}>
+                    <Icon size={18} color={openGroup?'#077669':'#225bb8'} />
+                  </View>
+                  <Text style={[s.sectionGroupTitle,{flex:1}]}>{group}</Text>
+                  <ChevronRight size={17} color="#627c98" style={{transform:[{rotate:openGroup?'90deg':'0deg'}]}} />
+                </Pressable>}
+                {openGroup && list.map(([key,label])=>(
+                  <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
+                    android_ripple={{color:'#e0f2fe'}} style={[s.tool,searching&&{paddingLeft:16}]}
+                    onPress={()=>router.push(('/admin/'+key) as never)}>
+                    <Text style={{flex:1,color:'#174b88',fontWeight:'600'}}>{label}</Text>
+                    <ChevronRight size={15} color="#6886a6" />
+                  </Pressable>
+                ))}
               </View>
             );
           })}
@@ -588,7 +584,7 @@ function Panel({ section }: { section?: Section }) {
           </View>
         }
         ListEmptyComponent={!busy && !error ? <Text style={s.note}>No matching records.</Text> : undefined}
-        renderItem={({ item }) => (
+        renderItem={({ item, index }) => (
           <View style={s.card}>
             <Text style={s.title}>{item.title}</Text>
             <Text selectable style={section === 'overview' ? s.number : s.note}>
@@ -607,7 +603,12 @@ function Panel({ section }: { section?: Section }) {
               </View>
             )}
             {!!item.actions.length && (
-              <View style={s.row}>{item.actions.map((a) => button(a.label, () => open(a, item)))}</View>
+              <View style={s.row}>
+                {item.actions.slice(0,actionRow===item.title+index||item.actions.length<=3?undefined:2)
+                  .map(a=>button(a.label,()=>open(a,item)))}
+                {item.actions.length>3 && button(actionRow===item.title+index?'Less':'More actions',
+                  ()=>showActions(v=>v===item.title+index?'':item.title+index))}
+              </View>
             )}
           </View>
         )}
@@ -772,21 +773,13 @@ const s = StyleSheet.create({
   stat: { flex: 1, borderRadius: 14, backgroundColor: '#164579', paddingVertical: 10, paddingHorizontal: 12, gap: 2 },
   sectionGroupTitle: { color: '#0f172a', fontSize: 15, fontWeight: '700', letterSpacing: 0.2 },
   bar: { flexDirection: 'row', padding: 18, gap: 16, alignItems: 'center', backgroundColor: 'white' },
-  list: { padding: 16, paddingBottom: 44, gap: 14 },
+  list: { padding: 16, paddingBottom: 44, gap: 10 },
   row: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 9 },
-  tile: {
-    backgroundColor: 'white',
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    borderRadius: 15,
-    minHeight: 68,
-    borderColor: '#dbeafe',
-    borderWidth: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  hero: { padding: 16, gap: 4, borderRadius: 20, backgroundColor: '#103764' },
+  group: {backgroundColor:'white',borderRadius:16,borderWidth:1,borderColor:'#dfebf6',overflow:'hidden'},
+  groupHead: {flexDirection:'row',alignItems:'center',gap:12,paddingHorizontal:14,minHeight:58},
+  tool: {flexDirection:'row',alignItems:'center',gap:10,minHeight:48,paddingLeft:60,paddingRight:16,borderTopWidth:1,borderTopColor:'#edf3fa'},
+  detailToggle: {flexDirection:'row',justifyContent:'center',alignItems:'center',gap:6,minHeight:40},
+  hero: { padding: 14, paddingBottom: 4, gap: 3, borderRadius: 20, backgroundColor: '#103764' },
   title: { color: '#0f172a', fontSize: 17, fontWeight: '700' },
   number: { fontSize: 24, color: '#2563eb', fontWeight: '700' },
   card: { backgroundColor: 'white', borderRadius: 16, padding: 16, gap: 10 },

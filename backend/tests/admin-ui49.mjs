@@ -17,7 +17,7 @@ export function useLocalSearchParams(){return {section:window.section}}`,
 'react-native-safe-area-context':"export {View as SafeAreaView} from 'react-native'",
   '@/providers/AuthProvider':"export const useAuth=()=>({user:{id:'test'}})",
   '@/lib/adminAccess':"export const isVerifiedAdmin=async()=>true",
-  '@/lib/supabase':"export const getAccessToken=async()=> 'test';export const getSupabaseClient=()=>null,isSupabaseConfigured=false"
+  '@/lib/supabase':"export const getAccessToken=async()=> 'test';export const getSupabaseClient=()=>({channel(){const handlers=window.handlers={};return {on(_,f,cb){handlers[f.table]=cb;return this},subscribe(cb){cb('CLOSED')}}},removeChannel(){}}),isSupabaseConfigured=true"
 };
 const bundle=await build({absWorkingDir:root,write:false,bundle:true,jsx:'automatic',platform:'browser',
  define:{'process.env.NODE_ENV':'"production"','process.env.EXPO_PUBLIC_ADMIN_API':'"https://admin.test"',__DEV__:'false'},
@@ -34,7 +34,7 @@ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listeni
 const browser=await chromium.launch();
 const page=await browser.newPage({viewport:{width:390,height:844}});
 page.setDefaultTimeout(25000);
-const errors=[],writes=[],bad=[],seen=new Set();let simulated=null, registry=[],catalog=[];
+let configReads=0;const errors=[],writes=[],bad=[],seen=new Set();let simulated=null, registry=[],catalog=[];
 page.on('pageerror',err=>{errors.push(err.message.slice(0,100));console.log('UI error',errors.at(-1))});
 const fonts=[400,600,700].map(w=>'@font-face{font-family:MV'+w+';src:url(data:font/ttf;base64,'+readFileSync(resolve(root,'assets/fonts/PlusJakartaSans_'+w+(w===400?'Regular':w===600?'SemiBold':'Bold')+'.ttf')).toString('base64')+')}').join('');
 await page.route('**/*',async route=>{
@@ -42,7 +42,7 @@ await page.route('**/*',async route=>{
  if(u.origin!=='https://admin.test')return route.abort();
  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><style>body,#root{height:100vh;margin:0;display:flex;flex-direction:column}'+fonts+'</style><div id="root"></div>'});
  if(!u.pathname.startsWith('/api/v1/admin/'))return route.abort();
- const path=u.pathname.slice(14);
+ const path=u.pathname.slice(14);if(path==='configuration')configReads++;
  if(req.method()!=='GET'){
   writes.push([path,req.method()]);console.log('simulated',path);
   if(path==='scans/start')simulated={phase:'running',completed:0,total:1,failed:[],stop_requested:false};
@@ -69,7 +69,12 @@ try{
  await page.goto('https://admin.test/');
  await page.addScriptTag({content:bundle.outputFiles[0].text});
  await wait('Job scanning');await wait('Active sources');
- await snap('admin49-home');
+ await snap('admin49-home');await label('Recruitment').click();await wait('Job sources');await label('Recruitment').click();await click('More statistics');await click('Hide details');
+ simulated={phase:'queued',completed:0,total:1,failed:[],stop_requested:false};
+ await label('Refresh scan status').click();await wait('QUEUED');
+ if(!await label('Scan Now').isDisabled())throw Error('Queued scan permits duplicate start');
+ simulated=null;await label('Refresh scan status').click();
+ console.log('simulated queued scan blocks duplicate start');
  await label('Terminal').click();await page.getByText(/^(Scan All Enabled|Emergency Stop)$/).first().waitFor();await snap('admin49-live');
  await page.setViewportSize({width:320,height:850});await snap('admin49-live-320');
  await page.setViewportSize({width:390,height:844});
@@ -91,20 +96,29 @@ try{
  const search=page.getByPlaceholder('Search admin sections...');
  await search.fill('zzzz');await wait('No matching admin tools.');await label('Clear search').click();
  await search.fill('job sources');await label('Job sources').click();
- await wait('127 sources');if(registry.length!==catalog.length)throw Error('Catalog mismatch');const count=v=>v+' source'+(v===1?'':'s');
+ await page.waitForFunction(()=>/\b\d+ sources?\b/.test(document.body.innerText));if(!registry.length||registry.length!==catalog.length)throw Error('Catalog mismatch');const count=v=>v+' source'+(v===1?'':'s');
  const available=registry.filter(r=>catalog.find(x=>x.id===r.id)?.available && r.enabled);
  await click('Operational');await wait(count(catalog.filter(r=>r.classification==='operational').length));
  await click('Ready');await wait(count(available.length));
  await click('Scan interval');await wait('Review');await click('Review');await wait('Confirm');await click('Cancel');await click('Cancel');
  await click('Disabled');await wait(count(registry.filter(r=>!r.enabled).length));
- await click('Blocked');await wait(count(catalog.filter(r=>!r.available).length));await click('All');await wait('127 sources');
+ await click('Blocked');await wait(count(catalog.filter(r=>!r.available).length));await click('All');await wait(count(registry.length));
  await page.getByPlaceholder('Search job sources...').fill('linkedin');await wait('1 source');
  await label('Go back').click();await wait('Job scanning');
  console.log('Navigation, filters, source search and terminal passed');
- for(const [k,title] of await page.evaluate(()=>window.sections)){
+ for(const [k,title,,group] of await page.evaluate(()=>window.sections)){
+  if(!await label(title).isVisible())await label(group).click();
   await label(title).click();await wait(title);
   await page.waitForFunction(()=>document.body.innerText.includes('No matching records.')||document.body.innerText.trim().split('\n').length>2);
   await page.waitForTimeout(2100);
+  if(k==='settings'){
+    const before=configReads;
+    await page.evaluate(()=>{window.handlers.mv_config_signal();window.handlers.mv_config_signal()});
+    await page.waitForTimeout(1250);
+    if(configReads!==before+1)throw Error('Expected one configuration refresh for two signals');
+    console.log('simulated configuration refresh coalesced');
+  }
+  if(await txt('More actions').isVisible()){await click('More actions');await wait('Less');}
   if(k==='jobs'){
     await click('Details');await wait('OK');await click('OK');
     await click('New draft');await wait('Review');await click('Cancel');
@@ -119,6 +133,9 @@ try{
   if(k==='ai'){await review('Edit threshold');await review('New article');await cancel('Toggle semantic tie-break')}
   if(k==='content')await review('Edit company');
   if(k==='notifications')await review('New announcement');
+  if(k==='subscriptions')await review('Draft plan');
+  if(k==='coupons')await review('Draft coupon');
+  if(k==='promotions')await review('Draft offer');
   if(k==='promotions')await review('Create disabled campaign');
   if(k==='coupons'&&await txt('New coupon').isVisible())await review('New coupon');
   if(k==='subscriptions'&&await txt('New plan').isVisible())await review('New plan');

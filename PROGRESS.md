@@ -41,3 +41,10 @@ Checks passed for 76 backend tests, Android TypeScript, lint, release assembly, 
 - Windows task active. Added fallback for evicted Chromium JSON and bounded batch splitting on database statement timeout. Ashby completed 76 pages, 4577 fetched, 50 inserted. Greenhouse reached 89 pages and was still processing at 18:25 IST.
 - HireDoor has no approved feed or browser grant. No direct scrape or insertion. Rechecked 337 saved leads against 25632 published ATS records. Rejected a Malaysian full-time listing for an India apprenticeship after checking the official employer API. Added location and apprenticeship guards and regression test. Zero verified matches on rerun.
 - Greenhouse finished at 18:26 IST with 13353 fetched, 778 inserted, 12567 duplicates, 8 rejected and zero errors. Combined with Ashby, 828 new jobs were inserted. GitHub release commit e99fb7f.
+
+## 27 December 2026 | Admin simplicity and live updates
+
+- Eight expandable groups, direct search, four headline totals, optional statistics and shorter action rows. Existing native routes and permissions remain in place.
+- Focused sections listen for relevant published changes. Foreground fallback refresh runs every 45 seconds, every 15 seconds on Live and Automation, and every 20 seconds for the dashboard scan summary. Jobs, profiles, scan state and cron schedules were absent from the checked Supabase Realtime publication.
+- TypeScript and lint passed. Mobile browser preview opened 21 sections and read 25 endpoints with no errors. Tested at 320, 390 and 430 px. Two simulated configuration events caused one refresh. A queued scan blocked a duplicate start. Start, stop, retry, revalidation and schedule writes were intercepted. No real payment or destructive action.
+- No signed-in owner and candidate pair or connected physical phone. Native authenticated interaction and end-to-end delivery latency remain unverified. APK work paused at user request.
