@@ -145,6 +145,7 @@ test('route files sanitize all 500 JSON responses, validate saved-job UUID, and 
   assert.match(recSrc, /hasExpiredItem/);
   assert.match(recSrc, /escapeLike/);
   assert.match(recSrc, /JOBS_LIST_MAX_ENTRIES/);
+  assert.equal((adminSrc.match(/clearPublicJobsCache\(\)/g) ?? []).length, 3);
   assert.match(candSrc, /router\.post\('\/saved-jobs\/:jobId'[\s\S]{0,120}z\.string\(\)\.uuid\(\)/);
 
   const nginx = fs.readFileSync(path.resolve(import.meta.dirname, '../../admin/nginx.conf'), 'utf8');
