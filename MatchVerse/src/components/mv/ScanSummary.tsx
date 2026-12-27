@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { View, Pressable, StyleSheet, AppState, ActivityIndicator } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { Activity, Database, CalendarClock, Terminal, Play, RefreshCw } from 'lucide-react-native';
 import { Text } from './Typography';
 import { request, type Data } from '@/lib/adminNative';
@@ -20,7 +20,7 @@ export function ScanSummary({ sources }: { sources: boolean }) {
     }
   }, []);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -30,13 +30,13 @@ export function ScanSummary({ sources }: { sources: boolean }) {
     }
     timer = setTimeout(poll, 0);
     return () => { active = false; clearTimeout(timer); };
-  }, [read]);
+  }, [read]));
 
   const handleScanNow = async () => {
     if (triggering) return;
     setTriggering(true);
     try {
-      await request('scans/run', 'POST', {});
+      await request('scans/start', 'POST', {});
       await read();
     } catch {
       failed(true);
@@ -59,7 +59,7 @@ export function ScanSummary({ sources }: { sources: boolean }) {
         <Pressable accessibilityLabel="Refresh scan status" accessibilityRole="button" onPress={() => void read()} style={s.refreshBtn}>
           <RefreshCw size={14} color="#174eb8" />
         </Pressable>
-        <Text style={s.badge}>{error ? 'OFFLINE' : String(scan?.phase || 'idle').toUpperCase()}</Text>
+        <Text style={s.badge}>{error ? 'OFFLINE' : String(scan?.phase || 'idle').toUpperCase()+(scan?.verification_warnings?' / WARN':'')}</Text>
       </View>
       {scan && !error && (
         <>

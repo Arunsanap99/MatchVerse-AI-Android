@@ -65,11 +65,11 @@ export function QrPaymentModal({
 
   useEffect(() => {
     if (!visible || !session?.closeBy || session.status === 'paid') return;
-    setNowSec(Math.floor(Date.now() / 1000));
+    const first=setTimeout(()=>setNowSec(Math.floor(Date.now() / 1000)),0);
     const timer = setInterval(() => {
       setNowSec(Math.floor(Date.now() / 1000));
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {clearTimeout(first);clearInterval(timer)};
   }, [visible, session?.closeBy, session?.status]);
 
   const secondsLeft = session?.closeBy ? session.closeBy - nowSec : 0;

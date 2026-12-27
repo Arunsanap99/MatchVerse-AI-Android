@@ -5,27 +5,27 @@ export const base = (process.env.EXPO_PUBLIC_ADMIN_API || process.env.EXPO_PUBLI
 );
 export const isAdminApiConfigured = /^https:\/\/[a-z\d.-]+(:\d+)?$/i.test(base);
 export const sections = [
-  ['overview', 'Overview', 'overview', 'Insights'],
-  ['reports', 'Reports', 'reports', 'Insights'],
-  ['health', 'System health', 'diagnostics', 'Insights'],
-  ['jobs', 'Jobs', 'jobs', 'Hiring'],
-  ['sources', 'Job sources', 'sources', 'Hiring'],
-  ['live', 'Live scraping', 'scans', 'Hiring'],
-  ['automation', 'Automation', 'scans', 'Hiring'],
-  ['users', 'Users', 'users', 'People'],
-  ['roles', 'Roles & permissions', 'permissions', 'People'],
-  ['tickets', 'Support tickets', 'support', 'People'],
-  ['ai', 'Matchy & ranking', 'intelligence', 'Intelligence'],
-  ['notifications', 'Notifications', 'content', 'Publishing'],
-  ['content', 'Companies & content', 'content', 'Publishing'],
-  ['promotions', 'Promotions', 'content', 'Publishing'],
-  ['updates', 'APK updates', 'releases', 'Publishing'],
-  ['payments', 'Test payments', 'transactions', 'Finance'],
-  ['subscriptions', 'Subscriptions', 'billing', 'Finance'],
-  ['coupons', 'Coupons & offers', 'billing', 'Finance'],
+  ['overview', 'Overview', 'overview', 'Dashboard'],
+  ['reports', 'Reports', 'reports', 'Dashboard'],
+  ['health', 'System health', 'diagnostics', 'System'],
+  ['jobs', 'Jobs', 'jobs', 'Recruitment'],
+  ['sources', 'Job sources', 'sources', 'Recruitment'],
+  ['live', 'Live scraping', 'scans', 'Recruitment'],
+  ['automation', 'Automation', 'scans', 'Recruitment'],
+  ['users', 'Users', 'users', 'User Management'],
+  ['roles', 'Roles & permissions', 'permissions', 'User Management'],
+  ['tickets', 'Support tickets', 'support', 'User Management'],
+  ['ai', 'Matchy & ranking', 'intelligence', 'AI Management'],
+  ['notifications', 'Notifications', 'content', 'Content & Marketing'],
+  ['content', 'Companies & content', 'content', 'Recruitment'],
+  ['promotions', 'Promotions', 'content', 'Content & Marketing'],
+  ['updates', 'APK updates', 'releases', 'App Management'],
+  ['payments', 'Test payments', 'transactions', 'Plans & Monetization'],
+  ['subscriptions', 'Subscriptions', 'billing', 'Plans & Monetization'],
+  ['coupons', 'Coupons & offers', 'billing', 'Plans & Monetization'],
   ['security', 'Security', 'permissions', 'System'],
   ['audit', 'Audit logs', 'events', 'System'],
-  ['settings', 'Settings', 'releases', 'System'],
+  ['settings', 'Settings', 'releases', 'App Management'],
 ] as const;
 export type Section = (typeof sections)[number][0];
 export type Data = Record<string, any>;
@@ -42,6 +42,11 @@ export type Row = { title: string; info: string; actions: Action[]; metric?: num
 const inflightGets = new Map<string, Promise<Data>>();
 const getCache = new Map<string, { data: Data; expiresAt: number }>();
 let cachedSession: string | null = null;
+export function invalidateAdminReads(...paths: string[]) {
+  for (const cache of [getCache, inflightGets]) {
+    for (const key of cache.keys()) if (paths.includes(key.split('?')[0])) cache.delete(key);
+  }
+}
 export function clearAdminReads() {
   getCache.clear();
   inflightGets.clear();
@@ -158,6 +163,20 @@ export function visible(permissions: string[], right: string) {
   return right === 'permissions' || permissions.includes('*') || permissions.includes(right);
 }
 export async function execute(action: Action, fields: Record<string, string>) {
+  if(action.kind==='configuration'){
+    const initial=action.body!;
+    const payload=Object.fromEntries(Object.entries(initial.payload as Data).map(([k,v])=>{
+      const raw=(fields[k]??String(v)).trim();
+      if(typeof v==='number'&&!/^\d+$/.test(raw))throw Error('Use a whole number for '+k);
+      return [k,typeof v==='number'?Number(raw):raw];
+    }));
+    const id=(fields.identifier||initial.identifier).trim().toLowerCase();
+    if(!/^[a-z0-9_-]{1,64}$/.test(id))throw Error('Enter a unique short ID using letters, numbers, - or _');
+    const targets=(fields.targets||'').split(',').map(x=>x.trim()).filter(Boolean);
+    return request(action.route,action.method,{key:initial.key.split(':')[0]+':'+id,version:initial.version,
+      state:'draft',audience:fields.audience,targets,payload,
+      starts_at:new Date(fields.starts_at).toISOString(),ends_at:fields.ends_at?new Date(fields.ends_at).toISOString():null});
+  }
   let body = { ...action.body };
   for (const [key, value] of Object.entries(fields)) {
     if (
@@ -238,14 +257,15 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       });
   }
   if (key === 'users') {
-    const r = await request('users?offset=' + page * 100 + '&q=' + encodeURIComponent(q));
+    const r = await request('users?offset=' + page * 100 + '&role='+filter+'&q=' + encodeURIComponent(q));
     more = r.items.length === 100;
     for (const u of r.items)
       add(
         u.full_name || u.email || 'Account',
-        line(u.email, u.role, when(u.created_at)),
+        line(u.email,u.role,'Joined '+when(u.created_at),'Updated '+when(u.updated_at)),
         ...(u.role === 'candidate'
           ? [
+              ...(owner?[btn('Complimentary access','billing/items','POST',{kind:'grant',enabled:true,name:'Complimentary',user_id:u.id,starts_at:new Date().toISOString()},['ends_at'])]:[]),
               btn('Suspend 30 days', 'users/' + u.id + '/access', 'PATCH', { suspend: true }),
               btn('Restore', 'users/' + u.id + '/access', 'PATCH', { suspend: false }),
             ]
@@ -287,6 +307,7 @@ export async function loadSection(key: Section, page: number, q: string, days: n
           j.source_id,
           applyHost,
         ),
+        btn('Details','jobs/'+j.id+'/details','GET'),
         btn(
           'Edit',
           'content/jobs/' + j.id,
@@ -641,6 +662,53 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         line('INR ' + o.amount / 100, when(o.created_at)),
       );
     for (const e of r.events) add(e.kind, when(e.received_at));
+  }
+  if(owner&&['settings','subscriptions','coupons','promotions'].includes(key)){
+    const kind=key==='settings'?'feature':key==='subscriptions'?'plan':key==='coupons'?'coupon':'offer';
+    const defaults: Record<string,Data>={
+      feature:{access:'free',dailyLimit:0},
+      plan:{name:'',badge:'',description:'',benefits:'',price:0,original:0,cadence:'monthly',trialDays:0,priority:0},
+      coupon:{name:'',plan:'',eligibility:'any',discount:'percent',value:10,minimum:0,total:100,perUser:1},
+      offer:{name:'',description:'',badge:'',plan:'',coupon:'',placement:'plans',priority:0},
+    };
+    const now=new Date().toISOString();
+    const read=await request('configuration').catch(()=>null);
+    if(!read)add('Remote configuration','Unable to load versions. Pull down to retry.');
+    else {
+      const versions:Data[]=read.items.filter((r:Data)=>r.key.startsWith(kind+':'));
+      const create=(label:string,id='',version=0,row?:Data)=>{
+        const payload=row?.payload||defaults[kind];
+        return btn(label,'configuration','POST',{
+          key:kind+':'+id,version,state:'draft',audience:row?.audience||'test',
+          targets:row?.targets||[],payload,starts_at:row?.starts_at||now,ends_at:row?.ends_at||null,
+          identifier:id,...payload,
+        },[...(!id?['identifier']:[]),...Object.keys(payload),'audience','targets','starts_at','ends_at'],'configuration');
+      };
+      if(kind!=='feature')add('Test '+kind+' studio','Save a draft, review it, then publish to test accounts. Amounts in INR paise.',create('Draft '+kind));
+      const keys=kind==='feature'?['matching','matchy','resume','tracker','maintenance'].map(id=>'feature:'+id):Array.from(new Set(versions.map(row=>String(row.key))));
+      for(const k of keys){
+        const history=versions.filter(row=>row.key===k),latest=history[0],id=k.split(':')[1];
+        const title=({matching:'AI job matching',matchy:'Matchy AI',resume:'Resume analysis',tracker:'Job tracker',maintenance:'App maintenance'} as Record<string,string>)[id]||latest?.payload?.name||id;
+        if(!latest){add(title,'Default access is free',create('Configure',id));continue}
+        const copy=(row:Data,state:string,label:string)=>btn(label,'configuration','POST',{
+          key:k,version:latest.version,state,audience:row.audience,targets:row.targets,payload:row.payload,
+          starts_at:state==='published'&&row===latest?row.starts_at:now,
+          ends_at:state==='published'?row.ends_at:null,
+        });
+        const active=history.find(r=>r.state!=='draft'&&Date.parse(r.starts_at)<=Date.now());
+        const expired=latest.ends_at&&Date.parse(latest.ends_at)<=Date.now();
+        const state=latest.state==='published'?(expired?'Expired':Date.parse(latest.starts_at)>Date.now()?'Scheduled':'Published'):latest.state;
+        const preview=Object.entries(latest.payload).map(([field,value])=>field+' '+String(value)).join(' / ');
+        const buttons=[create('Edit draft',id,latest.version,latest)];
+        if(kind!=='feature')buttons.push(create('Duplicate','',0,latest));
+        if(latest.state==='draft'&&!expired)buttons.push(copy(latest,'published','Publish v'+latest.version+' to '+latest.audience));
+        if(active?.state==='published'||latest.state==='published')buttons.push(copy(latest,'paused','Pause'));
+        if(latest.state!=='archived')buttons.push(copy(latest,'archived','Archive'));
+        for(const prior of history.slice(1).filter(r=>r.state==='published'&&(!r.ends_at||Date.parse(r.ends_at)>Date.now())).slice(0,3))
+          buttons.push(copy(prior,'published','Restore v'+prior.version+' to '+prior.audience));
+        add(title,line(id,state,'v'+latest.version,latest.audience,when(latest.created_at))+'\n'+preview+'\n'+line('Starts '+when(latest.starts_at),latest.ends_at&&'Ends '+when(latest.ends_at)),...buttons);
+      }
+    }
   }
   if (key === 'subscriptions' || key === 'coupons') {
     const r = await request('billing?page=' + page);

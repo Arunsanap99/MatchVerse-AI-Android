@@ -1298,6 +1298,7 @@ export async function getHireDoorStatus() {
   return {
     sourceId: SOURCE_ID,
     baseUrl: getBaseUrl(),
+    authorized: process.env.HIREDOOR_AUTOMATION_APPROVED==='true',
     credentialsConfigured: creds.configured,
     accountMasked: creds.configured ? maskEmail(creds.email) : null,
     publishedJobs,
@@ -1309,6 +1310,7 @@ export async function getHireDoorStatus() {
 }
 
 export function startHireDoorScan(options: HireDoorScanOptions = {}): HireDoorScanState {
+  if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
   if (activeRun || scanState.isActive) {
     throw new Error('A HireDoor scan is already running.');
   }
@@ -1360,7 +1362,8 @@ export function startHireDoorDailyScheduler(): ReturnType<typeof setInterval> | 
 
   dailyTimer = setInterval(async () => {
     nextDailyRunAt = new Date(Date.now() + intervalMs).toISOString();
-    if (activeRun || scanState.isActive) {
+    if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
+  if (activeRun || scanState.isActive) {
       log('warn', 'Skipping scheduled HireDoor incremental scan because another scan is active locally.');
       return;
     }
@@ -1412,6 +1415,7 @@ export function stopHireDoorScan(): HireDoorScanState {
 }
 
 export function resumeHireDoorScan(): HireDoorScanState {
+  if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
   if (activeRun || scanState.isActive) {
     throw new Error('A HireDoor scan is already running.');
   }

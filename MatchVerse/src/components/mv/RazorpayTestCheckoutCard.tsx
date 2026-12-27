@@ -87,7 +87,8 @@ export function RazorpayTestCheckoutCard() {
   }, [selectedPlanId]);
 
   useEffect(() => {
-    void loadData();
+    const initial=setTimeout(()=>void loadData(),0);
+    return ()=>clearTimeout(initial);
   }, [loadData]);
 
   const startQrCheckout = useCallback(async () => {
@@ -131,7 +132,7 @@ export function RazorpayTestCheckoutCard() {
     } finally {
       setBusy(false);
     }
-  }, [qrSession?.id, loadData]);
+  }, [qrSession, loadData]);
 
   const regenerateQr = useCallback(async () => {
     if (!qrSession?.id) return;
@@ -149,7 +150,7 @@ export function RazorpayTestCheckoutCard() {
     } finally {
       setBusy(false);
     }
-  }, [qrSession?.id, loadData]);
+  }, [qrSession, loadData]);
 
   const startStandardFallback = useCallback(async () => {
     if (!selectedPlanId) {

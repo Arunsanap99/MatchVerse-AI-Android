@@ -1,3 +1,4 @@
+import {PublishedCards} from '@/providers/ConfigProvider';
 import {UpdateCard} from '@/components/mv/UpdateCard';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Hero } from '@/components/mv/Hero';
@@ -151,6 +152,7 @@ export default function Home() {
           <Text style={ui.muted}>Search jobs, skills and companies</Text>
         </Pressable>
         <Hero signedIn={!!user} />
+        <PublishedCards slot="home" />
         <View style={ui.row}>
           {['Freshers', 'Internships'].map((v, i) => (
             <Pressable

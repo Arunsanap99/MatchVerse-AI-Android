@@ -219,6 +219,7 @@ function Panel({ section }: { section?: Section }) {
     if (!section || ['jobs','overview','reports'].includes(section)) listen('jobs','overview','jobs','reports');
     if (!section || ['tickets','overview','reports'].includes(section)) listen('support_tickets','support','overview','reports');
     if (!section || ['users','overview','reports'].includes(section)) listen('profiles','users','overview','reports');
+    if (section && ['promotions','coupons','subscriptions','settings'].includes(section)) listen('mv_config_signal','configuration');
     if (!section || ['promotions','notifications','content','overview'].includes(section)) listen('promotions','content','overview');
     if (!section || ['subscriptions','coupons','payments','overview'].includes(section)) listen('billing_items','billing','overview');
     if (!section || ['automation','live','health','overview'].includes(section)) listen('cron_schedules','cron','overview');

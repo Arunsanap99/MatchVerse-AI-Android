@@ -1,3 +1,4 @@
+import {readConfig,enforceConfig} from './configuration.js';
 import {assertResume,assertDocument,NOT_RESUME,UNREADABLE} from '../services/matching/resumeValidation.js';
 import {analyzeResume} from '../services/matching/evidence.js';
 import {matchy} from './matchy.js';
@@ -78,6 +79,8 @@ const resumeFileParseSchema = z.object({
 export function createCandidateRouter() {
   const router = Router();
   router.use(createAuthMiddleware());
+  router.get('/configuration',readConfig);
+  router.use(enforceConfig);
   router.use('/matchy',matchy);
 
   const clientFor = (req: Express.Request) => getSupabaseUserClient(req.accessToken!);

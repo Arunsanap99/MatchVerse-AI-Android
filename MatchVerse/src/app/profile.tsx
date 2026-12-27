@@ -1,3 +1,4 @@
+import {PublishedCards} from '@/providers/ConfigProvider';
 import { isVerifiedAdmin } from '@/lib/adminAccess';
 import { Promotion } from '@/components/mv/Promotion';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
@@ -308,6 +309,7 @@ export default function CandidateProfileScreen() {
           </Pressable>
         </View>
         <Promotion slot="profile" />
+        <PublishedCards slot="profile" />
       </ScrollView>
       <BottomNav active="profile" />
     </SafeAreaView>

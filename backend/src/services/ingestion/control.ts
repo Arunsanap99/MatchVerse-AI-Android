@@ -7,6 +7,7 @@ import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
   if (!entry) return 'Unregistered source';
+  if(id==='hiredoor'&&process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')return 'HireDoor authorization required';
   if (entry.integrationStatus === 'restricted_or_partner' || entry.permitsAutomatedFetch === 'no')
     return entry.accessNote || 'Written authorization required from ' + entry.name;
   if (id === 'company_careers_jsonld' && !process.env.APPROVED_EMPLOYER_ORIGINS?.trim())
@@ -51,6 +52,11 @@ type State = {
   total: number;
   current_source: string | null;
 };
+export function scanOutcome(s:Pick<State,'stop_requested'|'completed'|'total'|'failed'|'pending'>,warnings=0){
+  const incomplete=s.completed!==s.total || s.pending.length>0;
+  return {phase:s.stop_requested?'stopped':incomplete||s.failed.length?'partial':'completed',
+    verification_warnings:Math.max(0,warnings)};
+}
 export async function state(): Promise<State> {
   const { data, error } = await db().from('scan_control').select('*').eq('id', 1).single();
   if (error) throw error;
@@ -109,6 +115,7 @@ export async function queue(id?: string, retry = false, scheduled = false) {
     return {
       phase: 'queued',
       total: pending.length,
+      verification_warnings:0,
       completed: 0,
       pending,
       failed: [],
@@ -166,7 +173,7 @@ export async function tick() {
         if (!id && s.total === 1) {
           // A targeted scan should never expire or revalidate unrelated sources.
           await mutate(r => r.worker === worker ? {
-            phase: r.stop_requested ? 'stopped' : r.failed.length ? 'partial' : 'completed',
+            ...scanOutcome(r),
             worker: local ? worker : null, lease_until: local ? next(2) : null, next_at: next(r.minutes),
           } : null);
           return;
@@ -182,16 +189,13 @@ export async function tick() {
           emitScanLog({
             sourceId: 'system',
             sourceName: 'Verifier',
+            level:summary.timedOutOrError||summary.anomalyGuardTriggered?'warn':'info',
             message: `Revalidated ${summary.totalChecked} published jobs | OK: ${summary.liveOk} | Dead: ${summary.expiredDead} | Invalid: ${summary.invalidQuarantined} | Errors: ${summary.timedOutOrError}`,
           });
           const final = await mutate((r) =>
             r.worker === worker
               ? {
-                  phase: r.stop_requested
-                    ? 'stopped'
-                    : r.failed.length || summary.timedOutOrError
-                      ? 'partial'
-                      : 'completed',
+                  ...scanOutcome(r,summary.timedOutOrError+Number(summary.anomalyGuardTriggered)),
                   worker: null,
                   lease_until: null,
                   next_at: next(r.minutes),

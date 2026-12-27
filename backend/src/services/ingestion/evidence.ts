@@ -5,6 +5,7 @@ import {supportedSource} from './runner.js';
 
 export type Evidence = { source_id:string; status:string; finished_at:string|null; jobs_fetched:number; jobs_inserted:number; jobs_updated:number; error_count:number; meta?: {invalidRows?:number; rejectedUrls?:number; excludedExpired?:number} };
 export function classify(s:CatalogSource, stored:Set<string>, run?:Evidence, now=Date.now()) {
+  if(s.id==='hiredoor'&&process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')return 'authorization required';
   if(s.integrationStatus==='restricted_or_partner'||s.permitsAutomatedFetch==='no'||s.permitsAutomatedFetch==='verify'||
     (s.permitsAutomatedFetch==='conditional'&&!s.requiresKey)||
     (s.id==='company_careers_jsonld'&&credentialBlocker(s.id,stored))||

@@ -1,3 +1,4 @@
+import {FeatureGate} from '@/providers/ConfigProvider';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -24,7 +25,8 @@ import { deviceMatches } from '@/lib/deviceMatches';
 import { intent, paths, localReply, languages, type Topic } from '@/lib/matchy';
 
 type Turn = { question: string; reply: string; topic: Topic; source: string; action: string };
-export default function Matchy() {
+export default function GuardedScreen(){return <FeatureGate name="matchy"><Matchy /></FeatureGate>}
+function Matchy() {
   const { user } = useAuth();
   return user ? <Chat key={user.id} uid={user.id} /> : null;
 }

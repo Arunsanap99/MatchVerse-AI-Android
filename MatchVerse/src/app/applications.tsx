@@ -1,3 +1,4 @@
+import {FeatureGate} from '@/providers/ConfigProvider';
 import { Text } from '@/components/mv/Typography';
 import { ui, Choices, Timeline, Mark } from '@/components/mv/Guide';
 import { getSupabaseClient } from '@/lib/supabase';
@@ -21,7 +22,8 @@ import {
 import { formatRelativeDate } from '@/lib/jobsData';
 import { useAuth } from '@/providers/AuthProvider';
 
-export default function ApplicationsScreen() {
+export default function GuardedScreen(){return <FeatureGate name="tracker"><ApplicationsScreen /></FeatureGate>}
+function ApplicationsScreen() {
   const { user } = useAuth();
   const [items, setItems] = useState<ApplicationItem[]>([]);
   const [loading, setLoading] = useState(true);

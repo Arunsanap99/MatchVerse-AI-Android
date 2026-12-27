@@ -1,3 +1,4 @@
+import {configAdmin} from './configuration.js';
 import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
 import {operations,allowed,scope} from './operations.js';
 import {releases} from './releases.js';
@@ -80,12 +81,12 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   const authenticate = createAuthMiddleware(verifier);
 
   router.use(authenticate, requireAdmin);
-  let adminOverviewCache: { value: Record<string, unknown>; expiresAt: number } | null = null;
-  let adminOverviewInflight: Promise<Record<string, unknown>> | null = null;
+  type OverviewEntry = {value?: Record<string,unknown>; expiresAt:number; flight?:Promise<Record<string,unknown>>};
+  const overviewByAccount=new Map<string,OverviewEntry>();
   const ADMIN_OVERVIEW_TTL_MS = 20_000;
 
   router.use((req, res, next) => {
-    if (req.method !== 'GET') adminOverviewCache = null;
+    if(req.method!=='GET'){overviewByAccount.clear();res.once('finish',()=>overviewByAccount.clear())}
     if (req.method !== 'GET' || req.path==='/me')
       res.once('finish', () => {
         const db = getSupabaseAdminClient();
@@ -109,6 +110,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
  if(!allowed(scope(req.user!.id),req.method,req.path))return void res.status(403).json({error:'Permission denied.'});
  next()
  });
+ router.use('/configuration',configAdmin);
  router.use(operations);
  router.use('/releases',releases);
   router.use('/content',content);
@@ -162,26 +164,30 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json({ user: req.user });
   });
 
-  router.get('/overview', async (_req, res) => {
+  router.get('/overview', async (req, res) => {
+    const account=req.user!.id;
+    for(const [id,entry] of overviewByAccount)if(!entry.flight&&entry.expiresAt<=Date.now())overviewByAccount.delete(id);
+    const cache:OverviewEntry=overviewByAccount.get(account)??{expiresAt:0};
+    overviewByAccount.set(account,cache);
     const admin = getSupabaseAdminClient();
     if (!admin) {
       res.status(503).json({error:'Admin database unavailable'});
       return;
     }
 
-    if (adminOverviewCache && adminOverviewCache.expiresAt > Date.now()) {
+    if (cache.value && cache.expiresAt > Date.now()) {
       res.setHeader('X-Cache', 'HIT');
-      res.json(adminOverviewCache.value);
+      res.json(cache.value);
       return;
     }
 
-    if (!adminOverviewInflight) {
+    if (!cache.flight) {
       const istNow = new Date(Date.now() + 5.5 * 3600_000);
       const startOfDayIst = new Date(
         Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 5.5 * 3600_000,
       ).toISOString();
 
-      adminOverviewInflight = Promise.all([
+      cache.flight = Promise.all([
         admin.from('profiles').select('id', { count: 'exact', head: true }),
         admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
         admin.from('companies').select('id', { count: 'exact', head: true }),
@@ -240,16 +246,16 @@ export function createAdminRouter(verifier?: TokenVerifier) {
             ai: providerStatus(),
             uptimeSeconds: Math.floor(process.uptime()),
           };
-          adminOverviewCache = { value: payload, expiresAt: Date.now() + ADMIN_OVERVIEW_TTL_MS };
+          cache.value=payload;cache.expiresAt=Date.now()+ADMIN_OVERVIEW_TTL_MS;
           return payload;
         })
         .finally(() => {
-          adminOverviewInflight = null;
+          cache.flight = undefined;
         });
     }
 
     try {
-      const payload = await adminOverviewInflight;
+      const payload = await cache.flight;
       res.setHeader('X-Cache', 'MISS');
       res.json(payload);
     } catch {
@@ -756,6 +762,13 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json({ runs: runsRes.data ?? [], errors: (errorsRes.data ?? []).map(e=>({...e,message:'Source failure. Check authorized worker diagnostics.'})) });
   });
 
+  router.get('/jobs/:id/details',async(req,res)=>{
+    if(!z.string().uuid().safeParse(req.params.id).success)return void res.sendStatus(400);
+    const r=await getSupabaseAdminClient()!.from('jobs').select('title,company_name,location,remote,salary_text,experience_level,min_years,max_years,employment_type,description_text,skills,source_id,posted_at,expires_at,apply_url,companies(industry,website,logo_url)').eq('id',req.params.id).maybeSingle();
+    if(r.error)return void res.sendStatus(503);
+    if(!r.data)return void res.sendStatus(404);
+    res.json(r.data);
+  });
   router.get('/jobs', async (req, res) => {
     const offset = Math.max(0, parseInt(String(req.query.offset)) || 0);
     const admin = getSupabaseAdminClient();

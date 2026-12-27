@@ -1,3 +1,4 @@
+import {ConfigProvider,useEnabled} from '@/providers/ConfigProvider';
 import {MessageCircle} from 'lucide-react-native';
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
@@ -72,7 +73,8 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, loading, pathname]);
 
   const inset=useSafeAreaInsets();
-  return <>{children}{isAuthenticated&&['/home','/matches','/jobs','/profile','/applications','/help','/interview-prep'].includes(pathname)&&<Pressable accessibilityLabel="Ask Matchy AI" accessibilityRole="button" onPress={()=>router.push('/matchy' as never)} style={{position:'absolute',bottom:inset.bottom+80,right:14,backgroundColor:'#08776C',width:46,height:46,borderRadius:23,alignItems:'center',justifyContent:'center',elevation:5}}><MessageCircle color="white" size={23}/></Pressable>}</>;
+  const assistant=useEnabled('matchy');
+  return <>{children}{assistant&&isAuthenticated&&['/home','/matches','/jobs','/profile','/applications','/help','/interview-prep'].includes(pathname)&&<Pressable accessibilityLabel="Ask Matchy AI" accessibilityRole="button" onPress={()=>router.push('/matchy' as never)} style={{position:'absolute',bottom:inset.bottom+80,right:14,backgroundColor:'#08776C',width:46,height:46,borderRadius:23,alignItems:'center',justifyContent:'center',elevation:5}}><MessageCircle color="white" size={23}/></Pressable>}</>;
 }
 
 export default function RootLayout() {
@@ -85,7 +87,7 @@ export default function RootLayout() {
   if (!loaded && !error) return null;
   return (
     <SafeAreaProvider>
-      <AuthProvider>
+      <AuthProvider><ConfigProvider>
         <StatusBar style="dark" />
         <AuthGate>
           <Stack
@@ -95,7 +97,7 @@ export default function RootLayout() {
             }}
           />
         </AuthGate>
-      </AuthProvider>
+      </ConfigProvider></AuthProvider>
     </SafeAreaProvider>
   );
 }

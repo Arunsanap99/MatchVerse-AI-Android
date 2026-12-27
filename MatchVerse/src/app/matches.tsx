@@ -1,3 +1,4 @@
+import {PublishedCards,FeatureGate} from '@/providers/ConfigProvider';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Mark } from '@/components/mv/Guide';
 import { Text } from '@/components/mv/Typography';
@@ -19,7 +20,8 @@ import { verifiedJobUrl, formatRelativeDate, type LiveJob } from '@/lib/jobsData
 
 const CATEGORIES = ['For You', 'Design & Product', 'AI & Engineering', 'Remote', 'Full-time'];
 
-export default function AIJobMatchesScreen() {
+export default function GuardedScreen(){return <FeatureGate name="matching"><AIJobMatchesScreen /></FeatureGate>}
+function AIJobMatchesScreen() {
   const params = useLocalSearchParams<{
     q?: string;
     location?: string;
@@ -160,6 +162,7 @@ export default function AIJobMatchesScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <BrandHeader showAvatar />
+        <PublishedCards slot="matches" />
       <View style={styles.searchWrap}>
         <Pressable style={styles.searchBox} onPress={() => router.push('/search')}>
           <Search size={16} color={COLORS.slateText} />

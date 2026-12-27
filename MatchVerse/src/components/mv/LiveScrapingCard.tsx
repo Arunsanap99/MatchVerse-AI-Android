@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {useFocusEffect} from 'expo-router';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -116,16 +117,16 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     }
   }, []);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     const initial = setTimeout(() => void loadAll(false), 0);
     return () => clearTimeout(initial);
-  }, [loadAll]);
+  }, [loadAll]));
 
   // Adaptive polling: 6s while scanning, 25s while idle; skip when app is backgrounded
   const isRunning =
     (!!control && ['running', 'queued', 'verifying'].includes(String(control.phase))) ||
     Boolean(hireDoor?.state?.isActive);
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     const resetClock = setTimeout(() => {
       startedAtRef.current = isRunning ? Date.now() : null;
       setElapsed(0);
@@ -144,10 +145,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       clearInterval(pollTimer);
       if (clockTimer) clearInterval(clockTimer);
     };
-  }, [isRunning, loadAll]);
+  }, [isRunning, loadAll]));
 
   // Supabase Realtime updates on scan_control & scan_runs
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     if (!isSupabaseConfigured) return;
     const sb = getSupabaseClient();
     const channel = sb
@@ -166,7 +167,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
     return () => {
       void sb.removeChannel(channel);
     };
-  }, [loadAll, onChanged]);
+  }, [loadAll, onChanged]));
 
   const actionLock = useRef(false);
   async function runAction(key: string, label: string, path: string, method = 'POST', body?: Data) {
@@ -254,7 +255,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               )}
             </View>
             <Text style={st.heroTitle}>
-              Scan {String(control.phase).toLowerCase()}
+              Scan {String(control.phase).toLowerCase()}{Number(control.verification_warnings)>0?' with warnings':''}
             </Text>
             <Text style={st.heroSub}>
               {control?.current_source
@@ -285,6 +286,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
           {isRunning
             ? `${control?.completed ?? 0} / ${control?.total ?? 0} sources scanned (${progress}%)`
             : `Idle · ${sourceStats.enabled} enabled / ${sourceStats.total} registered`}
+          {Number(control.verification_warnings)>0?' / '+control.verification_warnings+' verification warnings':''}
+          {control.phase==='partial'&&!failedList.length&&control.completed===control.total?' / Check verification logs':''}
           {failedList.length ? ` · ${failedList.length} failed` : ''}
         </Text>
 
@@ -356,7 +359,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             <View style={{ flex: 1 }}>
               <Text style={st.heroTitle}>HireDoor Scraper</Text>
               <Text style={st.heroSub}>
-                {hireDoor.credentialsConfigured
+                {hireDoor.authorized!==true?'Provider authorization required':hireDoor.credentialsConfigured
                   ? `${hireDoor.accountMasked} · ${hireDoor.publishedJobs ?? 0} published`
                   : 'Configure HIREDOOR_EMAIL / HIREDOOR_PASSWORD in backend .env'}
               </Text>
@@ -450,8 +453,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               </Pressable>
             ) : (
               <Pressable
-                disabled={hdBusy}
-                style={[st.actionBtn, st.primaryBtn]}
+                disabled={hdBusy||!hireDoor.authorized||!hireDoor.credentialsConfigured}
+                style={[st.actionBtn, st.primaryBtn,(!hireDoor.authorized||!hireDoor.credentialsConfigured)&&{opacity:0.5}]}
                 onPress={async () => {
                   setHdBusy(true); setTerminalOpen(true);
                   try {
@@ -473,7 +476,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
                 <Text style={st.actionTxt}>Start HireDoor</Text>
               </Pressable>
             )}
-            {!hireDoor.state?.isActive && hireDoor.state?.canResume && (
+            {hireDoor.authorized && !hireDoor.state?.isActive && hireDoor.state?.canResume && (
               <Pressable
                 disabled={hdBusy}
                 style={[st.actionBtn, st.warnBtn]}

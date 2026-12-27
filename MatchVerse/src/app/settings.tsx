@@ -1,3 +1,4 @@
+import {PublishedCards} from '@/providers/ConfigProvider';
 import {UpdateCard} from '@/components/mv/UpdateCard';
 import { Text } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
@@ -57,6 +58,7 @@ export default function AccountSettingsScreen() {
       <BackHeader title="Account & Settings" />
 
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <PublishedCards slot="plans" />
         <View style={styles.card}>
           <Text style={styles.groupTitle}>Account</Text>
           <Pressable

@@ -23,7 +23,7 @@ const categories = [
   'Companies',
   'Saved Jobs',
 ];
-const regions: Array<{ key: 'all' | 'india' | 'international' | 'remote'; label: string }> = [
+const regions: { key: 'all' | 'india' | 'international' | 'remote'; label: string }[] = [
   { key: 'all', label: 'All Regions' },
   { key: 'india', label: 'India' },
   { key: 'international', label: 'International' },

@@ -1,3 +1,4 @@
+import {FeatureGate} from '@/providers/ConfigProvider';
 import { assertDocument, assertResume, UNREADABLE } from '@/lib/resumeValidation';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
 import { Promotion } from '@/components/mv/Promotion';
@@ -44,7 +45,8 @@ const ALLOWED_TYPES = [
   'text/plain',
 ];
 
-export default function UploadResumeScreen() {
+export default function GuardedScreen(){return <FeatureGate name="resume"><UploadResumeScreen /></FeatureGate>}
+function UploadResumeScreen() {
   const { user } = useAuth();
   const [summary, setSummary] = useState<{
     skills: string[];

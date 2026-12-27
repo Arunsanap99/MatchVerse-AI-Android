@@ -72,6 +72,18 @@ webhook.post('/',express.raw({type:'application/json',limit:'256kb',inflate:fals
  // before marking the test order verified. Live entitlements are never granted in Test Mode.
  if(result.data.event==='qr_code.credited'&&qr?.id&&p?.id){
   const {data:ord}=await db.from('mv_test_orders').select('id,amount,verified_at,payment_id').eq('provider_id',qr.id).maybeSingle();
+  if(!ord&&p.status==='captured'&&p.currency==='INR'&&(p.amount_refunded??0)===0){
+    const lookup=await db.from('mv_preview_receipts').select('id,amount,verified_at,closes_at,plan,plan_version').eq('provider',qr.id).maybeSingle();
+    if(lookup.error)return void res.sendStatus(503);
+    const preview=lookup.data;
+    if(preview&&!preview.verified_at&&preview.amount===p.amount&&Date.parse(preview.closes_at)>Date.now()){
+      const snapshot=await db.from('mv_config_versions').select('payload').eq('key',preview.plan).eq('version',preview.plan_version).single();
+      if(snapshot.error)return void res.sendStatus(503);
+      const days=snapshot.data.payload.cadence==='yearly'?365:30;
+      const saved=await db.from('mv_preview_receipts').update({payment:p.id,verified_at:new Date().toISOString(),access_until:new Date(Date.now()+days*86400000).toISOString()}).eq('id',preview.id).is('verified_at',null);
+      if(saved.error)return void res.sendStatus(503);
+    }
+  }
   if(ord&&!ord.verified_at&&p.status==='captured'&&p.amount===ord.amount&&p.currency==='INR'&&(p.amount_refunded??0)===0){
    await db.from('mv_test_orders').update({verified_at:new Date().toISOString(),payment_id:p.id}).eq('id',ord.id).is('verified_at',null);
   }
@@ -88,9 +100,36 @@ async function api(path:string,body?:object){
 export const sandbox=Router();
 sandbox.use(createAuthMiddleware(),(req,res,next)=>{
  const user=req.user!;
- if(!isFinanceAdmin(user)&&!isReviewerAccount(user))return void res.sendStatus(403);
+ const tester=req.path.startsWith('/preview')&&process.env.MV_TEST_USERS?.split(',').map(x=>x.trim()).includes(user.id);
+ if(!tester&&!isFinanceAdmin(user)&&!isReviewerAccount(user))return void res.sendStatus(403);
  if(!razorpayTestMode())return void res.sendStatus(503);
  next()
+});
+// Test catalog is separate from enabled billing_items and from live subscriptions.
+sandbox.post('/preview',async(req,res)=>{
+ const input=z.object({plan:z.string().regex(/^plan:[a-z0-9_-]{1,64}$/),coupon:z.string().regex(/^[a-z0-9_-]{1,64}$/).optional()}).strict().safeParse(req.body);
+ if(!input.success)return void res.sendStatus(400);
+ if(!webhookEnabled()||!razorpayTestMode())return void res.sendStatus(503);
+ const db=getSupabaseAdminClient()!;
+ const id=randomUUID();
+ const reserved=await db.rpc('mv_reserve_preview',{p_id:id,p_user:req.user!.id,p_plan:input.data.plan,
+   p_coupon:input.data.coupon?'coupon:'+input.data.coupon:null,p_tester:isReviewerAccount(req.user!)||process.env.MV_TEST_USERS?.split(',').map(x=>x.trim()).includes(req.user!.id)||false});
+ if(reserved.error||!Number.isInteger(reserved.data))return void res.status(409).json({error:'Check eligibility, validity dates, coupon limits and test price.'});
+ const amount=Number(reserved.data);
+ const closeBy=Math.floor(Date.now()/1000)+720;
+ try{
+   const qr=await api('payments/qr_codes',{type:'upi_qr',name:'MatchVerse test',usage:'single_use',fixed_amount:true,payment_amount:amount,close_by:closeBy,notes:{preview:id,mode:'test'}});
+   if(typeof qr.id!=='string'||!/^qr_[A-Za-z0-9]+$/.test(qr.id)||typeof qr.image_url!=='string'||!qr.image_url.startsWith('https://')||qr.payment_amount!==amount)throw Error();
+   const saved=await db.from('mv_preview_receipts').update({provider:qr.id}).eq('id',id).select('id').single();
+   if(saved.error)throw Error();
+   res.status(201).json({id,amount,imageUrl:qr.image_url,closeBy,mode:'test'});
+ }catch{res.status(502).json({error:'Sandbox provider unavailable. The reservation expires within 15 minutes.'})}
+});
+sandbox.get('/preview/:id',async(req,res)=>{
+ if(!z.string().uuid().safeParse(req.params.id).success)return void res.sendStatus(400);
+ const r=await getSupabaseAdminClient()!.from('mv_preview_receipts').select('amount,verified_at,access_until,closes_at').eq('account',req.user!.id).eq('id',req.params.id).maybeSingle();
+ if(r.error||!r.data)return void res.sendStatus(404);
+ res.json({...r.data,mode:'test'});
 });
 sandbox.get('/plans',async(_req,res)=>{
  const db=getSupabaseAdminClient();
