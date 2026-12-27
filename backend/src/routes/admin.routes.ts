@@ -3,7 +3,8 @@ import {adminChanges} from '../services/adminChanges.js';
 import {configAdmin} from './configuration.js';
 import {catalog as liveCatalog} from '../services/ingestion/evidence.js';
 import {operations,allowed,scope} from './operations.js';
-import {releases} from './releases.js';
+import {createHash, timingSafeEqual} from 'node:crypto';
+import {releases, insertDraftRelease} from './releases.js';
 import {intelligence} from './matchy.js';
 import {content} from './content.js';
 import {billing} from './billing.js';
@@ -78,9 +79,36 @@ function publicSource<T extends { config: { urls?: unknown } | null }>(source: T
       }) : [] } };
 }
 
+export function isValidReleaseToken(authHeader?: string): boolean {
+  const expected = process.env.ADMIN_RELEASE_TOKEN?.trim() || '';
+  if (expected.length < 32) return false;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice(7).trim();
+  if (!provided) return false;
+  const a = createHash('sha256').update(provided).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
 export function createAdminRouter(verifier?: TokenVerifier) {
   const router = Router();
   const authenticate = createAuthMiddleware(verifier);
+
+  // Restricted, revocable CI token scoped EXCLUSIVELY to draft APK release registration (enabled: false).
+  // Cannot access any other admin route, cannot publish, and cannot mutate users/billing/sources.
+  router.post('/releases', async (req, res, next) => {
+    if (!isValidReleaseToken(req.get('authorization'))) return next();
+    const out = await insertDraftRelease(req.body);
+    const db = getSupabaseAdminClient();
+    if (db) {
+      void db
+        .from('admin_events')
+        .insert({ actor: 'ci:release-token', action: 'POST', target: '/releases', outcome: out.status })
+        .then(() => undefined, () => undefined);
+    }
+    if (!out.data) return void res.sendStatus(out.status);
+    res.status(201).json(out.data);
+  });
 
   router.use(authenticate, requireAdmin);
   type OverviewEntry = {value?: Record<string,unknown>; expiresAt:number; flight?:Promise<Record<string,unknown>>};

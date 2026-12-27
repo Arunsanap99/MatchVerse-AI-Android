@@ -3,7 +3,14 @@ import {z} from 'zod';
 import {getSupabaseAdminClient} from '../lib/supabase.js';
 export const releases=Router();
 const email=z.string().max(254).email().regex(/^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i);
-const release=z.object({code:z.number().int().positive().max(2100000000),minimum:z.number().int().positive(),notes:z.string().trim().min(1).max(2000),version:z.string().trim().min(1).max(50),url:z.string().url().max(2048).refine(v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.password&&!u.username&&!u.hash}catch{return false}}),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().refine(v=>v.minimum<=v.code);
+export const release=z.object({code:z.number().int().positive().max(2100000000),minimum:z.number().int().positive(),notes:z.string().trim().min(1).max(2000),version:z.string().trim().min(1).max(50),url:z.string().url().max(2048).refine(v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.password&&!u.username&&!u.hash}catch{return false}}),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().refine(v=>v.minimum<=v.code);
+export async function insertDraftRelease(body:unknown){
+ const parsed=release.safeParse(body);
+ if(!parsed.success)return {status:400 as const,data:null};
+ const r=await getSupabaseAdminClient()?.from('mv_releases').insert({...parsed.data,enabled:false}).select().single();
+ if(!r?.data)return {status:(r?.error?.code==='23505'?409:503) as 409|503,data:null};
+ return {status:201 as const,data:r.data};
+}
 releases.get('/',async(_,res)=>{
  const db=getSupabaseAdminClient();
  if(!db)return void res.sendStatus(503);
@@ -19,11 +26,9 @@ releases.put('/support',async(req,res)=>{
  res.json(r.data)
 });
 releases.post('/',async(req,res)=>{
- const parsed=release.safeParse(req.body);
- if(!parsed.success)return void res.sendStatus(400);
- const r=await getSupabaseAdminClient()?.from('mv_releases').insert({...parsed.data,enabled:false}).select().single();
- if(!r?.data)return void res.sendStatus(r?.error?.code==='23505'?409:503);
- res.status(201).json(r.data)
+ const out=await insertDraftRelease(req.body);
+ if(!out.data)return void res.sendStatus(out.status);
+ res.status(201).json(out.data);
 });
 const releasePatch=z.object({
  enabled:z.boolean().optional(),
