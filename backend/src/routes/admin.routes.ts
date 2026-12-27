@@ -687,7 +687,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       schedule_kind: z.enum(['daily_ist', 'interval']).optional(),
       hour_ist: z.number().int().min(0).max(23).nullable().optional(),
       minute_ist: z.number().int().min(0).max(59).nullable().optional(),
-      interval_minutes: z.number().int().min(15).max(10_080).nullable().optional(),
+      interval_minutes: z.number().int().min(5).max(10_080).nullable().optional(),
     })
     .strict();
 

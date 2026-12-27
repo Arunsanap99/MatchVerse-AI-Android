@@ -1,6 +1,7 @@
 import {browserCheck} from '../services/ingestion/renderCheck.js';
 import {BOARDS_VERSION} from '../services/ingestion/urlVerifier.js';
 import {EXPANDED_NEW_ATS_IDS} from '../services/ingestion/adapters/expandedAts.js';
+import {getExpiryWorkerStatus} from '../services/ingestion/cronScheduler.js';
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
@@ -23,6 +24,7 @@ healthRouter.get('/', (_req, res) => {
     revision: process.env.RENDER_GIT_COMMIT?.match(/^[a-f0-9]{40}$/i)?.[0].slice(0, 8) ?? null,
     boardsVersion: BOARDS_VERSION,
     expandedAtsCount: EXPANDED_NEW_ATS_IDS.size,
+    expiryWorker: getExpiryWorkerStatus(),
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
     releaseAuthConfigured: isReleaseTokenConfigured(),

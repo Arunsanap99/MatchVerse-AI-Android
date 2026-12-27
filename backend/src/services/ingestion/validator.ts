@@ -66,7 +66,7 @@ export function isExpiredJob(expiresAt: string | null | undefined, now = new Dat
   if (!expiresAt) return false;
   const ts = Date.parse(expiresAt);
   if (Number.isNaN(ts)) return false;
-  return ts < now.getTime();
+  return ts <= now.getTime();
 }
 
 export type RejectionReason =

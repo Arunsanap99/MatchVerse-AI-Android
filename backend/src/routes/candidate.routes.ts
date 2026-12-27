@@ -484,13 +484,13 @@ export function createCandidateRouter() {
     res.json({ items: items.slice(offset, offset + limit), total: items.length });
   });
 
-  // Saved Jobs
+  // Saved Jobs (exclude hidden or expired postings from public saved-job listings)
   router.get('/saved-jobs', async (req, res) => {
     const sb = clientFor(req);
     const { data, error } = await sb
       .from('saved_jobs')
       .select(
-        'id, job_id, created_at, jobs(id, title, company_name, location, remote, salary_text, apply_url, source_id, posted_at)',
+        'id, job_id, created_at, jobs(id, title, company_name, location, remote, salary_text, apply_url, source_id, posted_at, status, expires_at)',
       )
       .eq('user_id', req.user!.id)
       .order('created_at', { ascending: false });
@@ -498,7 +498,17 @@ export function createCandidateRouter() {
       res.status(500).json({ error: error.message });
       return;
     }
-    res.json({ items: data ?? [] });
+    const nowMs = Date.now();
+    const active = (data ?? []).filter((row) => {
+      const job = Array.isArray(row.jobs) ? row.jobs[0] : row.jobs;
+      if (!job) return false;
+      if (job.status && job.status !== 'published') return false;
+      if (job.expires_at && !Number.isNaN(Date.parse(String(job.expires_at))) && Date.parse(String(job.expires_at)) <= nowMs) {
+        return false;
+      }
+      return true;
+    });
+    res.json({ items: active });
   });
 
   router.post('/saved-jobs/:jobId', async (req, res) => {

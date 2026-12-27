@@ -59,10 +59,58 @@ export interface CronPatchInput {
 const IST_OFFSET_MS = 5.5 * 60 * 60_000;
 const LEASE_MS = 20 * 60_000; // 20 min lease for restart recovery
 const TICK_INTERVAL_MS = 60_000;
+export const EXPIRY_INTERVAL_MS = 5 * 60_000; // 5 min automatic expiry sweep
 
 const workerId = `cron-${randomUUID().slice(0, 8)}`;
 let timer: ReturnType<typeof setInterval> | null = null;
+let expiryTimer: ReturnType<typeof setInterval> | null = null;
 let ticking = false;
+let expiryRunning = false;
+const expiryState: {
+  running: boolean;
+  intervalMinutes: number;
+  lastRunAt: string | null;
+  lastExpiredCount: number;
+  totalExpiredCount: number;
+  lastError: string | null;
+} = {
+  running: false,
+  intervalMinutes: 5,
+  lastRunAt: null,
+  lastExpiredCount: 0,
+  totalExpiredCount: 0,
+  lastError: null,
+};
+
+export function getExpiryWorkerStatus() {
+  return { ...expiryState, active: Boolean(expiryTimer) };
+}
+
+export async function runExpiryWorkerTick(): Promise<{ expired: number; skipped: boolean; error: string | null }> {
+  if (expiryRunning) return { expired: 0, skipped: true, error: null };
+  expiryRunning = true;
+  expiryState.running = true;
+  try {
+    const expired = await runExpirySweep();
+    expiryState.lastRunAt = new Date().toISOString();
+    expiryState.lastExpiredCount = expired;
+    expiryState.totalExpiredCount += expired;
+    expiryState.lastError = null;
+    if (expired > 0) {
+      logCron('info', 'expiry_5m', `Expired ${expired} job(s) via 5-minute UTC sweep.`);
+    }
+    return { expired, skipped: false, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    expiryState.lastRunAt = new Date().toISOString();
+    expiryState.lastError = message.slice(0, 300);
+    logCron('error', 'expiry_5m', `5-minute expiry sweep failed: ${expiryState.lastError}`);
+    return { expired: 0, skipped: false, error: expiryState.lastError };
+  } finally {
+    expiryRunning = false;
+    expiryState.running = false;
+  }
+}
 
 /**
  * Computes the next UTC ISO timestamp for a schedule in Asia/Kolkata (IST, UTC+05:30).
@@ -72,7 +120,7 @@ export function computeNextRunAt(
   now = new Date(),
 ): string {
   if (schedule.schedule_kind === 'interval') {
-    const mins = Math.min(10_080, Math.max(15, schedule.interval_minutes ?? 180));
+    const mins = Math.min(10_080, Math.max(5, schedule.interval_minutes ?? 180));
     return new Date(now.getTime() + mins * 60_000).toISOString();
   }
 
@@ -391,6 +439,7 @@ export async function listCronSchedulesAndHistory(historyLimit = 40) {
   return {
     schedules: (schedulesRes.data ?? []) as CronScheduleRow[],
     executions: (executionsRes.data ?? []) as CronExecutionRow[],
+    expiryWorker: getExpiryWorkerStatus(),
     workerId,
     schedulerRunning: Boolean(timer),
   };
@@ -492,6 +541,11 @@ export async function cronTick(): Promise<void> {
 }
 
 export function startCronScheduler(): ReturnType<typeof setInterval> {
+  if (!expiryTimer) {
+    logCron('info', 'expiry_5m', `Automatic 5-minute UTC expiry worker started (worker: ${workerId})`);
+    void runExpiryWorkerTick();
+    expiryTimer = setInterval(() => void runExpiryWorkerTick(), EXPIRY_INTERVAL_MS);
+  }
   if (timer) return timer;
   logCron('info', 'scheduler', `Centralized cron scheduler started (worker: ${workerId})`);
   void cronTick();
@@ -503,5 +557,9 @@ export function stopCronScheduler(): void {
   if (timer) {
     clearInterval(timer);
     timer = null;
+  }
+  if (expiryTimer) {
+    clearInterval(expiryTimer);
+    expiryTimer = null;
   }
 }
