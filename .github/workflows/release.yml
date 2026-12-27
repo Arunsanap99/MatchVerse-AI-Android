@@ -285,45 +285,69 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS_PATH"
           if [ ! -s "$KS_PATH" ]; then echo "::error::Decoded keystore file is empty"; exit 1; fi
 
-          node -e "
-            const fs = require('fs');
-            const manifestPath = 'android/app/src/main/AndroidManifest.xml';
-            let m = fs.readFileSync(manifestPath, 'utf8');
-            const ensureMeta = (name, value) => {
-              const esc = value.replace(/&/g, '&amp;').replace(/\"/g, '&quot;');
-              const re = new RegExp('<meta-data[^>]*android:name=\"' + name.replace(/\./g, '\\.') + '\"[^>]*/>');
-              const tag = '<meta-data android:name=\"' + name + '\" android:value=\"' + esc + '\"/>';
-              if (re.test(m)) m = m.replace(re, tag);
-              else m = m.replace('</application>', '    ' + tag + '\n  </application>');
-            };
-            ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
-            ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', process.env.RUNTIME_VERSION);
-            ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', JSON.stringify({ 'expo-channel-name': 'production' }));
-            fs.writeFileSync(manifestPath, m);
-            console.log('Configured AndroidManifest.xml with Expo Updates URL, channel=production, runtimeVersion=' + process.env.RUNTIME_VERSION);
+          node << 'EOF'
+          const fs = require('fs');
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          let m = fs.readFileSync(manifestPath, 'utf8');
+          const ensureMeta = (name, value) => {
+            const esc = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+            const re = new RegExp('<meta-data[^>]*android:name="' + name.replace(/\./g, '\\.') + '"[^>]*/>');
+            const tag = '<meta-data android:name="' + name + '" android:value="' + esc + '"/>';
+            if (re.test(m)) m = m.replace(re, tag);
+            else m = m.replace('</application>', '    ' + tag + '\n  </application>');
+          };
+          ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
+          ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', process.env.RUNTIME_VERSION);
+          ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', JSON.stringify({ 'expo-channel-name': 'production' }));
+          fs.writeFileSync(manifestPath, m);
+          console.log('Configured AndroidManifest.xml with Expo Updates URL, channel=production, runtimeVersion=' + process.env.RUNTIME_VERSION);
 
-            const gradlePath = 'android/app/build.gradle';
-            let g = fs.readFileSync(gradlePath, 'utf8');
-            if (!/versionCode\s+\d+/.test(g)) { console.error('versionCode anchor missing in build.gradle'); process.exit(1); }
-            g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.VERSION_CODE);
-            const signingBlock = [
-              '        release {',
-              '            storeFile file(System.getenv(\"MV_KEYSTORE_PATH\"))',
-              '            storePassword System.getenv(\"MV_KEYSTORE_PASSWORD\")',
-              '            keyAlias System.getenv(\"MV_KEY_ALIAS\")',
-              '            keyPassword System.getenv(\"MV_KEY_PASSWORD\")',
-              '        }',
-            ].join('\n');
-            if (/signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?\}/.test(g)) {
-              g = g.replace(/(signingConfigs\s*\{[\s\S]*?)release\s*\{[\s\S]*?\}/, '\$1' + signingBlock.trim());
-            } else {
-              g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
-            }
-            g = g.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?signingConfig\s+)signingConfigs\.debug/, '\$1signingConfigs.release');
-            if (!g.includes('signingConfigs.release')) { console.error('Failed to wire signingConfigs.release in build.gradle'); process.exit(1); }
-            fs.writeFileSync(gradlePath, g);
-            console.log('Configured android/app/build.gradle with versionCode=' + process.env.VERSION_CODE + ' and env-driven release signing.');
-          "
+          const gradlePath = 'android/app/build.gradle';
+          let g = fs.readFileSync(gradlePath, 'utf8');
+          if (!/versionCode\s+\d+/.test(g)) {
+            console.error('versionCode anchor missing in build.gradle');
+            process.exit(1);
+          }
+          g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.VERSION_CODE);
+
+          const signingBlock = [
+            '        release {',
+            '            storeFile file(System.getenv("MV_KEYSTORE_PATH"))',
+            '            storePassword System.getenv("MV_KEYSTORE_PASSWORD")',
+            '            keyAlias System.getenv("MV_KEY_ALIAS")',
+            '            keyPassword System.getenv("MV_KEY_PASSWORD")',
+            '        }',
+          ].join('\n');
+
+          if (!/signingConfigs\s*\{/.test(g)) {
+            console.error('signingConfigs block missing in build.gradle');
+            process.exit(1);
+          }
+          // Insert release signingConfig immediately inside signingConfigs { ... }
+          g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
+
+          // Point buildTypes.release.signingConfig at signingConfigs.release
+          const btIdx = g.indexOf('buildTypes');
+          if (btIdx === -1) {
+            console.error('buildTypes block missing in build.gradle');
+            process.exit(1);
+          }
+          const head = g.slice(0, btIdx);
+          let tail = g.slice(btIdx);
+          if (/signingConfig\s+signingConfigs\.debug/.test(tail)) {
+            tail = tail.replace(/signingConfig\s+signingConfigs\.debug/, 'signingConfig signingConfigs.release');
+          } else if (/release\s*\{/.test(tail) && !/signingConfig\s+signingConfigs\.release/.test(tail)) {
+            tail = tail.replace(/release\s*\{/, 'release {\n            signingConfig signingConfigs.release');
+          }
+          g = head + tail;
+
+          if (!/signingConfig\s+signingConfigs\.release/.test(g)) {
+            console.error('Failed to wire signingConfigs.release in build.gradle');
+            process.exit(1);
+          }
+          fs.writeFileSync(gradlePath, g);
+          console.log('Configured android/app/build.gradle with versionCode=' + process.env.VERSION_CODE + ' and env-driven release signing.');
+          EOF
       - name: Compile signed release APK with Gradle
         working-directory: MatchVerse/android
         env:
