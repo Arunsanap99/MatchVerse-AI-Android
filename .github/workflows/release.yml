@@ -4,27 +4,32 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Release type (ota or apk)"
+        description: "Release type (ota, apk, or apk-validate)"
         required: true
         type: choice
         options:
           - ota
           - apk
+          - apk-validate
       message:
         description: "Release notes / OTA update message"
         required: true
         type: string
       tag:
-        description: "GitHub release tag for APK (e.g. v1.0.15)"
+        description: "GitHub release tag for APK (e.g. v1.0.23; required for apk mode)"
         required: false
         type: string
       minimum_code:
-        description: "Minimum supported versionCode (defaults to new versionCode for optional = 1 or lower)"
+        description: "Minimum supported versionCode (defaults to 15, capped at new versionCode)"
         required: false
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: matchverse-android-release
+  cancel-in-progress: false
 
 jobs:
   ota-update:
@@ -34,8 +39,8 @@ jobs:
       run:
         working-directory: MatchVerse
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -69,32 +74,115 @@ jobs:
         run: rm -f google-services.json
 
   production-apk:
-    if: github.event.inputs.mode == 'apk'
+    if: github.event.inputs.mode == 'apk' || github.event.inputs.mode == 'apk-validate'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: MatchVerse
+    env:
+      EAS_BUILD_PROFILE: production-apk
+      EXPO_PUBLIC_ADMIN_API: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_API_BASE_URL: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_EAS_PROJECT_ID: efa3e35b-ea91-4c67-9d19-b145d88668aa
+      EXPO_PUBLIC_SUPABASE_URL: https://ietgafgooxnaljtfsado.supabase.co
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=1g -Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: MatchVerse/package-lock.json
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 17
-      - run: npm ci
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+      - name: Install Android SDK & NDK matching EAS SDK 58 image
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "build-tools;37.0.0" "platforms;android-37" "platforms;android-36" "ndk;27.1.12297006"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('MatchVerse/package-lock.json') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+      - name: Install JS dependencies
+        run: npm ci
+      - name: Validate required secrets & allocate monotonic versionCode
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ github.event.inputs.mode }}
+          TAG: ${{ inputs.tag }}
+          SUPA_PUB_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          for name in SUPA_PUB_KEY KEYSTORE_B64 KEYSTORE_PW KEY_ALIAS KEY_PW GS_B64; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub Actions secret for native APK build ($name)"
+              exit 1
+            fi
+          done
+          # Guard against accidentally putting a Supabase service-role key in EXPO_PUBLIC_*
+          node -e "
+            const k = process.env.SUPA_PUB_KEY || '';
+            if (/^sb_secret_/i.test(k)) { console.error('ERROR: Refusing Supabase secret key in EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY'); process.exit(1); }
+            const parts = k.split('.');
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                if (payload.role && payload.role !== 'anon') {
+                  console.error('ERROR: Expected anon/publishable JWT role, got: ' + payload.role);
+                  process.exit(1);
+                }
+              } catch {}
+            }
+            console.log('Verified EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY is not a service-role key (value hidden).');
+          "
+          if [ "$MODE" = "apk" ]; then
+            if [ -z "$TAG" ]; then echo "::error::Release tag is required for apk mode"; exit 1; fi
+            if gh release view "$TAG" >/dev/null 2>&1; then echo "::error::Release tag $TAG already exists (preventing duplicate)"; exit 1; fi
+          fi
+
+          # Rerun protection: GitHub reuses run_number on reruns, which would reuse versionCode
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]; then
+            echo "::error::Refusing rerun (attempt=$GITHUB_RUN_ATTEMPT) to preserve unique monotonic versionCode. Dispatch a new workflow run instead."
+            exit 1
+          fi
+
+          # Persistent monotonic versionCode via GitHub's immutable run_number (persists across
+          # validation, failed, cancelled, and published runs; next run #4 => versionCode 23 > EAS max 22)
+          NEXT_CODE=$((19 + GITHUB_RUN_NUMBER))
+          PREV_NOTES=$(gh release view --json body -q .body 2>/dev/null || echo "")
+          PREV_CODE=$(echo "$PREV_NOTES" | sed -n 's/.*versionCode: \([0-9]*\).*/\1/p' | head -n 1 || true)
+          if [ "$NEXT_CODE" -le 22 ]; then
+            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed previously allocated EAS code 22"
+            exit 1
+          fi
+          if [ -n "$PREV_CODE" ] && [ "$NEXT_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed latest published release ($PREV_CODE)"
+            exit 1
+          fi
+          echo "prev_code=${PREV_CODE:-0}" >> "$GITHUB_OUTPUT"
+          echo "version_code=$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "Allocated persistent monotonic versionCode=$NEXT_CODE (run_number=$GITHUB_RUN_NUMBER, prev_published=${PREV_CODE:-none})"
       - name: Materialize Firebase Android client config (temporary)
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
-          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "::error::Missing GitHub secret GOOGLE_SERVICES_JSON_BASE64 (required to match EAS runtime fingerprint)"
-            exit 1
-          fi
           umask 077
           printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
           node -e "
@@ -104,143 +192,177 @@ jobs:
             if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
             console.log('Validated Firebase Android client config (contents hidden).');
           "
-      - name: Trigger EAS production-apk build
-        run: |
-          set +e
-          npx eas-cli@latest build -p android --profile production-apk --non-interactive --wait --json > build.json 2> eas-stderr.log
-          EXIT_CODE=$?
-          set -e
-
-          echo "=== EAS STDERR ==="
-          cat eas-stderr.log || true
-          echo "=== EAS BUILD JSON ==="
-          cat build.json || true
-
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            echo "::error::EAS production-apk build failed with exit code $EXIT_CODE"
-            BUILD_ID=$(node -e "
-              const fs = require('fs');
-              const raw = fs.existsSync('build.json') ? fs.readFileSync('build.json','utf8').trim() : '';
-              try {
-                const d = JSON.parse(raw);
-                const b = Array.isArray(d) ? d[0] : d;
-                if (b?.id) console.log(b.id);
-                else if (b?.buildId) console.log(b.buildId);
-              } catch {}
-            " 2>/dev/null || true)
-            if [ -z "$BUILD_ID" ]; then
-              BUILD_ID=$(grep -Eo '/builds/[0-9a-f-]{36}' eas-stderr.log build.json 2>/dev/null | head -n 1 | sed 's|/builds/||' || true)
-            fi
-            if [ -n "$BUILD_ID" ]; then
-              echo "::error::Failed EAS build ID: $BUILD_ID"
-              echo "=== EAS BUILD DETAILS ($BUILD_ID) ==="
-              npx eas-cli@latest build:view "$BUILD_ID" --json > build-view.json 2> build-view-err.log || true
-              cat build-view.json || true
-              if [ -s build-view-err.log ]; then cat build-view-err.log; fi
-              echo "=== DECODED EAS FAILURE LOG ==="
-              node -e "
-                const fs = require('fs'), zlib = require('zlib');
-                try {
-                  const raw = fs.readFileSync('build-view.json', 'utf8');
-                  const data = JSON.parse(raw);
-                  const url = data?.logFileUrls?.[0];
-                  if (!url) { console.log('No logFileUrls found in build-view.json'); process.exit(0); }
-                  fetch(url).then(async (res) => {
-                    const buf = Buffer.from(await res.arrayBuffer());
-                    let txt;
-                    try { txt = zlib.brotliDecompressSync(buf).toString('utf8'); }
-                    catch { try { txt = zlib.gunzipSync(buf).toString('utf8'); } catch { txt = buf.toString('utf8'); } }
-                    const lines = txt.split(/\r?\n/).filter(Boolean).map((l) => {
-                      try { const j = JSON.parse(l); return '[' + (j.phase || '') + '] ' + (j.msg || ''); }
-                      catch { return l; }
-                    });
-                    const interesting = lines.filter((l) =>
-                      /\[RUN_GRADLEW\]|\[CONFIGURE_EXPO_UPDATES\]|\[PREBUILD\]|\[EAGER_BUNDLE\]|\[FAIL_BUILD\]/.test(l)
-                    );
-                    const gradlewErrors = lines.filter((l) =>
-                      /FAILURE:|What went wrong:|BUILD FAILED|Exception:|Error:|was not found|Could not resolve/i.test(l)
-                    );
-                    if (gradlewErrors.length) {
-                      console.log('--- MATCHED ERRORS ---');
-                      console.log(gradlewErrors.slice(-60).join('\n'));
-                    }
-                    console.log('--- TAIL OF KEY PHASES ---');
-                    console.log((interesting.length ? interesting : lines).slice(-80).join('\n'));
-                  }).catch((e) => console.log('Failed to download EAS log:', e.message));
-                } catch (e) {
-                  console.log('Failed to parse build-view.json:', e.message);
-                }
-              " || true
-            fi
-            exit "$EXIT_CODE"
-          fi
+      - name: Compute runtime fingerprint dynamically
+        id: fp
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           GOOGLE_SERVICES_JSON: ./google-services.json
-      - name: Verify package ID, ABI, versionCode, signing cert & SHA-256 and publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          NOTES: ${{ inputs.message }}
-          MIN_CODE_INPUT: ${{ inputs.minimum_code }}
-          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
-          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
-          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
         run: |
           set -euo pipefail
-          if [ -z "$TAG" ]; then echo "Release tag is required for APK mode"; exit 1; fi
-          if gh release view "$TAG" >/dev/null 2>&1; then echo "Release tag $TAG already exists (preventing duplicate)"; exit 1; fi
+          HASH=$(node -e "
+            const fp = require('@expo/fingerprint');
+            fp.createFingerprintAsync(process.cwd(), { platforms: ['android'] })
+              .then((r) => { console.log(r.hash); })
+              .catch((e) => { console.error(e); process.exit(1); });
+          ")
+          if [ -z "$HASH" ]; then echo "::error::Failed to compute runtime fingerprint"; exit 1; fi
+          echo "runtime_version=$HASH" >> "$GITHUB_OUTPUT"
+          echo "Computed runtimeVersion=$HASH"
+      - name: Run Expo prebuild (android)
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: npx expo prebuild --platform android --no-install --non-interactive
+      - name: Configure Expo Updates manifest & release signing
+        env:
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KS_PATH="$RUNNER_TEMP/matchverse-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS_PATH"
+          if [ ! -s "$KS_PATH" ]; then echo "::error::Decoded keystore file is empty"; exit 1; fi
 
-          APK_URL=$(node -e "const d=JSON.parse(require('fs').readFileSync('build.json','utf8')); console.log((Array.isArray(d)?d[0]:d).artifacts?.buildUrl||'')")
-          if [ -z "$APK_URL" ]; then echo "Missing APK artifact URL"; exit 1; fi
-          curl -fsSL "$APK_URL" -o MatchVerse-arm64.apk
+          node -e "
+            const fs = require('fs');
+            const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+            let m = fs.readFileSync(manifestPath, 'utf8');
+            const ensureMeta = (name, value) => {
+              const esc = value.replace(/&/g, '&amp;').replace(/\"/g, '&quot;');
+              const re = new RegExp('<meta-data[^>]*android:name=\"' + name.replace(/\./g, '\\.') + '\"[^>]*/>');
+              const tag = '<meta-data android:name=\"' + name + '\" android:value=\"' + esc + '\"/>';
+              if (re.test(m)) m = m.replace(re, tag);
+              else m = m.replace('</application>', '    ' + tag + '\n  </application>');
+            };
+            ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
+            ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', process.env.RUNTIME_VERSION);
+            ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', JSON.stringify({ 'expo-channel-name': 'production' }));
+            fs.writeFileSync(manifestPath, m);
+            console.log('Configured AndroidManifest.xml with Expo Updates URL, channel=production, runtimeVersion=' + process.env.RUNTIME_VERSION);
+
+            const gradlePath = 'android/app/build.gradle';
+            let g = fs.readFileSync(gradlePath, 'utf8');
+            if (!/versionCode\s+\d+/.test(g)) { console.error('versionCode anchor missing in build.gradle'); process.exit(1); }
+            g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.VERSION_CODE);
+            const signingBlock = [
+              '        release {',
+              '            storeFile file(System.getenv(\"MV_KEYSTORE_PATH\"))',
+              '            storePassword System.getenv(\"MV_KEYSTORE_PASSWORD\")',
+              '            keyAlias System.getenv(\"MV_KEY_ALIAS\")',
+              '            keyPassword System.getenv(\"MV_KEY_PASSWORD\")',
+              '        }',
+            ].join('\n');
+            if (/signingConfigs\s*\{[\s\S]*?release\s*\{[\s\S]*?\}/.test(g)) {
+              g = g.replace(/(signingConfigs\s*\{[\s\S]*?)release\s*\{[\s\S]*?\}/, '\$1' + signingBlock.trim());
+            } else {
+              g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
+            }
+            g = g.replace(/(buildTypes\s*\{[\s\S]*?release\s*\{[\s\S]*?signingConfig\s+)signingConfigs\.debug/, '\$1signingConfigs.release');
+            if (!g.includes('signingConfigs.release')) { console.error('Failed to wire signingConfigs.release in build.gradle'); process.exit(1); }
+            fs.writeFileSync(gradlePath, g);
+            console.log('Configured android/app/build.gradle with versionCode=' + process.env.VERSION_CODE + ' and env-driven release signing.');
+          "
+      - name: Compile signed release APK with Gradle
+        working-directory: MatchVerse/android
+        env:
+          GOOGLE_SERVICES_JSON: ../google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          MV_KEYSTORE_PATH: ${{ runner.temp }}/matchverse-release.jks
+          MV_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MV_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MV_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPO_UPDATES_FINGERPRINT_OVERRIDE: ${{ steps.fp.outputs.runtime_version }}
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+      - name: Verify package ID, ABI, versionCode, signing cert & SHA-256
+        id: verify
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          EXPECTED_CODE: ${{ steps.meta.outputs.version_code }}
+          PREV_CODE: ${{ steps.meta.outputs.prev_code }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk MatchVerse-arm64.apk
 
           BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
           BADGING=$("$BUILD_TOOLS/aapt2" dump badging MatchVerse-arm64.apk)
           echo "$BADGING" | grep -E "^package:|^native-code:"
-          echo "$BADGING" | grep -q "name='ai.matchverse.careers'" || { echo "Package ID mismatch"; exit 1; }
-          echo "$BADGING" | grep -q "arm64-v8a" || { echo "Missing arm64-v8a ABI"; exit 1; }
+          echo "$BADGING" | grep -q "name='ai.matchverse.careers'" || { echo "::error::Package ID mismatch"; exit 1; }
+          echo "$BADGING" | grep -q "arm64-v8a" || { echo "::error::Missing arm64-v8a ABI"; exit 1; }
 
           VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
           VERSION_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
-          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then echo "Could not extract version metadata"; exit 1; fi
-
-          # Enforce strictly increasing versionCode relative to latest published GitHub release
-          PREV_NOTES=$(gh release view --json body -q .body 2>/dev/null || echo "")
-          PREV_CODE=$(echo "$PREV_NOTES" | sed -n 's/.*versionCode: \([0-9]*\).*/\1/p' | head -n 1 || true)
-          if [ -n "$PREV_CODE" ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
-            echo "versionCode ($VERSION_CODE) must exceed previous release ($PREV_CODE)"
+          if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then echo "::error::Could not extract version metadata"; exit 1; fi
+          if [ "$VERSION_CODE" != "$EXPECTED_CODE" ]; then echo "::error::versionCode mismatch (actual=$VERSION_CODE expected=$EXPECTED_CODE)"; exit 1; fi
+          if [ -n "$PREV_CODE" ] && [ "$PREV_CODE" -gt 0 ] && [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::versionCode ($VERSION_CODE) must exceed previous release ($PREV_CODE)"
             exit 1
           fi
+
+          # Independently verify embedded Expo Updates metadata inside compiled APK manifest
+          XMLTREE=$("$BUILD_TOOLS/aapt2" dump xmltree MatchVerse-arm64.apk --file AndroidManifest.xml)
+          echo "$XMLTREE" | grep -q "https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa" || { echo "::error::Missing or wrong EXPO_UPDATE_URL in compiled APK"; exit 1; }
+          echo "$XMLTREE" | grep -q "${{ steps.fp.outputs.runtime_version }}" || { echo "::error::Missing or wrong EXPO_RUNTIME_VERSION in compiled APK"; exit 1; }
+          echo "$XMLTREE" | grep -q "expo-channel-name" || { echo "::error::Missing UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY in compiled APK"; exit 1; }
+          echo "$XMLTREE" | grep -q "production" || { echo "::error::Missing production channel in compiled APK"; exit 1; }
+          echo "Verified embedded Expo Updates URL, runtimeVersion, and production channel inside APK."
 
           # Verify signing certificate matches approved EAS production keystore (never debug)
           "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
           ACTUAL_CERT=$(grep -i "SHA-256 digest:" certs.txt | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
           DEBUG_CERT="fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
-          if [ -z "$ACTUAL_CERT" ]; then echo "Failed to read signing certificate digest"; exit 1; fi
-          if [ "$ACTUAL_CERT" = "$DEBUG_CERT" ]; then echo "ERROR: APK is signed with Android Debug keystore"; exit 1; fi
-          if [ -n "$EXPECTED_CERT_SHA256" ]; then
-            NORM_EXPECTED=$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
-            if [ "$ACTUAL_CERT" != "$NORM_EXPECTED" ]; then
-              echo "ERROR: Signing cert mismatch! Actual=$ACTUAL_CERT Expected=$NORM_EXPECTED"
-              exit 1
-            fi
-            echo "Signing certificate verified against ANDROID_SIGNING_CERT_SHA256."
-          else
-            echo "WARNING: ANDROID_SIGNING_CERT_SHA256 secret not set yet. Record $ACTUAL_CERT after first approved build."
+          if [ -z "$ACTUAL_CERT" ]; then echo "::error::Failed to read signing certificate digest"; exit 1; fi
+          if [ "$ACTUAL_CERT" = "$DEBUG_CERT" ]; then echo "::error::APK is signed with Android Debug keystore"; exit 1; fi
+          if [ -z "$EXPECTED_CERT_SHA256" ]; then echo "::error::Missing ANDROID_SIGNING_CERT_SHA256 secret"; exit 1; fi
+          NORM_EXPECTED=$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+          if [ "$ACTUAL_CERT" != "$NORM_EXPECTED" ]; then
+            echo "::error::Signing cert mismatch! Actual=$ACTUAL_CERT Expected=$NORM_EXPECTED"
+            exit 1
           fi
 
           SHA256=$(sha256sum MatchVerse-arm64.apk | awk '{print $1}')
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$ACTUAL_CERT" >> "$GITHUB_OUTPUT"
+          echo "VERIFIED: version=$VERSION_NAME code=$VERSION_CODE runtime=${{ steps.fp.outputs.runtime_version }} SHA-256=$SHA256 cert=$ACTUAL_CERT"
+          if [ "$MODE" = "apk-validate" ]; then
+            echo "Validation-only mode complete: signed APK verified, NOT published."
+          fi
+      - name: Upload short-retention validation APK artifact (no secrets)
+        if: github.event.inputs.mode == 'apk-validate'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MatchVerse-arm64-validate-${{ steps.verify.outputs.version_code }}
+          path: MatchVerse/MatchVerse-arm64.apk
+          retention-days: 3
+          if-no-files-found: error
+      - name: Publish GitHub release & register draft in mv_releases
+        if: github.event.inputs.mode == 'apk'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          NOTES: ${{ inputs.message }}
+          MIN_CODE_INPUT: ${{ inputs.minimum_code }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          ACTUAL_CERT: ${{ steps.verify.outputs.cert_sha256 }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
           PERM_URL="https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/latest/download/MatchVerse-arm64.apk"
           IMMUTABLE_URL="https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/download/$TAG/MatchVerse-arm64.apk"
-          echo "Verified version=$VERSION_NAME code=$VERSION_CODE SHA-256=$SHA256"
 
           gh release create "$TAG" MatchVerse-arm64.apk \
             --title "MatchVerse $TAG" \
-            --notes "$NOTES"$'\n\n'"versionCode: $VERSION_CODE"$'\n'"SHA-256: \`$SHA256\`"$'\n'"Cert SHA-256: \`$ACTUAL_CERT\`"$'\n\n'"Permanent URL: $PERM_URL" \
+            --notes "$NOTES"$'\n\n'"versionCode: $VERSION_CODE"$'\n'"runtimeVersion: \`$RUNTIME_VERSION\`"$'\n'"SHA-256: \`$SHA256\`"$'\n'"Cert SHA-256: \`$ACTUAL_CERT\`"$'\n\n'"Permanent URL: $PERM_URL" \
             --latest
 
-          # Register draft release metadata via authenticated admin API using immutable URL (idempotent on 409)
           if [ -n "$ADMIN_API_URL" ] && [ -n "$ADMIN_TOKEN" ]; then
             MIN_CODE="${MIN_CODE_INPUT:-15}"
             if [ "$MIN_CODE" -gt "$VERSION_CODE" ]; then MIN_CODE="$VERSION_CODE"; fi
@@ -259,6 +381,8 @@ jobs:
           else
             echo "Skipping mv_releases auto-registration (MATCHVERSE_API_URL / ADMIN_RELEASE_TOKEN not configured)."
           fi
-      - name: Clean up temporary files
+      - name: Clean up temporary secrets & build artifacts
         if: always()
-        run: rm -f google-services.json build.json eas-stderr.log build-view.json build-view-err.log certs.txt MatchVerse-arm64.apk
+        run: |
+          rm -f google-services.json certs.txt MatchVerse-arm64.apk /tmp/rel_resp.txt
+          rm -f "$RUNNER_TEMP/matchverse-release.jks"
