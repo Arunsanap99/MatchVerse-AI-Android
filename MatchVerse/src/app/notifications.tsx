@@ -2,9 +2,10 @@ import { Text } from '@/components/mv/Typography';
 import { ui, Choices } from '@/components/mv/Guide';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router, useFocusEffect } from 'expo-router';
-import { Bell, CalendarDays, Sparkles, ClipboardCheck } from 'lucide-react-native';
+import { Bell, CalendarDays, Sparkles, ClipboardCheck, Trash2 } from 'lucide-react-native';
 import React, { useCallback, useRef, useState } from 'react';
 import {
+  Alert,
   AppState,
   ActivityIndicator,
   Pressable,
@@ -105,6 +106,44 @@ export default function NotificationsScreen() {
     });
   };
 
+  const handleDeleteOne = async (notifId: string) => {
+    if (!user) return;
+    const prev = items;
+    setItems((list) => list.filter((n) => n.id !== notifId));
+    const { error: delErr } = await getSupabaseClient()
+      .from('notifications')
+      .delete()
+      .eq('user_id', user.id)
+      .eq('id', notifId);
+    if (delErr) {
+      setItems(prev);
+      setError('Unable to delete notification.');
+    }
+  };
+
+  const handleClearAll = () => {
+    if (!user || items.length === 0) return;
+    Alert.alert('Clear notifications', 'Delete all notifications?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete all',
+        style: 'destructive',
+        onPress: async () => {
+          const prev = items;
+          setItems([]);
+          const { error: delErr } = await getSupabaseClient()
+            .from('notifications')
+            .delete()
+            .eq('user_id', user.id);
+          if (delErr) {
+            setItems(prev);
+            setError('Unable to clear notifications.');
+          }
+        },
+      },
+    ]);
+  };
+
   const shown = items.filter(
     (n) =>
       !tab ||
@@ -142,9 +181,16 @@ export default function NotificationsScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void load(true)} />}
       >
-        <Pressable onPress={() => router.push('/job-alerts')}>
-          <Text style={ui.link}>Notification preferences</Text>
-        </Pressable>
+        <View style={[ui.row, { justifyContent: 'space-between' }]}>
+          <Pressable onPress={() => router.push('/job-alerts')}>
+            <Text style={ui.link}>Notification preferences</Text>
+          </Pressable>
+          {items.length > 0 && (
+            <Pressable accessibilityRole="button" onPress={handleClearAll}>
+              <Text style={[ui.link, { color: COLORS.redText }]}>Clear all</Text>
+            </Pressable>
+          )}
+        </View>
         <Choices labels={['All', 'Interviews', 'Matches', 'Updates']} index={tab} onChange={choose} />
         {error ? <Text style={styles.err}>{error}</Text> : null}
         {loading ? (
@@ -200,6 +246,18 @@ export default function NotificationsScreen() {
                   {!n.read && (
                     <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.blue }} />
                   )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete notification"
+                    hitSlop={10}
+                    onPress={(e) => {
+                      e.stopPropagation?.();
+                      void handleDeleteOne(n.id);
+                    }}
+                    style={{ padding: 4 }}
+                  >
+                    <Trash2 size={16} color={COLORS.slateText} />
+                  </Pressable>
                 </View>
               </Pressable>
             </React.Fragment>

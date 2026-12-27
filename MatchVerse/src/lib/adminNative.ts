@@ -597,7 +597,12 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         const d = await request('delivery');
         for (const [status, n] of Object.entries(d.counts)) add('Push · ' + status, String(n));
       }
-      for (const h of r.history) add(h.title, when(h.created_at));
+      for (const h of r.history)
+        add(
+          h.title,
+          when(h.created_at),
+          btn('Delete', 'content/announcements/' + h.id, 'DELETE'),
+        );
     }
     if (key === 'promotions') {
       const fields = [

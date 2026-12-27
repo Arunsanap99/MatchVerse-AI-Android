@@ -128,6 +128,15 @@ content.delete('/promotions/:id', async (req, res) => {
     return void res.status(result.error ? 503 : 404).json({ error: 'Campaign not deleted' });
   res.json(result.data);
 });
+content.delete('/announcements/:id', async (req, res) => {
+  const db = getSupabaseAdminClient();
+  if (!db) return void res.sendStatus(503);
+  if (!uuid.safeParse(req.params.id).success) return void res.sendStatus(400);
+  const result = await db.from('hiring_announcements').delete().eq('id', req.params.id).select('id').maybeSingle();
+  if (result.error || !result.data)
+    return void res.status(result.error ? 503 : 404).json({ error: 'Notification not deleted' });
+  res.json(result.data);
+});
 content.put('/:type/:id', async (req, res) => {
   const { type, id } = req.params;
   const schema =
