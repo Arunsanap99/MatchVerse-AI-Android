@@ -301,18 +301,27 @@ function AIJobMatchesScreen() {
                   <Text style={styles.time}>{formatRelativeDate(job.postedAt)}</Text>
                   <View style={styles.actions}>
                     {verifiedJobUrl(job)?(<Pressable
-                      style={styles.applyBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Apply Now to ${job.title}`}
+                      style={({ pressed }) => [styles.applyBtn, pressed && { opacity: 0.88 }]}
                       onPress={() => {
                         router.push(('/apply/' + job.id) as import('expo-router').Href);
                       }}
                     >
                       <Text style={styles.applyText}>Apply Now</Text>
-                    </Pressable>):<Text>Unavailable</Text>}
-                    <Pressable style={styles.bookmarkBtn} onPress={() => toggleSave(job.id)} hitSlop={8}>
+                    </Pressable>):<Text style={styles.time}>Unavailable</Text>}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={saved ? 'Remove saved job' : 'Save job'}
+                      style={({ pressed }) => [styles.bookmarkBtn, pressed && { opacity: 0.75 }]}
+                      onPress={() => toggleSave(job.id)}
+                      hitSlop={6}
+                    >
                       <Bookmark
-                        size={18}
-                        color={saved ? COLORS.blue : COLORS.slateText}
+                        size={17}
+                        color={saved ? COLORS.blue : COLORS.navy}
                         fill={saved ? COLORS.blue : 'none'}
+                        strokeWidth={1.9}
                       />
                     </Pressable>
                   </View>
@@ -430,13 +439,24 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   time: { fontSize: 11.5, color: COLORS.slateText },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   applyBtn: {
-    backgroundColor: COLORS.blue,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    backgroundColor: '#2563EB',
+    height: 34,
+    paddingHorizontal: 16,
     borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  applyText: { fontSize: 12.5, fontWeight: '700', color: COLORS.white },
-  bookmarkBtn: { padding: 4 },
+  applyText: { fontSize: 12.5, fontWeight: '600', color: COLORS.white, letterSpacing: -0.1 },
+  bookmarkBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

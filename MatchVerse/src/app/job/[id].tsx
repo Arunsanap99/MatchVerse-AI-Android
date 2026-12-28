@@ -398,16 +398,45 @@ export default function JobDetailScreen() {
       </ScrollView>
 
       <StickyFooter>
-        <View style={{ flexDirection: 'row', gap: 10 }}>
+        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
           <Pressable
-            accessibilityLabel="Save job"
+            accessibilityRole="button"
+            accessibilityLabel={saved ? 'Remove saved job' : 'Save job'}
             onPress={() => void handleToggleSave()}
-            style={[ui.box, { padding: 12 }]}
+            style={({ pressed }) => ({
+              width: 48,
+              height: 48,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: '#E2E8F0',
+              backgroundColor: COLORS.white,
+              alignItems: 'center',
+              justifyContent: 'center',
+              opacity: pressed ? 0.75 : 1,
+            })}
           >
-            <Bookmark size={21} color={COLORS.blue} fill={saved ? COLORS.blue : 'none'} />
+            <Bookmark size={20} color={saved ? '#2563EB' : COLORS.navy} fill={saved ? '#2563EB' : 'none'} strokeWidth={1.9} />
           </Pressable>
           <View style={{ flex: 1 }}>
-            {canApply?<PrimaryButton title="Apply Now" onPress={handleOpenApply}/>:<Text>Application unavailable</Text>}
+            {canApply ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Apply Now"
+                onPress={handleOpenApply}
+                style={({ pressed }) => ({
+                  height: 48,
+                  borderRadius: 10,
+                  backgroundColor: '#2563EB',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  opacity: pressed ? 0.88 : 1,
+                })}
+              >
+                <Text style={{ color: COLORS.white, fontSize: 15, fontWeight: '600', letterSpacing: -0.1 }}>Apply Now</Text>
+              </Pressable>
+            ) : (
+              <Text style={{ textAlign: 'center', color: COLORS.slateText }}>Application unavailable</Text>
+            )}
           </View>
         </View>
       </StickyFooter>

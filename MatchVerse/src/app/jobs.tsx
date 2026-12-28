@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState, useRef } from 'react';
 import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ExternalLink } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
@@ -140,18 +139,17 @@ export default function Jobs() {
                   e.stopPropagation?.();
                   void openDirectApply(j);
                 }}
-                style={{
-                  flexDirection: 'row',
+                style={({ pressed }) => ({
+                  backgroundColor: '#2563EB',
+                  height: 34,
+                  paddingHorizontal: 16,
+                  borderRadius: 8,
                   alignItems: 'center',
-                  gap: 5,
-                  backgroundColor: C.blue,
-                  paddingHorizontal: 12,
-                  paddingVertical: 7,
-                  borderRadius: 10,
-                }}
+                  justifyContent: 'center',
+                  opacity: pressed ? 0.88 : 1,
+                })}
               >
-                <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply Now</Text>
-                <ExternalLink size={12} color="white" />
+                <Text style={{ color: 'white', fontWeight: '600', fontSize: 12.5, letterSpacing: -0.1 }}>Apply Now</Text>
               </Pressable>
             ) : (
               <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
