@@ -170,13 +170,13 @@ export default function Jobs() {
           onPress={() => router.push(('/job/' + j.id) as never)}
         >
           <View style={cardStyles.topRow}>
-            <Mark name={j.companyName} company={j.company} size={36} />
+            <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} size={36} />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
               <Text style={cardStyles.company} numberOfLines={1}>{[j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 ')}</Text>
             </View>
           </View>
-          <SalaryLabel value={j.salaryText} />
+          <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
           {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>
             <View style={cardStyles.actions}>

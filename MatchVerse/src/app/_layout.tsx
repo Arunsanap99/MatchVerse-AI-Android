@@ -13,6 +13,8 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 
 import { COLORS } from '@/constants/mockData';
 import { AuthProvider, useAuth } from '@/providers/AuthProvider';
+import { CompanyBrandProvider } from '@/providers/CompanyBrandProvider';
+import { FxRatesProvider } from '@/providers/FxRatesProvider';
 import { OtaUpdateProvider } from '@/providers/OtaUpdateProvider';
 
 if (Platform.OS !== 'web')
@@ -102,17 +104,21 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <OtaUpdateProvider>
-          <ConfigProvider>
-            <StatusBar style="dark" />
-            <AuthGate>
-              <Stack
-                screenOptions={{
-                  headerShown: false,
-                  contentStyle: { backgroundColor: COLORS.white },
-                }}
-              />
-            </AuthGate>
-          </ConfigProvider>
+          <FxRatesProvider>
+            <CompanyBrandProvider>
+              <ConfigProvider>
+                <StatusBar style="dark" />
+                <AuthGate>
+                  <Stack
+                    screenOptions={{
+                      headerShown: false,
+                      contentStyle: { backgroundColor: COLORS.white },
+                    }}
+                  />
+                </AuthGate>
+              </ConfigProvider>
+            </CompanyBrandProvider>
+          </FxRatesProvider>
         </OtaUpdateProvider>
       </AuthProvider>
     </SafeAreaProvider>

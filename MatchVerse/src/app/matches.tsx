@@ -264,7 +264,7 @@ function AIJobMatchesScreen() {
             return (
               <Pressable key={job.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.cardTop}>
-                  <Mark name={job.companyName} company={job.company} size={36} />
+                  <Mark name={job.companyName} companyId={job.companyId} applyUrl={job.applyUrl} company={job.company} size={36} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.jobTitle} numberOfLines={2}>
                       {job.title}
@@ -280,7 +280,7 @@ function AIJobMatchesScreen() {
                   </View>
                 </View>
 
-                <SalaryLabel value={job.salaryText} />
+                <SalaryLabel value={job.salaryText} country={job.country} location={job.location} />
                 {job.skills.length > 0 ? (
                   <Text style={styles.matchLine} numberOfLines={1}>
                     {job.skills.slice(0, 4).join(' • ')}

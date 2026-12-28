@@ -237,7 +237,8 @@ jobs:
             MatchVerse/scripts/release-check.test.mjs \
             MatchVerse/scripts/classify-changes.test.mjs \
             MatchVerse/scripts/release-meta.test.mjs \
-            MatchVerse/scripts/ota-policy.test.mjs
+            MatchVerse/scripts/ota-policy.test.mjs \
+            MatchVerse/scripts/salary-format.test.mjs
       - name: Validate workflow YAML syntax
         run: |
           python3 -c "
@@ -344,7 +345,8 @@ jobs:
             scripts/release-check.test.mjs \
             scripts/classify-changes.test.mjs \
             scripts/release-meta.test.mjs \
-            scripts/ota-policy.test.mjs
+            scripts/ota-policy.test.mjs \
+            scripts/salary-format.test.mjs
 
       - name: Advisory ESLint check (non-blocking for pre-existing debt)
         continue-on-error: true

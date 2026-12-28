@@ -1,3 +1,4 @@
+import { CompanyOverviewSection } from '@/components/mv/CompanyOverviewSection';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Text } from '@/components/mv/Typography';
 import { cleanPosting } from '@/components/mv/cleanPosting';
@@ -205,7 +206,13 @@ export default function JobDetailScreen() {
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
         <View style={styles.roleCard}>
           <View style={styles.roleTop}>
-            <Mark name={job.companyName} size={48} />
+            <Mark
+              name={job.companyName}
+              size={48}
+              companyId={job.companyId}
+              applyUrl={job.applyUrl}
+              company={job.company}
+            />
             <View style={{ flex: 1 }}>
               <Text style={styles.roleTitle}>{job.title}</Text>
               <Text style={styles.roleSub}>
@@ -217,7 +224,7 @@ export default function JobDetailScreen() {
             <MatchPill label={fit ? fit.score + '% Match' : job.sourceId || 'Verified'} />
           </View>
 
-          <SalaryLabel value={job.salaryText} />
+          <SalaryLabel value={job.salaryText} country={job.country} location={job.location} showDetails />
           <Text style={styles.meta}>
             {[
               job.employmentType ? job.employmentType.replace(/[_-]+/g, ' ') : '',
@@ -250,28 +257,12 @@ export default function JobDetailScreen() {
 
         {tab === 'Company' && (
           <View style={styles.sectionWrap}>
-            <Text style={styles.sectionTitle}>About {job.companyName}</Text>
-            <View style={ui.wrap}>
-              {[
-                ['Industry', company?.industry],
-                ['Headquarters', company?.location],
-                ['Location', job.location],
-                ['Work mode', job.remote ? 'Remote' : 'See job description'],
-              ].map(([label, v]) => (
-                <View key={label} style={[ui.box, { width: '48%', padding: 11 }]}>
-                  <Text style={ui.muted}>{label}</Text>
-                  <Text style={ui.title}>{v || 'Not listed'}</Text>
-                </View>
-              ))}
-            </View>
-            <Text style={ui.title}>Culture &amp; Benefits</Text>
-            <Text style={ui.muted}>
-              {description
-                .split(/[.!?] |\n/)
-                .filter((x) => /benefit|culture|insurance|teamwork/i.test(x))
-                .slice(0, 2)
-                .join('. ') || 'Check the employer listing for benefits.'}
-            </Text>
+            <CompanyOverviewSection
+              job={job}
+              fallbackIndustry={company?.industry}
+              fallbackLocation={company?.location}
+              fallbackWebsite={company?.website}
+            />
             {job.companyId && (
               <PrimaryButton
                 title="View Full Company Profile"
@@ -372,6 +363,12 @@ export default function JobDetailScreen() {
                 </Pressable>
               </View>
             )}
+            <CompanyOverviewSection
+              job={job}
+              fallbackIndustry={company?.industry}
+              fallbackLocation={company?.location}
+              fallbackWebsite={company?.website}
+            />
           </View>
         )}
 

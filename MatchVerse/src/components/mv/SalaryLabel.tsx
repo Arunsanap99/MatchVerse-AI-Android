@@ -1,24 +1,72 @@
+import React from 'react';
+import { StyleSheet, View } from 'react-native';
+
+import { localizeSalary } from '@/lib/salaryFormat';
+import { useFxRates } from '@/providers/FxRatesProvider';
 import { Text } from './Typography';
 
-export function formatSalary(value?: string | null) {
-  const raw = value?.trim();
-  if (!raw) return '';
-  const pattern = /^(INR|CAD|USD|EUR|GBP|AUD|PEN|\u20b9|\$|\u20ac|\u00a3)\s*([\d,]+(?:\.\d+)?)(?:\s*[-\u2013\u2014]\s*(INR|CAD|USD|EUR|GBP|AUD|PEN|\u20b9|\$|\u20ac|\u00a3)?\s*([\d,]+(?:\.\d+)?))?(?:\s*(?:\/|per\s+)?\s*(year|annum|yr|hour|hr|month|week|day)(?:ly)?)?$/i;
-  const match = pattern.exec(raw);
-  if (!match) return raw;
-  const [, code, low, secondCode, high, period] = match;
-  const symbols: Record<string,string> = { INR:'\u20b9', CAD:'CA$', USD:'US$', AUD:'A$', EUR:'\u20ac', GBP:'\u00a3', PEN:'PEN ' };
-  const symbol = symbols[code.toUpperCase()] ?? code;
-  if (secondCode && (symbols[secondCode.toUpperCase()] ?? secondCode) !== symbol) return raw;
-  const formatter = new Intl.NumberFormat(symbol === '\u20b9' ? 'en-IN' : 'en-US', {maximumFractionDigits: 2});
-  const amount = (n: string) => symbol + formatter.format(Number(n.replace(/,/g, '')));
-  const range = high && amount(high) !== amount(low) ? ' \u2013 ' + amount(high) : '';
-  const units: Record<string,string> = { yr:'year', annum:'year', hr:'hour' };
-  return amount(low) + range + (period ? ' / ' + (units[period.toLowerCase()] ?? period.toLowerCase()) : '');
+export function SalaryLabel({
+  value,
+  country,
+  location,
+  showDetails = false,
+}: {
+  value?: string | null;
+  country?: string | null;
+  location?: string | null;
+  showDetails?: boolean;
+}) {
+  const fx = useFxRates();
+  const localized = localizeSalary(value, fx, { country, location });
+  if (!localized) return null;
+
+  if (!showDetails) {
+    return (
+      <Text style={styles.compact} numberOfLines={1}>
+        {localized.display}
+      </Text>
+    );
+  }
+
+  return (
+    <View style={styles.detailWrap}>
+      <Text style={styles.detailPrimary}>{localized.display}</Text>
+      {localized.isConverted && (
+        <Text style={styles.detailMeta}>
+          Original: {localized.originalFormatted}
+          {localized.rateDate ? ` · Approx. INR conversion (${localized.rateDate})` : ' · Approximate INR conversion'}
+        </Text>
+      )}
+      {!localized.isConverted && localized.missingRate && (
+        <Text style={styles.detailMeta}>
+          Original employer pay ({localized.currency}). INR conversion unavailable offline.
+        </Text>
+      )}
+    </View>
+  );
 }
 
-export function SalaryLabel({value}:{value?:string|null}) {
-  const salary = formatSalary(value);
-  if (!salary) return null;
-  return <Text style={{color:'#007A75',fontSize:13,fontWeight:'700',lineHeight:18,fontVariant:['tabular-nums']}}>{salary}</Text>;
-}
+const styles = StyleSheet.create({
+  compact: {
+    color: '#007A75',
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 18,
+    fontVariant: ['tabular-nums'],
+  },
+  detailWrap: {
+    gap: 2,
+  },
+  detailPrimary: {
+    color: '#007A75',
+    fontSize: 15,
+    fontWeight: '700',
+    lineHeight: 20,
+    fontVariant: ['tabular-nums'],
+  },
+  detailMeta: {
+    color: '#64748B',
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+});

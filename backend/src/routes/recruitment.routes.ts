@@ -1,9 +1,11 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { z } from 'zod';
 
 import { env } from '../config/env.js';
 import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
+import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
+import { loadFxRates } from '../services/fxRates.js';
 
 export const recruitmentRouter = Router();
 
@@ -335,6 +337,125 @@ recruitmentRouter.get('/companies', async (req, res) => {
     limit,
     nextCursor: count && to + 1 < count ? String(page + 1) : null,
   });
+});
+
+const BATCH_BRAND_SCHEMA = z.object({
+  items: z
+    .array(
+      z.object({
+        key: z.string().min(1).max(160),
+        companyId: z.string().uuid().nullable().optional(),
+        companyName: z.string().max(160).nullable().optional(),
+        applyUrl: z.string().max(1024).nullable().optional(),
+      }),
+    )
+    .max(50),
+});
+
+async function handleCompanyOverview(
+  params: { companyId?: string | null; companyName?: string | null; applyUrl?: string | null; excludeJobId?: string | null },
+  res: Response,
+) {
+  if (!env.hasSupabasePublic) {
+    res.status(503).json({ error: 'Supabase is not configured.' });
+    return;
+  }
+  try {
+    const overview = await resolveCompanyOverview({
+      companyId: params.companyId ?? null,
+      companyName: params.companyName ?? null,
+      applyUrl: params.applyUrl ?? null,
+    });
+
+    const db = getSupabasePublicClient();
+    const nowIso = new Date().toISOString();
+    let otherQuery = db
+      .from('jobs')
+      .select(CARD_COLUMNS, { count: 'estimated' })
+      .eq('status', 'published')
+      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+      .order('posted_at', { ascending: false, nullsFirst: false })
+      .limit(6);
+
+    if (overview.id) {
+      otherQuery = otherQuery.eq('company_id', overview.id);
+    } else if (overview.name && overview.name !== 'Company') {
+      otherQuery = otherQuery.ilike('company_name', escapeLike(overview.name));
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+      res.json({ company: overview, otherJobs: [], activeJobsCount: 0 });
+      return;
+    }
+    if (params.excludeJobId && UUID_SCHEMA.safeParse(params.excludeJobId).success) {
+      otherQuery = otherQuery.neq('id', params.excludeJobId);
+    }
+
+    const { data: jobsData, count } = await otherQuery;
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    res.json({
+      company: overview,
+      otherJobs: (jobsData ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
+      activeJobsCount: typeof count === 'number' ? count : (jobsData?.length ?? 0),
+    });
+  } catch (err) {
+    logError('recruitment.company.overview', err);
+    res.status(500).json({ error: 'Unable to load company overview.' });
+  }
+}
+
+recruitmentRouter.get('/fx-rates', async (_req, res) => {
+  try {
+    const snapshot = await loadFxRates();
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=43200');
+    res.json(snapshot);
+  } catch (err) {
+    logError('recruitment.fxRates', err);
+    res.status(503).json({ error: 'Exchange rates temporarily unavailable.' });
+  }
+});
+
+recruitmentRouter.post('/companies/batch', async (req, res) => {
+  const parsed = BATCH_BRAND_SCHEMA.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid company batch request.' });
+    return;
+  }
+  if (!env.hasSupabasePublic) {
+    res.json({ items: {} });
+    return;
+  }
+  try {
+    const items = await batchResolveCompanyBrands(parsed.data.items);
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600');
+    res.json({ items });
+  } catch (err) {
+    logError('recruitment.companies.batch', err);
+    res.status(500).json({ error: 'Unable to resolve company brands.' });
+  }
+});
+
+recruitmentRouter.get('/company-overview', async (req, res) => {
+  const rawId = typeof req.query.companyId === 'string' ? req.query.companyId.trim() : '';
+  const companyId = UUID_SCHEMA.safeParse(rawId).success ? rawId : null;
+  const companyName = typeof req.query.companyName === 'string' ? req.query.companyName.trim().slice(0, 160) : '';
+  const applyUrl = typeof req.query.applyUrl === 'string' ? req.query.applyUrl.trim().slice(0, 1024) : '';
+  const excludeJobId = typeof req.query.excludeJobId === 'string' ? req.query.excludeJobId.trim() : '';
+
+  if (!companyId && !companyName && !applyUrl) {
+    res.status(400).json({ error: 'Provide companyId, companyName, or applyUrl.' });
+    return;
+  }
+  await handleCompanyOverview({ companyId, companyName, applyUrl, excludeJobId }, res);
+});
+
+recruitmentRouter.get('/companies/:companyId/overview', async (req, res) => {
+  if (!UUID_SCHEMA.safeParse(req.params.companyId).success) {
+    res.status(404).json({ error: 'Company not found.' });
+    return;
+  }
+  const applyUrl = typeof req.query.applyUrl === 'string' ? req.query.applyUrl.trim().slice(0, 1024) : '';
+  const excludeJobId = typeof req.query.excludeJobId === 'string' ? req.query.excludeJobId.trim() : '';
+  await handleCompanyOverview({ companyId: req.params.companyId, applyUrl, excludeJobId }, res);
 });
 
 recruitmentRouter.get('/companies/:companyId', async (req, res) => {

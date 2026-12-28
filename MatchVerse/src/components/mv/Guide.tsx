@@ -2,76 +2,77 @@ import { Text } from '@/components/mv/Typography';
 import React from 'react';
 import { Image, View, Pressable, ScrollView } from 'react-native';
 import { COLORS as C } from '@/constants/mockData';
+import { letterTileStyle, useCompanyBrand } from '@/providers/CompanyBrandProvider';
 import { ui } from './ui';
 export { ui } from './ui';
-const MARK_PALETTE = [
-  { bg: '#DBEAFE', fg: '#1D4ED8' },
-  { bg: '#DCFCE7', fg: '#15803D' },
-  { bg: '#FEF3C7', fg: '#B45309' },
-  { bg: '#FCE7F3', fg: '#BE185D' },
-  { bg: '#E0E7FF', fg: '#4338CA' },
-  { bg: '#CCFBF1', fg: '#0F766E' },
-  { bg: '#FEE2E2', fg: '#B91C1C' },
-  { bg: '#F3E8FF', fg: '#7E22CE' },
-] as const;
-
-export function Mark({ name, size = 36, company }: {
+export function Mark({
+  name,
+  size = 36,
+  company,
+  companyId,
+  applyUrl,
+}: {
   name: string;
   size?: number;
   company?: { logo_url?: string | null; website?: string | null } | null;
+  companyId?: string | null;
+  applyUrl?: string | null;
 }) {
-  const [failed, setFailed] = React.useState<string>();
+  const { logoUrl, markFailed } = useCompanyBrand(companyId, name, applyUrl, company?.logo_url);
+  const tile = letterTileStyle(name);
+  const radius = Math.max(7, Math.round(size * 0.22));
 
-  const cleanName = name.trim();
-  const key = cleanName.toLowerCase();
-  const logo =
-    key === 'google'
-      ? require('../../../assets/google.png')
-      : key === 'stripe'
-        ? require('../../../assets/stripe.png')
-        : key === 'veolia' ? require('../../../assets/veolia.png') : null;
-  const uri = company?.logo_url;
-  const remote = uri?.startsWith('https://') && uri !== failed ? uri : undefined;
-  if (logo || remote)
+  if (logoUrl) {
     return (
       <View
         style={{
           height: size,
           width: size,
+          flexShrink: 0,
           alignItems: 'center',
           justifyContent: 'center',
-          borderRadius: 7,
-          backgroundColor: 'white',
+          borderRadius: radius,
+          backgroundColor: '#FFFFFF',
           borderWidth: 1,
           borderColor: C.slateBorder,
+          overflow: 'hidden',
         }}
       >
-        <Image resizeMode="contain" accessibilityLabel={cleanName} onError={() => setFailed(remote)} source={logo || { uri: remote }} style={{ height: size * 0.76, width: size * 0.76 }} />
+        <Image
+          resizeMode="contain"
+          accessibilityLabel={name}
+          onError={() => markFailed(logoUrl)}
+          source={{ uri: logoUrl }}
+          style={{ height: size * 0.78, width: size * 0.78 }}
+        />
       </View>
     );
-
-  const letterMatch = /[A-Za-z0-9]/.exec(cleanName);
-  const letter = (letterMatch?.[0] ?? '?').toUpperCase();
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
-  const tone = MARK_PALETTE[hash % MARK_PALETTE.length];
+  }
 
   return (
     <View
-      accessibilityLabel={cleanName}
+      accessibilityLabel={name}
       style={{
         height: size,
         width: size,
+        flexShrink: 0,
         alignItems: 'center',
         justifyContent: 'center',
-        borderRadius: 7,
-        backgroundColor: tone.bg,
+        borderRadius: radius,
+        backgroundColor: tile.bg,
         borderWidth: 1,
-        borderColor: C.slateBorder,
+        borderColor: tile.border,
       }}
     >
-      <Text style={{ fontSize: Math.max(12, Math.round(size * 0.44)), fontWeight: '700', color: tone.fg }}>
-        {letter}
+      <Text
+        style={{
+          fontSize: Math.round(size * 0.44),
+          color: tile.fg,
+          fontWeight: '800',
+          includeFontPadding: false,
+        }}
+      >
+        {tile.letter}
       </Text>
     </View>
   );

@@ -98,11 +98,11 @@ export default function Home() {
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
   const row = (j: LiveJob, score?: number) => (
     <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
-      <Mark name={j.companyName} company={j.company} />
+      <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} />
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={ui.title}>{j.title}</Text>
         <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
-        <SalaryLabel value={j.salaryText} />
+        <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
       </View>
       <Text style={ui.link}>
         {score !== undefined ? score + '%' : j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
@@ -207,17 +207,25 @@ export default function Home() {
           {[...companies]
             .sort((a, b) => b[1] - a[1])
             .slice(0, 8)
-            .map(([name, n]) => (
-              <Pressable
-                key={name}
-                style={ui.box}
-                onPress={() => go('/jobs?company=' + encodeURIComponent(name))}
-              >
-                <Mark name={name} />
-                <Text style={ui.title}>{name}</Text>
-                <Text style={ui.muted}>{n} recent</Text>
-              </Pressable>
-            ))}
+            .map(([name, n]) => {
+              const sample = recent.find((j) => j.companyName === name);
+              return (
+                <Pressable
+                  key={name}
+                  style={ui.box}
+                  onPress={() => go('/jobs?company=' + encodeURIComponent(name))}
+                >
+                  <Mark
+                    name={name}
+                    companyId={sample?.companyId}
+                    applyUrl={sample?.applyUrl}
+                    company={sample?.company}
+                  />
+                  <Text style={ui.title}>{name}</Text>
+                  <Text style={ui.muted}>{n} recent</Text>
+                </Pressable>
+              );
+            })}
         </ScrollView>
         {section('Recently posted', '/jobs')}
         {recent.slice(3, 6).map((j) => row(j))}

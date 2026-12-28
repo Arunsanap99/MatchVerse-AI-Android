@@ -106,22 +106,30 @@ export default function SavedJobsScreen() {
         ) : tab === 1 ? (
           <>
             <Text style={ui.title}>Companies in saved jobs</Text>
-            {companies.map((name) => (
-              <Pressable
-                key={name}
-                style={[ui.box, ui.row]}
-                onPress={() => router.push({ pathname: '/jobs', params: { q: name } })}
-              >
-                <Mark name={name} />
-                <View style={{ flex: 1 }}>
-                  <Text style={ui.title}>{name}</Text>
-                  <Text style={ui.muted}>
-                    {items.filter((x) => x.jobs?.company_name === name).length} saved
-                  </Text>
-                </View>
-                <Text style={ui.link}>View roles</Text>
-              </Pressable>
-            ))}
+            {companies.map((name) => {
+              const sample = items.find((x) => x.jobs?.company_name === name)?.jobs;
+              return (
+                <Pressable
+                  key={name}
+                  style={[ui.box, ui.row]}
+                  onPress={() => router.push({ pathname: '/jobs', params: { q: name } })}
+                >
+                  <Mark
+                    name={name}
+                    companyId={sample?.company_id}
+                    applyUrl={sample?.apply_url}
+                    company={sample?.company}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={ui.title}>{name}</Text>
+                    <Text style={ui.muted}>
+                      {items.filter((x) => x.jobs?.company_name === name).length} saved
+                    </Text>
+                  </View>
+                  <Text style={ui.link}>View roles</Text>
+                </Pressable>
+              );
+            })}
           </>
         ) : (
           items.map((item) => {
@@ -138,7 +146,12 @@ export default function SavedJobsScreen() {
             return (
               <Pressable key={item.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.row}>
-                  <Mark name={job.company_name} />
+                  <Mark
+                    name={job.company_name}
+                    companyId={job.company_id}
+                    applyUrl={job.apply_url}
+                    company={job.company}
+                  />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.title}>{job.title}</Text>
                     <Text style={styles.sub}>
@@ -156,7 +169,7 @@ export default function SavedJobsScreen() {
                     <Trash2 size={17} color={COLORS.redText} />
                   </Pressable>
                 </View>
-                <SalaryLabel value={job.salary_text} />
+                <SalaryLabel value={job.salary_text} country={job.country} location={job.location} />
                 <View style={styles.footer}>
                   <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>
                   {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})?(<Pressable
