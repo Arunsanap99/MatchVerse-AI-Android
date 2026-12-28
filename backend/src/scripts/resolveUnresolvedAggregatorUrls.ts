@@ -12,8 +12,48 @@ import {
 } from '../lib/firestore.js';
 import type { FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
 import { isAggregatorListingHost, resolvePermittedRedirect, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
-import { resolveLeadWithEvidence, computeTitleSimilarity, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
+import { resolveLeadWithEvidence, computeTitleSimilarity, normalizeCompanyName, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
 import { extractExactLinkedInJob, isSafePublicFetchUrl, resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+import { boards } from '../services/ingestion/urlVerifier.js';
+import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
+
+const boardsByNormName = new Map<string, Array<{ type: SupportedAtsType; slug: string; name: string }>>();
+for (const [type, slug, name] of boards) {
+  const k = normalizeCompanyName(name);
+  if (!k) continue;
+  const list = boardsByNormName.get(k) ?? [];
+  list.push({ type: type as SupportedAtsType, slug, name });
+  boardsByNormName.set(k, list);
+}
+const companyBoardCache = new Map<string, VerifiedCatalogJob[]>();
+
+async function getCompanyVerifiedJobs(companyName: string): Promise<VerifiedCatalogJob[]> {
+  const norm = normalizeCompanyName(companyName);
+  if (!norm) return [];
+  if (companyBoardCache.has(norm)) return companyBoardCache.get(norm)!;
+  const out: VerifiedCatalogJob[] = [];
+  for (const b of (boardsByNormName.get(norm) ?? []).slice(0, 2)) {
+    try {
+      const liveJobs = await fetchAtsBoard({ atsType: b.type, identifier: b.slug, companyName: b.name });
+      for (const j of liveJobs) {
+        if (!j.applyUrl) continue;
+        try { if (isAggregatorListingHost(new URL(j.applyUrl).hostname)) continue; } catch { continue; }
+        out.push({
+          companyName: j.companyName || b.name,
+          title: j.title,
+          location: j.location,
+          applyUrl: j.applyUrl,
+          sourceId: b.type,
+          postedAt: j.postedAt,
+        });
+      }
+    } catch {
+      // non-fatal transient board error
+    }
+  }
+  companyBoardCache.set(norm, out);
+  return out;
+}
 
 async function discoverOfficialUrlFromJsonLd(
   careersUrl: string | null | undefined,
@@ -271,7 +311,7 @@ async function main() {
     blockedAggregatorRedirects += descCandidates.blockedAggregator;
     if (descCandidates.linkedinUrl) exactLinkedinMatches++;
 
-    // Stage 2: Independent employer ATS vacancy match via verified catalog pool
+    // Stage 2: Independent employer ATS vacancy match (verified pool + cached live ATS board API!)
     let match: { matched: boolean; applyUrl: string; matchedSourceId?: string | null } = descCandidates.directUrl
       ? { matched: true, applyUrl: descCandidates.directUrl, matchedSourceId: j.source_id }
       : resolveLeadWithEvidence(
@@ -283,6 +323,16 @@ async function main() {
           },
           verifiedPool,
         );
+
+    if (!match.matched) {
+      const companyLivePool = await getCompanyVerifiedJobs(j.company_name);
+      if (companyLivePool.length) {
+        match = resolveLeadWithEvidence(
+          { companyName: j.company_name, title: j.title, location: j.location, postedAt: j.posted_at },
+          companyLivePool,
+        );
+      }
+    }
 
     // Stage 2.2: Official careers page JobPosting structured-data discovery (prioritized before LinkedIn!)
     if (!match.matched && j.company_careers_url && !isAggregatorUrl(j.company_careers_url)) {
