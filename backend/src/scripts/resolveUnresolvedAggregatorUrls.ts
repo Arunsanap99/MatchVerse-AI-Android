@@ -12,8 +12,71 @@ import {
 } from '../lib/firestore.js';
 import type { FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
 import { isAggregatorListingHost, resolvePermittedRedirect, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
-import { resolveLeadWithEvidence, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
-import { extractExactLinkedInJob, resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+import { resolveLeadWithEvidence, computeTitleSimilarity, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
+import { extractExactLinkedInJob, isSafePublicFetchUrl, resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+
+async function discoverOfficialUrlFromJsonLd(
+  careersUrl: string | null | undefined,
+  companyName: string,
+  title: string,
+  location: string | null | undefined,
+): Promise<string | null> {
+  if (!careersUrl || !isSafePublicFetchUrl(careersUrl)) return null;
+  try {
+    const res = await fetch(careersUrl, {
+      redirect: 'follow',
+      headers: {
+        Accept: 'text/html',
+        'User-Agent': 'MatchVerse-Discovery/1.0 (+https://matchverse-ai-android.onrender.com)',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok || !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) return null;
+    const html = (await res.text()).slice(0, 200_000);
+    const blocks = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) ?? [];
+    const candidates: Array<{ url?: string; title?: string; location?: string }> = [];
+    const visit = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (obj['@graph']) visit(obj['@graph']);
+      if (String(obj['@type'] ?? '').toLowerCase() === 'jobposting' && typeof obj.url === 'string' && typeof obj.title === 'string') {
+        const loc = obj.jobLocation && typeof obj.jobLocation === 'object' ? JSON.stringify(obj.jobLocation) : undefined;
+        candidates.push({ url: obj.url, title: obj.title, location: loc });
+      }
+    };
+    for (const block of blocks) {
+      const inner = block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim();
+      try {
+        visit(JSON.parse(inner));
+      } catch {
+        continue;
+      }
+    }
+    let bestUrl: string | null = null;
+    let bestSim = 0;
+    for (const c of candidates) {
+      if (!c.url || !c.title) continue;
+      const clean = sanitizeHttpUrl(c.url);
+      if (!clean) continue;
+      const dest = resolveUniversalDestination({ officialEmployerUrl: clean, atsUrl: clean });
+      if (dest.destinationType !== 'official_direct_apply' && dest.destinationType !== 'official_ats_apply') continue;
+      const sim = computeTitleSimilarity(title, c.title);
+      if (sim >= 0.6 && sim > bestSim && dest.selectedUrl) {
+        bestSim = sim;
+        bestUrl = dest.selectedUrl;
+      }
+    }
+    void companyName;
+    void location;
+    return bestUrl;
+  } catch {
+    return null;
+  }
+}
 import { discoverExactJobUrl, getConfiguredSearchProvider } from '../services/ingestion/exactJobSearch.js';
 
 function extractCandidatesFromDescription(
@@ -178,6 +241,7 @@ async function main() {
   let scanned = 0;
   let aggregatorSeen = 0;
   let resolved = 0;
+  let linkedinUpgradedToOfficial = 0;
   let exactLinkedinMatches = 0;
   let blockedAggregatorRedirects = 0;
   let unchanged = 0;
@@ -190,9 +254,10 @@ async function main() {
     lastCursor = doc.id;
     if (j.status !== 'published') continue;
 
+    const isExistingLinkedin = Boolean(extractExactLinkedInJob(j.apply_url));
     const currentIsAggregator = isAggregatorUrl(j.apply_url) || j.apply_url_kind === 'listing';
-    if (!currentIsAggregator) continue;
-    aggregatorSeen++;
+    if (!currentIsAggregator && !isExistingLinkedin) continue;
+    if (currentIsAggregator) aggregatorSeen++;
 
     // Stage 1: Extract permitted direct/ATS links & exact LinkedIn job URLs from description
     const descCandidates = extractCandidatesFromDescription(j.description_text, j.source_id);
@@ -211,6 +276,14 @@ async function main() {
           },
           verifiedPool,
         );
+
+    // Stage 2.2: Official careers page JobPosting structured-data discovery (prioritized before LinkedIn!)
+    if (!match.matched && j.company_careers_url && !isAggregatorUrl(j.company_careers_url)) {
+      const jsonLdUrl = await discoverOfficialUrlFromJsonLd(j.company_careers_url, j.company_name, j.title, j.location);
+      if (jsonLdUrl) {
+        match = { matched: true, applyUrl: jsonLdUrl, matchedSourceId: j.source_id };
+      }
+    }
 
     // Stage 2.5: Authorized independent exact-job search API (Brave / Google CSE / Serper)
     let searchLinkedinUrl: string | null = null;
@@ -283,6 +356,7 @@ async function main() {
       }
     }
     resolved++;
+    if (isExistingLinkedin) linkedinUpgradedToOfficial++;
   }
 
   cp.lastCursor = docs.length < limit && !pausedQuota ? null : lastCursor;
@@ -309,6 +383,7 @@ async function main() {
         scanned,
         aggregatorSeen,
         resolved,
+        linkedinUpgradedToOfficial,
         exactLinkedinMatches,
         blockedAggregatorRedirects,
         unchanged,
