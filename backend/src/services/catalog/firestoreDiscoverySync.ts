@@ -32,6 +32,7 @@ export interface DiscoveredBoardRecord {
   companyHeadquarters?: string | null;
   companyIndustry?: string | null;
   companyLinkedinUrl?: string | null;
+  ownershipEvidence?: 'embedded_on_official_site' | 'board_name_match' | 'api_company_match' | null;
   discoveredFrom?: string | null;
   verifiedAt?: string | null;
 }
@@ -281,6 +282,7 @@ export async function syncDiscoveredBoardsToFirestore(
         sample_apply_url: b.sampleApplyUrl ?? null,
         company_website_url: b.companyWebsiteUrl ?? null,
         company_logo_url: b.companyLogoUrl ?? null,
+        ownership_evidence: b.ownershipEvidence ?? null,
         discovered_from: b.discoveredFrom ?? 'universal_discovery',
         verified_at: b.verifiedAt ?? nowIso,
         enabled: true,
@@ -297,6 +299,7 @@ export async function syncDiscoveredBoardsToFirestore(
         sample_apply_url: b.sampleApplyUrl ?? null,
         company_website_url: b.companyWebsiteUrl ?? null,
         company_logo_url: b.companyLogoUrl ?? null,
+        ownership_evidence: b.ownershipEvidence ?? null,
         discovered_from: b.discoveredFrom ?? 'universal_discovery',
         enabled: true,
       });

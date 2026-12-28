@@ -58,6 +58,7 @@ async function main() {
         companyHeadquarters?: string | null;
         companyIndustry?: string | null;
         companyLinkedinUrl?: string | null;
+        ownershipEvidence?: 'embedded_on_official_site' | 'board_name_match' | 'api_company_match' | null;
         discoveredFrom?: string;
         verifiedAt?: string;
       }
@@ -90,6 +91,7 @@ async function main() {
     companyHeadquarters?: string | null;
     companyIndustry?: string | null;
     companyLinkedinUrl?: string | null;
+    ownershipEvidence?: 'embedded_on_official_site' | 'board_name_match' | 'api_company_match' | null;
     discoveredFrom?: string | null;
     verifiedAt?: string | null;
   }> = [];
@@ -109,7 +111,8 @@ async function main() {
       slug.length < 3 ||
       !/^[a-z0-9-]+$/.test(slug) ||
       !(b.activeVacancies >= 1) ||
-      !b.boardUrl.startsWith('https://')
+      !b.boardUrl.startsWith('https://') ||
+      (b.ownershipEvidence !== undefined && b.ownershipEvidence === null)
     ) {
       skippedInvalid++;
       continue;
@@ -135,6 +138,7 @@ async function main() {
       companyHeadquarters: b.companyHeadquarters ?? null,
       companyIndustry: b.companyIndustry ?? null,
       companyLinkedinUrl: b.companyLinkedinUrl ?? null,
+      ownershipEvidence: b.ownershipEvidence ?? null,
       discoveredFrom: b.discoveredFrom ?? 'universal_discovery',
       verifiedAt: b.verifiedAt ?? null,
     });

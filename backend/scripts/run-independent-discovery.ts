@@ -36,8 +36,19 @@ interface DiscoveredEmployer {
   companyHeadquarters: string | null;
   companyIndustry: string | null;
   companyLinkedinUrl: string | null;
+  ownershipEvidence: 'embedded_on_official_site' | 'board_name_match' | 'api_company_match';
   discoveredFrom: string;
   verifiedAt: string;
+}
+
+function namesLikelyMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normalizeName(a ?? '');
+  const nb = normalizeName(b ?? '');
+  if (!na || !nb || na.length < 3 || nb.length < 3) return false;
+  if (na === nb) return true;
+  const minLen = Math.min(na.length, nb.length);
+  if (minLen >= 4 && (na.includes(nb) || nb.includes(na))) return true;
+  return false;
 }
 
 interface EmployerProfileMeta {
@@ -152,40 +163,56 @@ async function probeNewAtsBoard(
   if (queue.getCached(targetKey).hit) return { result: null, requests };
 
   const normCompany = normalizeName(companyName);
+  const isEmbeddedVerified = discoveredFrom.endsWith(':embedded');
   const now = new Date().toISOString();
 
-  // 1. Greenhouse
+  // 1. Greenhouse (require board-name ownership match or verified embedded link on official site)
   if (!existingBoards.has(`greenhouse:${slug}`)) {
     requests++;
     const data = (await fetchJsonSafe(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`)) as {
       jobs?: Array<{ title?: string; absolute_url?: string }>;
     } | null;
     if (Array.isArray(data?.jobs) && data.jobs.length > 0 && data.jobs[0].absolute_url) {
-      const sample = data.jobs[0];
-      const result: DiscoveredEmployer = {
-        companyName,
-        slug,
-        atsType: 'greenhouse',
-        boardUrl: `https://job-boards.greenhouse.io/${slug}`,
-        activeVacancies: data.jobs.length,
-        sampleJobTitle: String(sample.title ?? ''),
-        sampleApplyUrl: String(sample.absolute_url),
-        companyWebsiteUrl: websiteHint,
-        companyCareersUrl: null,
-        companyLogoUrl: await verifyLogo(logoHint),
-        companyDescription: null,
-        companyHeadquarters: null,
-        companyIndustry: null,
-        companyLinkedinUrl: null,
-        discoveredFrom,
-        verifiedAt: now,
-      };
-      queue.markResolved(targetKey, result.boardUrl);
-      return { result, requests };
+      let ownershipEvidence: DiscoveredEmployer['ownershipEvidence'] | null = isEmbeddedVerified
+        ? 'embedded_on_official_site'
+        : null;
+      if (!ownershipEvidence) {
+        requests++;
+        const meta = (await fetchJsonSafe(`https://boards-api.greenhouse.io/v1/boards/${slug}`)) as {
+          name?: string;
+        } | null;
+        if (meta?.name && namesLikelyMatch(companyName, meta.name)) {
+          ownershipEvidence = 'board_name_match';
+        }
+      }
+      if (ownershipEvidence) {
+        const sample = data.jobs[0];
+        const result: DiscoveredEmployer = {
+          companyName,
+          slug,
+          atsType: 'greenhouse',
+          boardUrl: `https://job-boards.greenhouse.io/${slug}`,
+          activeVacancies: data.jobs.length,
+          sampleJobTitle: String(sample.title ?? ''),
+          sampleApplyUrl: String(sample.absolute_url),
+          companyWebsiteUrl: websiteHint,
+          companyCareersUrl: null,
+          companyLogoUrl: await verifyLogo(logoHint),
+          companyDescription: null,
+          companyHeadquarters: null,
+          companyIndustry: null,
+          companyLinkedinUrl: null,
+          ownershipEvidence,
+          discoveredFrom,
+          verifiedAt: now,
+        };
+        queue.markResolved(targetKey, result.boardUrl);
+        return { result, requests };
+      }
     }
   }
 
-  // 2. Lever
+  // 2. Lever (require embedded official-site link OR verified employer slug match on hostedUrl/companyName)
   if (!existingBoards.has(`lever:${slug}`)) {
     requests++;
     const data = (await fetchJsonSafe(`https://api.lever.co/v0/postings/${slug}?mode=json`)) as Array<{
@@ -194,58 +221,77 @@ async function probeNewAtsBoard(
       applyUrl?: string;
     }> | null;
     if (Array.isArray(data) && data.length > 0 && (data[0].applyUrl || data[0].hostedUrl)) {
-      const sample = data[0];
-      const result: DiscoveredEmployer = {
-        companyName,
-        slug,
-        atsType: 'lever',
-        boardUrl: `https://jobs.lever.co/${slug}`,
-        activeVacancies: data.length,
-        sampleJobTitle: String(sample.text ?? ''),
-        sampleApplyUrl: String(sample.applyUrl || sample.hostedUrl),
-        companyWebsiteUrl: websiteHint,
-        companyCareersUrl: null,
-        companyLogoUrl: await verifyLogo(logoHint),
-        companyDescription: null,
-        companyHeadquarters: null,
-        companyIndustry: null,
-        companyLinkedinUrl: null,
-        discoveredFrom,
-        verifiedAt: now,
-      };
-      queue.markResolved(targetKey, result.boardUrl);
-      return { result, requests };
+      const ownershipEvidence: DiscoveredEmployer['ownershipEvidence'] | null = isEmbeddedVerified
+        ? 'embedded_on_official_site'
+        : namesLikelyMatch(companyName, slug)
+          ? 'board_name_match'
+          : null;
+      if (ownershipEvidence) {
+        const sample = data[0];
+        const result: DiscoveredEmployer = {
+          companyName,
+          slug,
+          atsType: 'lever',
+          boardUrl: `https://jobs.lever.co/${slug}`,
+          activeVacancies: data.length,
+          sampleJobTitle: String(sample.text ?? ''),
+          sampleApplyUrl: String(sample.applyUrl || sample.hostedUrl),
+          companyWebsiteUrl: websiteHint,
+          companyCareersUrl: null,
+          companyLogoUrl: await verifyLogo(logoHint),
+          companyDescription: null,
+          companyHeadquarters: null,
+          companyIndustry: null,
+          companyLinkedinUrl: null,
+          ownershipEvidence,
+          discoveredFrom,
+          verifiedAt: now,
+        };
+        queue.markResolved(targetKey, result.boardUrl);
+        return { result, requests };
+      }
     }
   }
 
-  // 3. Ashby
+  // 3. Ashby (require embedded official-site link OR verified board name/slug ownership match)
   if (!existingBoards.has(`ashby:${slug}`)) {
     requests++;
     const data = (await fetchJsonSafe(`https://api.ashbyhq.com/posting-api/job-board/${slug}`)) as {
+      organizationName?: string;
       jobs?: Array<{ title?: string; jobUrl?: string; applyUrl?: string }>;
     } | null;
     if (Array.isArray(data?.jobs) && data.jobs.length > 0 && (data.jobs[0].applyUrl || data.jobs[0].jobUrl)) {
-      const sample = data.jobs[0];
-      const result: DiscoveredEmployer = {
-        companyName,
-        slug,
-        atsType: 'ashby',
-        boardUrl: `https://jobs.ashbyhq.com/${slug}`,
-        activeVacancies: data.jobs.length,
-        sampleJobTitle: String(sample.title ?? ''),
-        sampleApplyUrl: String(sample.applyUrl || sample.jobUrl),
-        companyWebsiteUrl: websiteHint,
-        companyCareersUrl: null,
-        companyLogoUrl: await verifyLogo(logoHint),
-        companyDescription: null,
-        companyHeadquarters: null,
-        companyIndustry: null,
-        companyLinkedinUrl: null,
-        discoveredFrom,
-        verifiedAt: now,
-      };
-      queue.markResolved(targetKey, result.boardUrl);
-      return { result, requests };
+      const ownershipEvidence: DiscoveredEmployer['ownershipEvidence'] | null = isEmbeddedVerified
+        ? 'embedded_on_official_site'
+        : data.organizationName && namesLikelyMatch(companyName, data.organizationName)
+          ? 'api_company_match'
+          : namesLikelyMatch(companyName, slug)
+            ? 'board_name_match'
+            : null;
+      if (ownershipEvidence) {
+        const sample = data.jobs[0];
+        const result: DiscoveredEmployer = {
+          companyName,
+          slug,
+          atsType: 'ashby',
+          boardUrl: `https://jobs.ashbyhq.com/${slug}`,
+          activeVacancies: data.jobs.length,
+          sampleJobTitle: String(sample.title ?? ''),
+          sampleApplyUrl: String(sample.applyUrl || sample.jobUrl),
+          companyWebsiteUrl: websiteHint,
+          companyCareersUrl: null,
+          companyLogoUrl: await verifyLogo(logoHint),
+          companyDescription: null,
+          companyHeadquarters: null,
+          companyIndustry: null,
+          companyLinkedinUrl: null,
+          ownershipEvidence,
+          discoveredFrom,
+          verifiedAt: now,
+        };
+        queue.markResolved(targetKey, result.boardUrl);
+        return { result, requests };
+      }
     }
   }
 
@@ -261,7 +307,7 @@ async function probeNewAtsBoard(
     const first = data?.content?.[0];
     const srName = first?.company?.name ? normalizeName(first.company.name) : '';
     const identityMatches = srName && (srName.includes(normCompany.slice(0, 4)) || normCompany.includes(srName.slice(0, 4)));
-    if ((data?.totalFound ?? 0) > 0 && first?.id && identityMatches) {
+    if ((data?.totalFound ?? 0) > 0 && first?.id && (identityMatches || isEmbeddedVerified)) {
       const result: DiscoveredEmployer = {
         companyName,
         slug,
@@ -277,6 +323,7 @@ async function probeNewAtsBoard(
         companyHeadquarters: null,
         companyIndustry: null,
         companyLinkedinUrl: null,
+        ownershipEvidence: isEmbeddedVerified ? 'embedded_on_official_site' : 'api_company_match',
         discoveredFrom,
         verifiedAt: now,
       };
@@ -293,7 +340,7 @@ async function probeNewAtsBoard(
     )) as { name?: string; jobs?: Array<{ title?: string; url?: string; shortcode?: string }> } | null;
     const wName = data?.name ? normalizeName(data.name) : '';
     const identityMatches = wName && (wName.includes(normCompany.slice(0, 4)) || normCompany.includes(wName.slice(0, 4)));
-    if (Array.isArray(data?.jobs) && data.jobs.length > 0 && identityMatches) {
+    if (Array.isArray(data?.jobs) && data.jobs.length > 0 && (identityMatches || isEmbeddedVerified)) {
       const sample = data.jobs[0];
       const applyUrl = sample.url || `https://apply.workable.com/${slug}/j/${sample.shortcode}`;
       const result: DiscoveredEmployer = {
@@ -311,6 +358,7 @@ async function probeNewAtsBoard(
         companyHeadquarters: null,
         companyIndustry: null,
         companyLinkedinUrl: null,
+        ownershipEvidence: isEmbeddedVerified ? 'embedded_on_official_site' : 'api_company_match',
         discoveredFrom,
         verifiedAt: now,
       };

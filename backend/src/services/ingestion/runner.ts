@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {payColumns} from './salary.js';
 import { keys } from './credentials.js';
 import { boards, boardFor, revalidatePublishedJobs, verifier } from './urlVerifier.js';
@@ -46,12 +46,17 @@ import { deduplicateJobs } from './dedup.js';
 import {
   persistJobsToFirestorePrimary,
   shouldWriteToFirestoreIngestion,
+  shouldWriteToSupabaseTransition,
 } from '../catalog/firestoreIngestion.js';
 import {
+  expireDueFirestoreJobs,
   listEnabledFirestoreAtsBoards,
+  listFirestoreJobSources,
   recordFirestoreScanRun,
   shouldUseFirestoreForCatalog,
+  type CatalogWriteAdapter,
 } from '../catalog/catalogProvider.js';
+import { getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
@@ -815,8 +820,16 @@ export async function persistJobs(
 }
 
 export async function runExpirySweep(sourceId?: string): Promise<number> {
+  let firestoreExpired = 0;
+  if (shouldWriteToFirestoreIngestion()) {
+    try {
+      firestoreExpired = await expireDueFirestoreJobs();
+    } catch {
+      // Non-fatal: continue to transition sweep if available
+    }
+  }
   const admin = getSupabaseAdminClient();
-  if (!admin) return 0;
+  if (!admin) return firestoreExpired;
 
   const nowIso = new Date().toISOString();
   const staleCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
@@ -838,9 +851,128 @@ export async function runExpirySweep(sourceId?: string): Promise<number> {
     if (error) throw Error('Expiry check unavailable');
     return data;
   };
-  const expiredByDate = await expire(queryDate);
-  const expiredByStale = await expire(queryStale);
-  return (expiredByDate?.length ?? 0) + (expiredByStale?.length ?? 0);
+  try {
+    const expiredByDate = await expire(queryDate);
+    const expiredByStale = await expire(queryStale);
+    return firestoreExpired + (expiredByDate?.length ?? 0) + (expiredByStale?.length ?? 0);
+  } catch (err) {
+    if (shouldWriteToFirestoreIngestion()) return firestoreExpired;
+    throw err;
+  }
+}
+
+export async function scanOnceFirestoreOnly(
+  sourceId: string,
+  options?: {
+    sourceConfig?: Record<string, unknown>;
+    fetchRows?: () => Promise<{ jobs: RawJobCandidate[]; errors: string[]; scanComplete?: boolean }>;
+    adapter?: CatalogWriteAdapter;
+    skipMetadataWrites?: boolean;
+  },
+): Promise<ScanSummary> {
+  let sourceConfig = options?.sourceConfig;
+  if (!sourceConfig) {
+    const doc = await getFirestoreDoc<{ enabled?: boolean; config?: Record<string, unknown> }>('job_sources', sourceId);
+    if (!doc) throw new Error(`Source not found in Firestore: ${sourceId}`);
+    if (doc.data.enabled === false) throw new Error('Source disabled');
+    sourceConfig = (doc.data.config ?? {}) as Record<string, unknown>;
+  }
+
+  const scanRunId = randomUUID();
+  const started = Date.now();
+  const errors: string[] = [];
+  let jobsFetched = 0;
+  let jobsInserted = 0;
+  let jobsUpdated = 0;
+  let jobsExpired = 0;
+  let status: 'completed' | 'failed' = 'completed';
+
+  if (!options?.skipMetadataWrites) {
+    await recordFirestoreScanRun({
+      id: scanRunId,
+      source_id: sourceId,
+      status: 'running',
+      started_at: new Date(started).toISOString(),
+    }).catch(() => {});
+  }
+
+  try {
+    const fetched = options?.fetchRows
+      ? await options.fetchRows()
+      : await fetchRawFromSource(sourceId, sourceConfig);
+    jobsFetched = fetched.jobs.length;
+    errors.push(...fetched.errors);
+
+    const normalized: NormalizedJob[] = [];
+    const rejects: Array<{ key: string; reason: string; candidate: RawJobCandidate }> = [];
+    for (const raw of fetched.jobs) {
+      const result = validateAndNormalizeJobWithReason(raw);
+      if (result.job) normalized.push(result.job);
+      else {
+        const identity = raw.externalId || JSON.stringify([raw.companyName, raw.title, raw.location, raw.applyUrl]);
+        const key = createHash('sha256').update(identity).digest('hex');
+        rejects.push({ key, reason: result.reason ?? 'invalid_row', candidate: raw });
+      }
+    }
+
+    if (!options?.skipMetadataWrites && rejects.length > 0) {
+      for (const rej of rejects.slice(0, 50)) {
+        await setFirestoreDoc('ingestion_unresolved', `${sourceId}_${rej.key}`, {
+          source_id: sourceId,
+          evidence_key: rej.key,
+          reason: rej.reason,
+          candidate: rej.candidate,
+          last_seen_at: new Date().toISOString(),
+        }).catch(() => {});
+      }
+    }
+
+    const deduped = deduplicateJobs(normalized);
+    if (deduped.length > 0) {
+      const persisted = await persistJobsToFirestorePrimary(deduped, { adapter: options?.adapter });
+      jobsInserted = persisted.jobs.inserted;
+      jobsUpdated = persisted.jobs.updated;
+      errors.push(...persisted.companies.errors, ...persisted.jobs.errors);
+    }
+
+    if (!options?.skipMetadataWrites && !errors.length && deduped.length && fetched.scanComplete !== false) {
+      jobsExpired = await expireDueFirestoreJobs().catch(() => 0);
+    }
+    if (errors.length > 0) status = 'failed';
+  } catch (err) {
+    status = 'failed';
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  for (let i = 0; i < errors.length; i++) errors[i] = scanMessage(errors[i]);
+  const finishedAt = new Date().toISOString();
+
+  if (!options?.skipMetadataWrites) {
+    await recordFirestoreScanRun({
+      id: scanRunId,
+      source_id: sourceId,
+      status,
+      jobs_fetched: jobsFetched,
+      jobs_inserted: jobsInserted,
+      jobs_updated: jobsUpdated,
+      jobs_expired: jobsExpired,
+      error_count: errors.length,
+      meta: { durationMs: Date.now() - started, provider: 'firebase_primary' },
+      finished_at: finishedAt,
+    }).catch(() => {});
+  }
+
+  return {
+    scanRunId,
+    sourceId,
+    status,
+    jobsFetched,
+    jobsInserted,
+    jobsUpdated,
+    jobsExpired,
+    errorCount: errors.length,
+    errors: errors.slice(0, 10),
+  };
 }
 
 export function scanMessage(message:string){
@@ -848,6 +980,10 @@ export function scanMessage(message:string){
 }
 async function scanOnce(sourceId: string): Promise<ScanSummary> {
   const admin = getSupabaseAdminClient();
+  const fsPrimary = shouldWriteToFirestoreIngestion();
+  if (fsPrimary && (!admin || !shouldWriteToSupabaseTransition())) {
+    return scanOnceFirestoreOnly(sourceId);
+  }
   if (!admin) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY is required on the backend to persist scans.');
   }
@@ -860,6 +996,7 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
 
   if (sourceRow && !sourceRow.enabled) throw Error('Source disabled');
   if (sourceErr || !sourceRow) {
+    if (fsPrimary) return scanOnceFirestoreOnly(sourceId);
     throw new Error(`Source not found: ${sourceId}`);
   }
 
@@ -1142,24 +1279,41 @@ export function runSourceScan(id: string) {
 }
 export async function runAllEnabledScans(): Promise<ScanSummary[]> {
   const admin = getSupabaseAdminClient();
-  if (!admin) {
-    throw new Error('SUPABASE_SERVICE_ROLE_KEY is required on the backend to persist scans.');
+  const fsPrimary = shouldWriteToFirestoreIngestion();
+  let sourceIds: string[] = [];
+
+  if (admin && shouldWriteToSupabaseTransition()) {
+    const { data: sources, error: sourceQueryError } = await admin
+      .from('job_sources')
+      .select('id')
+      .eq('enabled', true)
+      .order('id');
+    if (!sourceQueryError && sources) {
+      sourceIds = sources.map((s) => String(s.id));
+    } else if (!fsPrimary) {
+      throw sourceQueryError;
+    }
   }
 
-  const { data: sources, error: sourceQueryError } = await admin
-    .from('job_sources')
-    .select('id')
-    .eq('enabled', true)
-    .order('id');
+  if (!sourceIds.length && fsPrimary) {
+    const fsSources = await listFirestoreJobSources();
+    sourceIds = fsSources
+      .filter((s) => s.enabled !== false && typeof s.id === 'string')
+      .map((s) => String(s.id))
+      .sort();
+  }
 
-  if (sourceQueryError) throw sourceQueryError;
+  if (!sourceIds.length && !admin && !fsPrimary) {
+    throw new Error('Either Firestore or SUPABASE_SERVICE_ROLE_KEY is required to run scans.');
+  }
+
   const results: ScanSummary[] = [];
-  for (const s of sources ?? []) {
+  for (const id of sourceIds) {
     try {
-      results.push(await runSourceScan(String(s.id)));
+      results.push(await runSourceScan(id));
     } catch {
       results.push({
-        sourceId: String(s.id),
+        sourceId: id,
         status: 'failed',
         scanRunId: null,
         jobsFetched: 0,

@@ -28,7 +28,7 @@ import {
   isAggregatorBoardSlug,
   syncDiscoveredBoardsToFirestore,
 } from '../src/services/catalog/firestoreDiscoverySync.js';
-import { isValidDynamicAtsJobUrl } from '../src/services/ingestion/runner.js';
+import { isValidDynamicAtsJobUrl, scanOnceFirestoreOnly } from '../src/services/ingestion/runner.js';
 import type { NormalizedJob } from '../src/services/ingestion/types.js';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
@@ -388,4 +388,74 @@ test('syncDiscoveredBoardsToFirestore persists authentic company profile metadat
   assert.equal(compEntry.industry, 'Robotics');
   assert.equal(compEntry.linkedin_url, 'https://www.linkedin.com/company/acme-robotics');
   assert.equal(compEntry.careers_url, 'https://acmerobotics.example/careers');
+});
+
+test('scanOnceFirestoreOnly completes full scan, dedup, and persistence with Supabase unavailable', async () => {
+  const prevSbKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  const store = new Map<string, Record<string, unknown>>();
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes(_col, ids) {
+      const m = new Map<string, string>();
+      for (const id of ids) {
+        const d = store.get(`${_col}/${id}`);
+        if (d && typeof d.content_hash === 'string') m.set(id, d.content_hash);
+      }
+      return m;
+    },
+    async commit(ops) {
+      for (const op of ops) store.set(`${op.collection}/${op.id}`, op.data ?? {});
+      return ops.length;
+    },
+  };
+
+  try {
+    const summary = await scanOnceFirestoreOnly('lever', {
+      sourceConfig: {},
+      skipMetadataWrites: true,
+      adapter,
+      fetchRows: async () => ({
+        scanComplete: true,
+        errors: [],
+        jobs: [
+          {
+            sourceId: 'lever',
+            externalId: 'acme-1',
+            companyName: 'Acme Corp',
+            title: 'Software Engineer Intern',
+            location: 'Bengaluru, India',
+            applyUrl: 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab',
+            descriptionText: 'Build APIs and distributed services.',
+          },
+          {
+            // Duplicate of acme-1
+            sourceId: 'lever',
+            externalId: 'acme-1',
+            companyName: 'Acme Corp',
+            title: 'Software Engineer Intern',
+            location: 'Bengaluru, India',
+            applyUrl: 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab',
+            descriptionText: 'Build APIs and distributed services.',
+          },
+          {
+            // Invalid row (bare URL / missing title)
+            sourceId: 'lever',
+            companyName: 'Bad Co',
+            title: '',
+            applyUrl: 'https://example.com',
+          },
+        ],
+      }),
+    });
+
+    assert.equal(summary.status, 'completed');
+    assert.equal(summary.jobsFetched, 3);
+    assert.equal(summary.jobsInserted, 1);
+    assert.equal(summary.errorCount, 0);
+    assert.equal(Array.from(store.keys()).filter((k) => k.startsWith('jobs/')).length, 1);
+    assert.equal(Array.from(store.keys()).filter((k) => k.startsWith('companies/')).length, 1);
+  } finally {
+    if (prevSbKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSbKey;
+  }
 });

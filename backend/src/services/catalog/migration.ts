@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import {
   firestoreQuota,
   FirestoreQuotaError,
+  runFirestoreQuery,
   setFirestoreDoc,
 } from '../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
@@ -401,5 +402,100 @@ export async function verifyCatalogParity(): Promise<CatalogParityReport> {
     pendingJobs: checkpoint?.pending_count ?? -1,
     supabaseCounts,
     firestoreStats,
+  };
+}
+
+export interface SampleDocumentAuditReport {
+  checkedAt: string;
+  jobsSampled: number;
+  jobsMissingRequiredFields: number;
+  jobsDuplicateFingerprints: number;
+  jobsWithContentHash: number;
+  companiesSampled: number;
+  companiesWithWebsite: number;
+  companiesWithLogo: number;
+  companiesWithDescription: number;
+  companiesWithLinkedin: number;
+  atsBoardsSampled: number;
+  atsBoardsAggregatorCount: number;
+  allChecksPassed: boolean;
+}
+
+/**
+ * Reads actual Firestore documents (not just metadata counters) to verify
+ * schema integrity, content hashes, duplicate prevention, and logo/profile coverage.
+ */
+export async function verifyFirestoreSampleDocuments(sampleLimit = 25): Promise<SampleDocumentAuditReport> {
+  const limit = Math.min(100, Math.max(1, sampleLimit));
+  const [jobs, companies, boards] = await Promise.all([
+    runFirestoreQuery<Record<string, unknown>>(
+      { from: [{ collectionId: 'jobs' }], limit },
+      limit,
+    ).catch(() => []),
+    runFirestoreQuery<Record<string, unknown>>(
+      { from: [{ collectionId: 'companies' }], limit },
+      limit,
+    ).catch(() => []),
+    runFirestoreQuery<Record<string, unknown>>(
+      { from: [{ collectionId: 'ats_boards' }], limit },
+      limit,
+    ).catch(() => []),
+  ]);
+
+  const seenFp = new Set<string>();
+  let jobsMissingRequiredFields = 0;
+  let jobsDuplicateFingerprints = 0;
+  let jobsWithContentHash = 0;
+  for (const doc of jobs) {
+    const d = doc.data;
+    if (!d.title || !d.company_name || !d.apply_url || !d.fingerprint) {
+      jobsMissingRequiredFields++;
+    }
+    if (typeof d.fingerprint === 'string') {
+      if (seenFp.has(d.fingerprint)) jobsDuplicateFingerprints++;
+      else seenFp.add(d.fingerprint);
+    }
+    if (typeof d.content_hash === 'string' && d.content_hash.length >= 16) {
+      jobsWithContentHash++;
+    }
+  }
+
+  let companiesWithWebsite = 0;
+  let companiesWithLogo = 0;
+  let companiesWithDescription = 0;
+  let companiesWithLinkedin = 0;
+  for (const doc of companies) {
+    const d = doc.data;
+    if (d.website) companiesWithWebsite++;
+    if (d.logo_url) companiesWithLogo++;
+    if (d.description) companiesWithDescription++;
+    if (d.linkedin_url) companiesWithLinkedin++;
+  }
+
+  const aggSet = new Set(['jobgether', 'remoteok', 'remotive', 'arbeitnow', 'himalayas', 'jobicy', 'hiredoor', 'devsunite']);
+  let atsBoardsAggregatorCount = 0;
+  for (const doc of boards) {
+    const slug = String(doc.data.slug ?? '').toLowerCase();
+    if (aggSet.has(slug)) atsBoardsAggregatorCount++;
+  }
+
+  return {
+    checkedAt: new Date().toISOString(),
+    jobsSampled: jobs.length,
+    jobsMissingRequiredFields,
+    jobsDuplicateFingerprints,
+    jobsWithContentHash,
+    companiesSampled: companies.length,
+    companiesWithWebsite,
+    companiesWithLogo,
+    companiesWithDescription,
+    companiesWithLinkedin,
+    atsBoardsSampled: boards.length,
+    atsBoardsAggregatorCount,
+    allChecksPassed:
+      jobs.length > 0 &&
+      jobsMissingRequiredFields === 0 &&
+      jobsDuplicateFingerprints === 0 &&
+      atsBoardsAggregatorCount === 0,
   };
 }
