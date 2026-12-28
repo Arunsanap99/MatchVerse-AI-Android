@@ -7,6 +7,7 @@ import {
 } from '../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import {
+  getFirestoreCatalogStats,
   getSyncCheckpoint,
   saveFirestoreCatalogStats,
   saveSyncCheckpoint,
@@ -303,5 +304,102 @@ export async function runSupabaseToFirestoreMigration(options: MigrationOptions 
     pausedReason: cp.pausedReason,
     checkpointPath,
     supabaseCounts,
+  };
+}
+
+export interface CatalogParityReport {
+  checkedAt: string;
+  parityVerified: boolean;
+  readyForAutoCutover: boolean;
+  reasons: string[];
+  migrationStatus: string | null;
+  pendingJobs: number;
+  supabaseCounts: { total_jobs: number; published_jobs: number; total_companies: number; total_sources: number } | null;
+  firestoreStats: { total_jobs: number; published_jobs: number; total_companies: number; total_sources: number } | null;
+}
+
+/**
+ * Verifies Supabase vs Firestore catalog parity without running expensive
+ * full-collection scans on the Spark free tier (reads only 2 metadata docs
+ * from Firestore + head counts from Supabase).
+ */
+export async function verifyCatalogParity(): Promise<CatalogParityReport> {
+  const checkedAt = new Date().toISOString();
+  const reasons: string[] = [];
+  const admin = getSupabaseAdminClient();
+  const [fsStats, checkpoint] = await Promise.all([
+    getFirestoreCatalogStats().catch(() => null),
+    getSyncCheckpoint('supabase_catalog_migration').catch(() => null),
+  ]);
+
+  let supabaseCounts: CatalogParityReport['supabaseCounts'] = null;
+  if (admin) {
+    const [totalRes, pubRes, compRes, srcRes] = await Promise.all([
+      admin.from('jobs').select('id', { count: 'exact', head: true }),
+      admin.from('jobs').select('id', { count: 'exact', head: true }).eq('status', 'published'),
+      admin.from('companies').select('id', { count: 'exact', head: true }),
+      admin.from('job_sources').select('id', { count: 'exact', head: true }),
+    ]);
+    if (!totalRes.error && !pubRes.error && !compRes.error && !srcRes.error) {
+      supabaseCounts = {
+        total_jobs: totalRes.count ?? 0,
+        published_jobs: pubRes.count ?? 0,
+        total_companies: compRes.count ?? 0,
+        total_sources: srcRes.count ?? 0,
+      };
+    } else {
+      reasons.push('supabase_counts_unavailable');
+    }
+  } else {
+    reasons.push('supabase_unconfigured');
+  }
+
+  const firestoreStats = fsStats
+    ? {
+        total_jobs: fsStats.total_jobs,
+        published_jobs: fsStats.published_jobs,
+        total_companies: fsStats.total_companies,
+        total_sources: fsStats.total_sources,
+      }
+    : null;
+
+  if (!checkpoint) reasons.push('migration_checkpoint_missing');
+  else if (checkpoint.status !== 'completed') reasons.push(`migration_status_${checkpoint.status}`);
+  if (checkpoint && checkpoint.pending_count > 0) reasons.push(`pending_jobs_${checkpoint.pending_count}`);
+  if (!firestoreStats) reasons.push('firestore_stats_missing');
+
+  if (supabaseCounts && firestoreStats) {
+    if (firestoreStats.total_jobs !== supabaseCounts.total_jobs) {
+      reasons.push(`jobs_count_mismatch(fs=${firestoreStats.total_jobs},sb=${supabaseCounts.total_jobs})`);
+    }
+    if (firestoreStats.total_companies !== supabaseCounts.total_companies) {
+      reasons.push(`companies_count_mismatch(fs=${firestoreStats.total_companies},sb=${supabaseCounts.total_companies})`);
+    }
+    if (firestoreStats.total_sources !== supabaseCounts.total_sources) {
+      reasons.push(`sources_count_mismatch(fs=${firestoreStats.total_sources},sb=${supabaseCounts.total_sources})`);
+    }
+  }
+
+  const parityVerified = Boolean(
+    checkpoint?.status === 'completed' &&
+      (checkpoint.pending_count ?? 0) === 0 &&
+      firestoreStats &&
+      supabaseCounts &&
+      firestoreStats.total_jobs === supabaseCounts.total_jobs &&
+      firestoreStats.total_companies === supabaseCounts.total_companies &&
+      firestoreStats.total_sources === supabaseCounts.total_sources,
+  );
+  const quotaOk = !firestoreQuota.snapshot().throttled;
+  if (!quotaOk) reasons.push('firestore_quota_throttled');
+
+  return {
+    checkedAt,
+    parityVerified,
+    readyForAutoCutover: parityVerified && quotaOk,
+    reasons,
+    migrationStatus: checkpoint?.status ?? null,
+    pendingJobs: checkpoint?.pending_count ?? -1,
+    supabaseCounts,
+    firestoreStats,
   };
 }

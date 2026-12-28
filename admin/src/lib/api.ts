@@ -456,6 +456,14 @@ export interface FirestoreDiscoveryStatus {
     pending_count: number;
     last_error: string | null;
   } | null;
+  catalogParity?: {
+    checkedAt: string;
+    parityVerified: boolean;
+    readyForAutoCutover: boolean;
+    reasons: string[];
+    migrationStatus: string | null;
+    pendingJobs: number;
+  } | null;
   externalSpillQueueCount: number;
   discoveryQueue: {
     totalQueued: number;

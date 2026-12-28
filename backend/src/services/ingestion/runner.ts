@@ -169,6 +169,43 @@ const priority = (j: RawJobCandidate) =>
       3 * Number(/india|bengaluru|bangalore|pune|mumbai|noida|gurugram|hyderabad|chennai|delhi|kolkata|, in$/i.test(j.location || '')) +
       2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(j.title || ''));
 
+export function isValidDynamicAtsJobUrl(sourceId: string, identifier: string, url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    const slug = identifier.trim().toLowerCase();
+    const host = u.hostname.toLowerCase();
+    const p = u.pathname;
+    switch (sourceId) {
+      case 'greenhouse':
+        return (
+          (host === 'job-boards.greenhouse.io' || host === 'job-boards.eu.greenhouse.io' || host === 'boards.greenhouse.io') &&
+          new RegExp(`^/${slug}/jobs/[0-9]+$`, 'i').test(p)
+        );
+      case 'lever':
+        return host === 'jobs.lever.co' && new RegExp(`^/${slug}/[a-f0-9-]{36}(?:/apply)?$`, 'i').test(p);
+      case 'ashby':
+        return host === 'jobs.ashbyhq.com' && new RegExp(`^/${slug}/[a-f0-9-]{36}(?:/application)?$`, 'i').test(p);
+      case 'workable':
+        return host === 'apply.workable.com' && /^\/j\/[A-Z0-9]{10}$/i.test(p);
+      case 'smartrecruiters':
+        return host === 'jobs.smartrecruiters.com' && new RegExp(`^/${slug}/[0-9]{12,20}$`, 'i').test(p);
+      case 'recruitee':
+        return host === `${slug}.recruitee.com` && /^\/o\/[a-z0-9-]+$/i.test(p);
+      case 'rippling':
+        return host === 'ats.rippling.com' && new RegExp(`^/${slug}/jobs/[a-f0-9-]{36}$`, 'i').test(p);
+      case 'breezy':
+        return host === `${slug}.breezy.hr` && /^\/p\/[a-f0-9]+-[a-z0-9-]+$/i.test(p);
+      case 'pinpoint':
+        return host === `${slug}.pinpointhq.com` && /^\/en\/postings\/[a-f0-9-]{36}$/i.test(p);
+      default:
+        return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
 export async function fetchRawFromSource(
   sourceId: string,
   config?: Record<string, unknown>,
@@ -318,14 +355,15 @@ export async function fetchRawFromSource(
               );
             }
             let invalid = 0;
+            const isDynamicTarget =
+              !boards.some(([type, slug]) => type === sourceId && slug === identifier) &&
+              dynamicBoards.some((d) => d.identifier === identifier);
             const accepted = boardJobs.filter((j) => {
                 const verified = boardFor(sourceId, j.companyName || '', j.applyUrl || '');
-                if (verified?.[1] !== identifier) {
-                  invalid++;
-                  return false;
-                }
-                // Keep every verified location. India and early career jobs are ranked below.
-                return true;
+                if (verified?.[1] === identifier) return true;
+                if (isDynamicTarget && isValidDynamicAtsJobUrl(sourceId, identifier, j.applyUrl || '')) return true;
+                invalid++;
+                return false;
               });
             if(consumeBoard) await consumeBoard(accepted.sort((a,b)=>priority(b)-priority(a)));
             else jobs.push(...accepted);
@@ -699,6 +737,9 @@ export async function persistJobs(
             salaryText: typeof src.salary_text === 'string' ? src.salary_text : null,
             descriptionText: typeof src.description_text === 'string' ? src.description_text : null,
             applyUrl: String(src.apply_url ?? ''),
+            jobDetailsUrl: typeof src.job_details_url === 'string' ? src.job_details_url : null,
+            companyWebsiteUrl: typeof src.company_website_url === 'string' ? src.company_website_url : null,
+            companyCareersUrl: typeof src.company_careers_url === 'string' ? src.company_careers_url : null,
             skills: Array.isArray(src.skills) ? src.skills.map(String) : [],
             postedAt: typeof src.posted_at === 'string' ? src.posted_at : null,
             expiresAt: typeof src.expires_at === 'string' ? src.expires_at : null,
@@ -708,7 +749,9 @@ export async function persistJobs(
             sources: Array.isArray(src.sources) ? (src.sources as NormalizedJob['sources']) : [],
           })) as NormalizedJob[];
         if (rawJobs.length) {
-          void persistJobsToFirestorePrimary(rawJobs, { existingIdByFingerprint: idByFp }).catch(() => {});
+          void persistJobsToFirestorePrimary(rawJobs, { existingIdByFingerprint: idByFp }).catch((fsErr) => {
+            console.warn('[firestore-ingestion] batch sync skipped:', fsErr instanceof Error ? fsErr.message : String(fsErr));
+          });
         }
       }
       const intelRows = rows.map((r) => {
@@ -1020,7 +1063,7 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
         finished_at: finishedAt,
       })
       .eq('id', scanRunId);
-    if (shouldUseFirestoreForCatalog()) {
+    if (shouldWriteToFirestoreIngestion() || shouldUseFirestoreForCatalog()) {
       void recordFirestoreScanRun({
         id: scanRunId,
         source_id: sourceId,

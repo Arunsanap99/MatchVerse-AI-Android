@@ -54,6 +54,7 @@ export function FirestoreStatusCard() {
   const q = data.firestoreQuota;
   const cp = data.migrationCheckpoint;
   const stats = data.catalogStats;
+  const parity = data.catalogParity;
 
   return (
     <section className="panel" style={{ marginBottom: 16 }}>
@@ -108,6 +109,19 @@ export function FirestoreStatusCard() {
           <div style={{ fontSize: 18, fontWeight: 600 }}>{data.externalSpillQueueCount}</div>
           <div className="muted" style={{ fontSize: 11 }}>
             Discovery queue: {data.discoveryQueue.pending} pending / {data.discoveryQueue.cacheEntries} cached
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="muted" style={{ fontSize: 12 }}>Catalog Parity &amp; Cutover</div>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>
+            {parity ? (parity.readyForAutoCutover ? 'Ready' : parity.parityVerified ? 'Verified' : 'Pending') : '—'}
+          </div>
+          <div className="muted" style={{ fontSize: 11 }}>
+            {parity
+              ? parity.reasons.length
+                ? parity.reasons.slice(0, 2).join(' · ')
+                : 'Supabase & Firestore counts match'
+              : 'Not checked'}
           </div>
         </div>
       </div>

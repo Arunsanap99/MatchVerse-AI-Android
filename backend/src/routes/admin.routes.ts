@@ -45,6 +45,7 @@ import {
   getSyncCheckpoint,
   readExternalSpillQueue,
 } from '../services/catalog/catalogProvider.js';
+import { verifyCatalogParity } from '../services/catalog/migration.js';
 import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
 import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
 import { sharedDiscoveryQueue } from '../services/ingestion/discoveryQueue.js';
@@ -639,12 +640,13 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   router.get('/discovery/firestore-status', async (_req, res) => {
     try {
       const configured = isFirestoreConfigured();
-      const [stats, checkpoint] = configured
+      const [stats, checkpoint, parity] = configured
         ? await Promise.all([
             getFirestoreCatalogStats().catch(() => null),
             getSyncCheckpoint('supabase_catalog_migration').catch(() => null),
+            verifyCatalogParity().catch(() => null),
           ])
-        : [null, null];
+        : [null, null, null];
       const spillQueue = readExternalSpillQueue();
       res.json({
         catalogProvider: getCatalogProviderMode(),
@@ -653,6 +655,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         firestoreQuota: firestoreQuota.snapshot(),
         catalogStats: stats,
         migrationCheckpoint: checkpoint,
+        catalogParity: parity,
         externalSpillQueueCount: spillQueue.length,
         discoveryQueue: sharedDiscoveryQueue.stats(),
       });

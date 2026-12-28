@@ -27,6 +27,7 @@ import {
   extractEmbeddedAtsLinks,
   isAggregatorBoardSlug,
 } from '../src/services/catalog/firestoreDiscoverySync.js';
+import { isValidDynamicAtsJobUrl } from '../src/services/ingestion/runner.js';
 import type { NormalizedJob } from '../src/services/ingestion/types.js';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
@@ -325,4 +326,15 @@ test('extractEmbeddedAtsLinks discovers embedded ATS boards and ignores generic/
     found.map((f) => `${f.type}:${f.slug}`).sort(),
     ['ashby:acme-ai', 'pinpoint:acme-labs', 'rippling:initech', 'workable:globex'],
   );
+});
+
+test('isValidDynamicAtsJobUrl strictly validates dynamic Firestore ATS board URLs', () => {
+  assert.equal(isValidDynamicAtsJobUrl('greenhouse', 'acme', 'https://job-boards.greenhouse.io/acme/jobs/1234567'), true);
+  assert.equal(isValidDynamicAtsJobUrl('greenhouse', 'acme', 'https://evil.example.com/acme/jobs/1234567'), false);
+  assert.equal(isValidDynamicAtsJobUrl('greenhouse', 'other', 'https://job-boards.greenhouse.io/acme/jobs/1234567'), false);
+  assert.equal(isValidDynamicAtsJobUrl('lever', 'acme', 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab'), true);
+  assert.equal(isValidDynamicAtsJobUrl('ashby', 'acme', 'https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-1234567890ab'), true);
+  assert.equal(isValidDynamicAtsJobUrl('workable', 'acme', 'https://apply.workable.com/j/ABCDE12345'), true);
+  assert.equal(isValidDynamicAtsJobUrl('smartrecruiters', 'acme', 'https://jobs.smartrecruiters.com/acme/743999999123456'), true);
+  assert.equal(isValidDynamicAtsJobUrl('greenhouse', 'acme', 'http://job-boards.greenhouse.io/acme/jobs/1234567'), false);
 });

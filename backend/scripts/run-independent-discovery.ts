@@ -18,6 +18,7 @@ import {
 import { extractEmployerDomainFromUrl } from '../src/services/ingestion/companyLogos.js';
 import { isRasterLogoUrl, isSharedNonEmployerHost } from '../src/services/companyBrand.js';
 import { PersistentDiscoveryQueue } from '../src/services/ingestion/discoveryQueue.js';
+import { extractEmbeddedAtsLinks } from '../src/services/catalog/firestoreDiscoverySync.js';
 
 interface DiscoveredEmployer {
   companyName: string;
@@ -81,6 +82,7 @@ async function probeNewAtsBoard(
   discoveredFrom: string,
   websiteHint: string | null,
   logoHint: string | null,
+  allowEmbeddedFallback = true,
 ): Promise<{ result: DiscoveredEmployer | null; requests: number }> {
   let requests = 0;
   if (slug.length < 3) return { result: null, requests };
@@ -227,6 +229,34 @@ async function probeNewAtsBoard(
       };
       queue.markResolved(targetKey, result.boardUrl);
       return { result, requests };
+    }
+  }
+
+  // 6. Fallback: probe official company website/careers HTML for embedded ATS board links
+  if (allowEmbeddedFallback && websiteHint) {
+    try {
+      requests++;
+      const r = await fetch(websiteHint, {
+        redirect: 'follow',
+        headers: {
+          Accept: 'text/html',
+          'User-Agent': 'MatchVerse-Discovery/1.0 (+https://matchverse-ai-android.onrender.com)',
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+        const html = (await r.text()).slice(0, 150_000);
+        const embedded = extractEmbeddedAtsLinks(html);
+        for (const match of embedded.slice(0, 2)) {
+          if (existingBoards.has(`${match.type}:${match.slug}`)) continue;
+          if (match.slug === slug) continue;
+          const nested = await probeNewAtsBoard(companyName, match.slug, `${discoveredFrom}:embedded`, websiteHint, logoHint, false);
+          requests += nested.requests;
+          if (nested.result) return { result: nested.result, requests };
+        }
+      }
+    } catch {
+      // Non-fatal website fetch error
     }
   }
 
