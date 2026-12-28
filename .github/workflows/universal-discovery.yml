@@ -1,0 +1,53 @@
+name: Universal Job Discovery (Zero-DB-Load)
+
+on:
+  schedule:
+    - cron: '15 4 * * *'
+  workflow_dispatch:
+    inputs:
+      discovery_limit:
+        description: 'Max unknown employer candidates to probe per run'
+        required: false
+        default: '150'
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Restore persistent discovery queue cache
+        uses: actions/cache@v4
+        with:
+          path: backend/scripts/.independent-discovery-queue.json
+          key: discovery-queue-${{ github.run_id }}
+          restore-keys: |
+            discovery-queue-
+
+      - name: Run independent public ATS & company discovery
+        working-directory: backend
+        env:
+          DISCOVERY_LIMIT: ${{ github.event.inputs.discovery_limit || '150' }}
+          DISCOVERY_CONCURRENCY: '6'
+        run: npx tsx scripts/run-independent-discovery.ts
+
+      - name: Upload durable discovery artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-discovery-report-${{ github.run_id }}
+          path: backend/scripts/independent-discovery-report.json
+          retention-days: 30

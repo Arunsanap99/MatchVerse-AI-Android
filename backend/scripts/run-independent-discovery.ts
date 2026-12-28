@@ -1,0 +1,347 @@
+/**
+ * Independent Universal Job Discovery Engine (Zero Heavy Supabase Writes).
+ *
+ * Discovers previously unknown hiring companies, verified ATS boards, official
+ * domains/careers pages, active vacancies, and logos strictly from permitted
+ * public APIs and saves durable checkpointed artifacts for incremental sync.
+ */
+import { writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { boards } from '../src/services/ingestion/urlVerifier.js';
+import {
+  fetchArbeitnow,
+  fetchHimalayas,
+  fetchJobicy,
+  fetchRemoteOk,
+  fetchRemotive,
+} from '../src/services/ingestion/adapters/zeroKey.js';
+import { extractEmployerDomainFromUrl } from '../src/services/ingestion/companyLogos.js';
+import { isRasterLogoUrl, isSharedNonEmployerHost } from '../src/services/companyBrand.js';
+import { PersistentDiscoveryQueue } from '../src/services/ingestion/discoveryQueue.js';
+
+interface DiscoveredEmployer {
+  companyName: string;
+  slug: string;
+  atsType: 'greenhouse' | 'lever' | 'ashby' | 'smartrecruiters' | 'workable' | 'recruitee';
+  boardUrl: string;
+  activeVacancies: number;
+  sampleJobTitle: string;
+  sampleApplyUrl: string;
+  companyWebsiteUrl: string | null;
+  companyLogoUrl: string | null;
+  discoveredFrom: string;
+  verifiedAt: string;
+}
+
+const existingBoards = new Set(boards.map(([t, s]) => `${t}:${s.toLowerCase()}`));
+const QUEUE_PATH = path.resolve('scripts/.independent-discovery-queue.json');
+const OUTPUT_PATH = path.resolve('scripts/independent-discovery-report.json');
+const queue = new PersistentDiscoveryQueue(QUEUE_PATH);
+
+function toCandidateSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\b(?:inc|llc|ltd|pvt|private|limited|corp|corporation|technologies|technology|solutions|india|gmbh|ag|sa|bv|co|group|labs|ai|hq)\b\.?/gi, '')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+}
+
+function normalizeName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+async function fetchJsonSafe(url: string, timeoutMs = 4500): Promise<unknown | null> {
+  try {
+    const r = await fetch(url, {
+      headers: { 'User-Agent': 'MatchVerse-Discovery/1.0 (+https://matchverse-ai-android.onrender.com)' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+async function verifyLogo(url: string | null | undefined): Promise<string | null> {
+  if (!url || !isRasterLogoUrl(url)) return null;
+  try {
+    const r = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(3500) });
+    if (!r.ok) return null;
+    const ct = (r.headers.get('content-type') || '').toLowerCase();
+    return ct.startsWith('image/') && !ct.includes('svg') ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeNewAtsBoard(
+  companyName: string,
+  slug: string,
+  discoveredFrom: string,
+  websiteHint: string | null,
+  logoHint: string | null,
+): Promise<{ result: DiscoveredEmployer | null; requests: number }> {
+  let requests = 0;
+  if (slug.length < 3) return { result: null, requests };
+  const targetKey = `ats_discovery:${slug}`;
+  if (queue.getCached(targetKey).hit) return { result: null, requests };
+
+  const normCompany = normalizeName(companyName);
+  const now = new Date().toISOString();
+
+  // 1. Greenhouse
+  if (!existingBoards.has(`greenhouse:${slug}`)) {
+    requests++;
+    const data = (await fetchJsonSafe(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`)) as {
+      jobs?: Array<{ title?: string; absolute_url?: string }>;
+    } | null;
+    if (Array.isArray(data?.jobs) && data.jobs.length > 0 && data.jobs[0].absolute_url) {
+      const sample = data.jobs[0];
+      const result: DiscoveredEmployer = {
+        companyName,
+        slug,
+        atsType: 'greenhouse',
+        boardUrl: `https://job-boards.greenhouse.io/${slug}`,
+        activeVacancies: data.jobs.length,
+        sampleJobTitle: String(sample.title ?? ''),
+        sampleApplyUrl: String(sample.absolute_url),
+        companyWebsiteUrl: websiteHint,
+        companyLogoUrl: await verifyLogo(logoHint),
+        discoveredFrom,
+        verifiedAt: now,
+      };
+      queue.markResolved(targetKey, result.boardUrl);
+      return { result, requests };
+    }
+  }
+
+  // 2. Lever
+  if (!existingBoards.has(`lever:${slug}`)) {
+    requests++;
+    const data = (await fetchJsonSafe(`https://api.lever.co/v0/postings/${slug}?mode=json`)) as Array<{
+      text?: string;
+      hostedUrl?: string;
+      applyUrl?: string;
+    }> | null;
+    if (Array.isArray(data) && data.length > 0 && (data[0].applyUrl || data[0].hostedUrl)) {
+      const sample = data[0];
+      const result: DiscoveredEmployer = {
+        companyName,
+        slug,
+        atsType: 'lever',
+        boardUrl: `https://jobs.lever.co/${slug}`,
+        activeVacancies: data.length,
+        sampleJobTitle: String(sample.text ?? ''),
+        sampleApplyUrl: String(sample.applyUrl || sample.hostedUrl),
+        companyWebsiteUrl: websiteHint,
+        companyLogoUrl: await verifyLogo(logoHint),
+        discoveredFrom,
+        verifiedAt: now,
+      };
+      queue.markResolved(targetKey, result.boardUrl);
+      return { result, requests };
+    }
+  }
+
+  // 3. Ashby
+  if (!existingBoards.has(`ashby:${slug}`)) {
+    requests++;
+    const data = (await fetchJsonSafe(`https://api.ashbyhq.com/posting-api/job-board/${slug}`)) as {
+      jobs?: Array<{ title?: string; jobUrl?: string; applyUrl?: string }>;
+    } | null;
+    if (Array.isArray(data?.jobs) && data.jobs.length > 0 && (data.jobs[0].applyUrl || data.jobs[0].jobUrl)) {
+      const sample = data.jobs[0];
+      const result: DiscoveredEmployer = {
+        companyName,
+        slug,
+        atsType: 'ashby',
+        boardUrl: `https://jobs.ashbyhq.com/${slug}`,
+        activeVacancies: data.jobs.length,
+        sampleJobTitle: String(sample.title ?? ''),
+        sampleApplyUrl: String(sample.applyUrl || sample.jobUrl),
+        companyWebsiteUrl: websiteHint,
+        companyLogoUrl: await verifyLogo(logoHint),
+        discoveredFrom,
+        verifiedAt: now,
+      };
+      queue.markResolved(targetKey, result.boardUrl);
+      return { result, requests };
+    }
+  }
+
+  // 4. SmartRecruiters
+  if (!existingBoards.has(`smartrecruiters:${slug}`)) {
+    requests++;
+    const data = (await fetchJsonSafe(
+      `https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=1`,
+    )) as {
+      totalFound?: number;
+      content?: Array<{ id?: string; name?: string; company?: { name?: string } }>;
+    } | null;
+    const first = data?.content?.[0];
+    const srName = first?.company?.name ? normalizeName(first.company.name) : '';
+    const identityMatches = srName && (srName.includes(normCompany.slice(0, 4)) || normCompany.includes(srName.slice(0, 4)));
+    if ((data?.totalFound ?? 0) > 0 && first?.id && identityMatches) {
+      const result: DiscoveredEmployer = {
+        companyName,
+        slug,
+        atsType: 'smartrecruiters',
+        boardUrl: `https://jobs.smartrecruiters.com/${slug}`,
+        activeVacancies: Number(data?.totalFound ?? 1),
+        sampleJobTitle: String(first.name ?? ''),
+        sampleApplyUrl: `https://jobs.smartrecruiters.com/${slug}/${first.id}`,
+        companyWebsiteUrl: websiteHint,
+        companyLogoUrl: await verifyLogo(logoHint),
+        discoveredFrom,
+        verifiedAt: now,
+      };
+      queue.markResolved(targetKey, result.boardUrl);
+      return { result, requests };
+    }
+  }
+
+  // 5. Workable
+  if (!existingBoards.has(`workable:${slug}`)) {
+    requests++;
+    const data = (await fetchJsonSafe(
+      `https://apply.workable.com/api/v1/widget/accounts/${slug}`,
+    )) as { name?: string; jobs?: Array<{ title?: string; url?: string; shortcode?: string }> } | null;
+    const wName = data?.name ? normalizeName(data.name) : '';
+    const identityMatches = wName && (wName.includes(normCompany.slice(0, 4)) || normCompany.includes(wName.slice(0, 4)));
+    if (Array.isArray(data?.jobs) && data.jobs.length > 0 && identityMatches) {
+      const sample = data.jobs[0];
+      const applyUrl = sample.url || `https://apply.workable.com/${slug}/j/${sample.shortcode}`;
+      const result: DiscoveredEmployer = {
+        companyName,
+        slug,
+        atsType: 'workable',
+        boardUrl: `https://apply.workable.com/${slug}`,
+        activeVacancies: data.jobs.length,
+        sampleJobTitle: String(sample.title ?? ''),
+        sampleApplyUrl: String(applyUrl),
+        companyWebsiteUrl: websiteHint,
+        companyLogoUrl: await verifyLogo(logoHint),
+        discoveredFrom,
+        verifiedAt: now,
+      };
+      queue.markResolved(targetKey, result.boardUrl);
+      return { result, requests };
+    }
+  }
+
+  queue.setNegativeCache(targetKey, 24 * 60 * 60 * 1000);
+  return { result: null, requests };
+}
+
+async function main() {
+  const t0 = Date.now();
+  const maxCandidates = Number(process.env.DISCOVERY_LIMIT || 120);
+  const concurrency = Math.min(8, Math.max(2, Number(process.env.DISCOVERY_CONCURRENCY || 6)));
+
+  const feedFetchers = [
+    ['remotive', fetchRemotive],
+    ['arbeitnow', fetchArbeitnow],
+    ['jobicy', fetchJobicy],
+    ['himalayas', fetchHimalayas],
+    ['remoteok', fetchRemoteOk],
+  ] as const;
+
+  const candidates = new Map<
+    string,
+    { companyName: string; slug: string; source: string; websiteHint: string | null; logoHint: string | null }
+  >();
+  let feedRows = 0;
+
+  for (const [source, fn] of feedFetchers) {
+    try {
+      const rows = await fn();
+      feedRows += rows.length;
+      for (const r of rows) {
+        const name = (r.companyName || '').trim();
+        if (!name) continue;
+        const slug = toCandidateSlug(name);
+        if (slug.length < 3) continue;
+        if (
+          existingBoards.has(`greenhouse:${slug}`) ||
+          existingBoards.has(`lever:${slug}`) ||
+          existingBoards.has(`ashby:${slug}`) ||
+          existingBoards.has(`smartrecruiters:${slug}`) ||
+          existingBoards.has(`workable:${slug}`)
+        ) {
+          continue;
+        }
+        if (!candidates.has(slug)) {
+          const dom = extractEmployerDomainFromUrl(r.companyWebsiteUrl || r.applyUrl);
+          const websiteHint = dom && !isSharedNonEmployerHost(dom) ? `https://${dom}` : null;
+          candidates.set(slug, {
+            companyName: name,
+            slug,
+            source,
+            websiteHint,
+            logoHint: r.companyLogoUrl || null,
+          });
+        }
+      }
+    } catch {
+      // Skip transient public feed failures cleanly
+    }
+  }
+
+  const list = Array.from(candidates.values()).slice(0, maxCandidates);
+  const discovered: DiscoveredEmployer[] = [];
+  let totalRequests = 0;
+  let cacheHits = 0;
+
+  for (let i = 0; i < list.length; i += concurrency) {
+    const batch = list.slice(i, i + concurrency);
+    const out = await Promise.all(
+      batch.map((c) => {
+        if (queue.getCached(`ats_discovery:${c.slug}`).hit) {
+          cacheHits++;
+          return Promise.resolve({ result: null, requests: 0 });
+        }
+        return probeNewAtsBoard(c.companyName, c.slug, c.source, c.websiteHint, c.logoHint);
+      }),
+    );
+    for (const o of out) {
+      totalRequests += o.requests;
+      if (o.result) discovered.push(o.result);
+    }
+  }
+
+  queue.flush();
+
+  const totalVacanciesDiscovered = discovered.reduce((sum, d) => sum + d.activeVacancies, 0);
+  const report = {
+    generatedAt: new Date().toISOString(),
+    existingRegistryBoards: boards.length,
+    publicFeedRowsScanned: feedRows,
+    uniqueUnknownCandidatesAvailable: candidates.size,
+    candidatesProbed: list.length,
+    cacheHits,
+    totalAtsProbeRequests: totalRequests,
+    newlyDiscoveredBoardsCount: discovered.length,
+    newlyDiscoveredActiveVacancies: totalVacanciesDiscovered,
+    elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
+    discoveredBoards: discovered,
+    queueStats: queue.stats(),
+  };
+
+  writeFileSync(OUTPUT_PATH, JSON.stringify(report, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        ...report,
+        discoveredBoards: discovered.slice(0, 15),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
