@@ -50,6 +50,11 @@ function OtaStatusCard() {
           <Text style={styles.meta}>
             Active bundle: {ota.isEmbeddedLaunch ? 'Built-in APK bundle' : `OTA ${shortUpdateRef(ota.currentUpdateId, 10)}`}
           </Text>
+          {ota.lastCheckedAt && (
+            <Text style={styles.meta}>
+              Last checked: {new Date(ota.lastCheckedAt).toLocaleString()}
+            </Text>
+          )}
           {ota.isEmergencyLaunch && (
             <Text style={styles.warn}>
               MatchVerse started in safe fallback mode to protect startup stability.

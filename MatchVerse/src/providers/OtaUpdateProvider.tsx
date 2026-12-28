@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { usePathname } from 'expo-router';
 import * as Updates from 'expo-updates';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Platform } from 'react-native';
+import { AppState, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   OTA_RELOAD_ATTEMPT_KEY,
@@ -45,6 +45,7 @@ export function OtaUpdateProvider({ children }: { children: React.ReactNode }) {
 
   const [status, setStatus] = useState<OtaStatus>(runtimeEnabled ? 'idle' : 'unavailable');
   const [pendingUpdateId, setPendingUpdateId] = useState<string | null>(null);
+  const [dismissedPromptId, setDismissedPromptId] = useState<string | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -234,8 +235,110 @@ export function OtaUpdateProvider({ children }: { children: React.ReactNode }) {
     [applyUpdateNow, checkNow, errorMessage, lastCheckedAt, pendingUpdateId, runtimeEnabled, status],
   );
 
-  return <OtaUpdateContext.Provider value={value}>{children}</OtaUpdateContext.Provider>;
+  const onCriticalRoute = /^\/(apply|payment|checkout|billing|upload-resume|auth|onboarding)/i.test(pathname || '');
+  const showUpdateDialog =
+    runtimeEnabled &&
+    status === 'ready' &&
+    Boolean(pendingUpdateId) &&
+    dismissedPromptId !== pendingUpdateId &&
+    !onCriticalRoute;
+
+  return (
+    <OtaUpdateContext.Provider value={value}>
+      {children}
+      <Modal
+        visible={showUpdateDialog}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDismissedPromptId(pendingUpdateId)}
+      >
+        <View style={modalStyles.backdrop}>
+          <View style={modalStyles.card}>
+            <Text style={modalStyles.title}>Update available</Text>
+            <Text style={modalStyles.body}>
+              A new MatchVerse update is ready to install. Restart now to apply the latest fixes and improvements — your login session and saved jobs stay intact.
+            </Text>
+            <View style={modalStyles.actions}>
+              <Pressable
+                accessibilityRole="button"
+                style={[modalStyles.btn, modalStyles.btnSecondary]}
+                onPress={() => setDismissedPromptId(pendingUpdateId)}
+              >
+                <Text style={modalStyles.btnSecondaryText}>Later</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={[modalStyles.btn, modalStyles.btnPrimary]}
+                onPress={() => void applyUpdateNow()}
+              >
+                <Text style={modalStyles.btnPrimaryText}>Restart &amp; update</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </OtaUpdateContext.Provider>
+  );
 }
+
+const modalStyles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  card: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 20,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  title: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  body: {
+    fontSize: 14,
+    lineHeight: 20,
+    color: '#475569',
+  },
+  actions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 6,
+  },
+  btn: {
+    flex: 1,
+    minHeight: 42,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  btnSecondary: {
+    backgroundColor: '#F1F5F9',
+  },
+  btnSecondaryText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  btnPrimary: {
+    backgroundColor: '#2563EB',
+  },
+  btnPrimaryText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#FFFFFF',
+  },
+});
 
 export function useOtaUpdates(): OtaContextValue {
   const ctx = useContext(OtaUpdateContext);
