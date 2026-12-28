@@ -1,10 +1,12 @@
+import confirmed from './confirmedBoards.json' with { type: 'json' };
+import { isAggregatorListingHost, upgradeToDirectApplyEndpoint } from './directApply.js';
 import { stripHtml } from './validator.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { fetchAtsBoard } from './adapters/ats.js';
-import { EXPANDED_NEW_ATS_IDS, isApprovedExpandedAtsUrl, type ExpandedNewAtsType } from './adapters/expandedAts.js';
+import { EXPANDED_NEW_ATS_IDS, EXPANDED_NEW_ATS_BOARDS, fetchExpandedNewAtsBoard, isApprovedExpandedAtsUrl, type ExpandedNewAtsType } from './adapters/expandedAts.js';
 import type { RawJobCandidate } from './types.js';
 
-export const boards = [
+const curated = [
   ['bamboohr','kiln','Kiln'],
   ['jazzhr','h2oai','H2O.ai'],
   ['jazzhr','procdna','ProcDNA'],
@@ -301,6 +303,14 @@ export const boards = [
   ['ashby', 'voodoo', 'Voodoo'],
   ['greenhouse', 'motive', 'Motive'],
 ] as const;
+type Board = readonly [typeof curated[number][0], string, string];
+export const boards: Board[] = [...curated];
+for (const entry of confirmed as Array<{type:string;slug:string;name:string}>) {
+  if ((entry.type === 'greenhouse' || entry.type === 'smartrecruiters') &&
+      !boards.some(([type, slug]) => type === entry.type && slug === entry.slug)) {
+    boards.push([entry.type, entry.slug, entry.name]);
+  }
+}
 const hosts: Record<string, string[]> = {
   workable: ['apply.workable.com'],
   smartrecruiters: ['jobs.smartrecruiters.com'],
@@ -540,7 +550,7 @@ export function verifier(fetchBoard = fetchAtsBoard) {
   let nextSlot = 0;
   function scheduled(target: Parameters<typeof fetchAtsBoard>[0]) {
     const index = nextSlot++ % slots.length;
-    const result = slots[index].then(() => readFeed(target)).then(rows=>rows.map(({sourceId,title,applyUrl})=>({sourceId,title,applyUrl})));
+    const result = slots[index].then(() => readFeed(target)).then(rows=>rows.map(({sourceId,title,applyUrl,jobDetailsUrl,companyCareersUrl,expiresAt})=>({sourceId,title,applyUrl,jobDetailsUrl,companyCareersUrl,expiresAt})));
     slots[index] = result.then(() => undefined, () => undefined);
     return result.catch((error: unknown) => {
       const reason = error instanceof Error ? (/^HTTP [0-9]{3}/.exec(error.message)?.[0] ||
@@ -557,25 +567,47 @@ export function verifier(fetchBoard = fetchAtsBoard) {
     title: string;
     expires_at?: string | null;
   }) => {
-    const b = boardFor(row.source_id, row.company_name, row.apply_url);
-    if (!b) {
-      if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'dead';
-      if(row.source_id==='hackernews'){
-        const ok=await checkCommunityPosting(row.company_name,row.title,row.apply_url).catch(()=>false);
-        return ok?'ok':'error';
-      }
-      if (isApprovedPublicFeedUrl(row.source_id, row.apply_url)) return 'ok';
-      return 'invalid';
-    }
     if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) return 'dead';
+    let submitted: URL;
+    try { submitted = new URL(row.apply_url); } catch { return 'invalid'; }
+    if (submitted.protocol !== 'https:' || submitted.username || submitted.password || submitted.port || submitted.hash ||
+      (submitted.search && !/^\?gh_jid=\d+$/.test(submitted.search))) return 'invalid';
+    const details = upgradeToDirectApplyEndpoint(row.apply_url).jobDetailsUrl;
+    if (isAggregatorListingHost(submitted.hostname)) return 'invalid';
+    const employerBoards = boards.filter(board => norm(board[2]) === norm(row.company_name));
+    const b = boardFor(row.source_id, row.company_name, details)
+      ?? employerBoards.map(board => boardFor(board[0], row.company_name, details)).find(Boolean)
+      ?? (employerBoards.length === 1 ? employerBoards[0] : undefined);
+    if (!b) {
+      const expanded = EXPANDED_NEW_ATS_BOARDS.find(target =>
+        norm(target.companyName) === norm(row.company_name) && isApprovedExpandedAtsUrl(target.sourceId, details));
+      if (!expanded) return 'invalid';
+      const key = expanded.sourceId + '/' + expanded.identifier;
+      if (!feeds.has(key)) {
+        const slot = nextSlot++ % slots.length;
+        const request = slots[slot].then(() => fetchExpandedNewAtsBoard(expanded));
+        slots[slot] = request.then(() => undefined, () => undefined);
+        feeds.set(key, request);
+      }
+      try {
+        const postings = await feeds.get(key)!;
+        if (!postings.length) return 'error';
+        return postings.some(job => job.applyUrl === row.apply_url &&
+          norm(stripHtml(job.title) || '') === norm(row.title) &&
+          (!job.expiresAt || Date.parse(job.expiresAt) > Date.now())) ? 'ok' : 'invalid';
+      } catch { return 'error'; }
+    }
     const [atsType, identifier, companyName] = b;
     const key = atsType + '/' + identifier;
     if (!feeds.has(key)) feeds.set(key, scheduled({ atsType, identifier, companyName }));
     try {
       const jobs = await feeds.get(key)!;
       if (!jobs.length) return 'error';
-      const found = jobs.find((j) => j.applyUrl === row.apply_url);
-      return !found ? 'dead' : norm(stripHtml(found.title) || '') === norm(row.title) ? 'ok' : 'invalid';
+      const active = jobs.filter(j => norm(stripHtml(j.title) || '') === norm(row.title) &&
+        (!j.expiresAt || Date.parse(j.expiresAt) > Date.now()));
+      if (active.some(j => j.applyUrl === row.apply_url || j.jobDetailsUrl === row.apply_url)) return 'ok';
+      if (active.length === 1 && active[0].companyCareersUrl === row.apply_url) return 'ok';
+      return 'invalid';
     } catch {
       return 'error';
     }
@@ -602,77 +634,42 @@ export async function revalidatePublishedJobs(options?: {
     invalidQuarantined: 0,
     anomalyGuardTriggered: false,
   };
-  const maxHideFraction = options?.maxHideFraction ?? 0.1;
   const check = verifier();
+  const cutoff = new Date().toISOString();
+  const limit = options?.limit ?? 500;
+  let recovered = 0;
+  let unresolved = 0;
   let cursor = '';
-  const pendingHideIds: string[] = [];
-  const pendingExpireIds: string[] = [];
-  while (summary.totalChecked < (options?.limit ?? Infinity)) {
-    let q = db
-      .from('jobs')
-      .select('id,source_id,company_name,title,apply_url,expires_at,updated_at')
-      .eq('status', 'published')
-      .order('id')
-      .limit(Math.min(200, (options?.limit ?? Infinity) - summary.totalChecked));
-    if (cursor) q = q.gt('id', cursor);
-    const { data, error } = await q;
-    if (error) throw error;
-    if (!data?.length) break;
-    cursor = data[data.length - 1].id;
-    summary.totalChecked += data.length;
-    const states = await Promise.all(data.map((r) => check(r)));
-    for (const state of ['ok', 'dead', 'invalid', 'error'] as const) {
-      const ids = data.filter((_, i) => states[i] === state).map((r) => r.id);
-      if (!ids.length) continue;
-      if (state !== 'invalid') summary.atsDirect += ids.length;
-      if (state === 'ok') {
-        summary.liveOk += ids.length;
-        continue;
-      }
-      if (state === 'dead') {
-        summary.expiredDead += ids.length;
-        pendingExpireIds.push(...ids);
-      } else if (state === 'error') {
-        summary.timedOutOrError += ids.length;
-      } else {
-        summary.invalidQuarantined += ids.length;
-        pendingHideIds.push(...ids);
-      }
+  while (summary.totalChecked < limit) {
+    let query = db.from('jobs')
+      .select('id,source_id,company_name,title,apply_url,expires_at,status,updated_at')
+      .in('status', ['draft','published']).lte('vacancy_retry_at', cutoff)
+      .order('id').limit(Math.min(100, limit - summary.totalChecked));
+    if (cursor) query = query.gt('id', cursor);
+    const page = await query;
+    if (page.error) throw page.error;
+    if (!page.data?.length) break;
+    cursor = page.data[page.data.length - 1].id;
+    for (const row of page.data) {
+      const state = await check(row);
+      summary.totalChecked++;
+      const ok = state === 'ok';
+      if (ok) { summary.liveOk++; summary.atsDirect++; }
+      else if (state === 'dead') summary.expiredDead++;
+      else if (state === 'error') summary.timedOutOrError++;
+      else summary.invalidQuarantined++;
+      if (options?.applyStatusUpdates === false) continue;
+      const now = Date.now();
+      const expired = row.expires_at && Date.parse(row.expires_at) <= now;
+      const update = await db.from('jobs').update({
+        status: ok ? 'published' : expired ? 'expired' : 'draft',
+        vacancy_verified_at: ok ? new Date(now).toISOString() : null,
+        vacancy_retry_at: expired ? null : new Date(now + (ok ? 72 : 24) * 3600000).toISOString(),
+      }).eq('id', row.id).eq('status', row.status).eq('updated_at', row.updated_at).select('id,status');
+      if (update.error) throw update.error;
+      if (row.status === 'draft' && update.data?.[0]?.status === 'published') recovered++;
+      if (update.data?.[0]?.status === 'draft') unresolved++;
     }
   }
-
-  if (options?.applyStatusUpdates !== false) {
-    // Bulk-status-change anomaly guard prevents stale workers from silently hiding valid jobs
-    const maxSafeHide = Math.max(50, Math.ceil(summary.totalChecked * maxHideFraction));
-    if (pendingHideIds.length > maxSafeHide && options?.allowBulkHide !== true) {
-      summary.anomalyGuardTriggered = true;
-      console.warn(
-        JSON.stringify({
-          event: 'revalidate.anomaly_guard_triggered',
-          boardsVersion: BOARDS_VERSION,
-          totalChecked: summary.totalChecked,
-          pendingHideCount: pendingHideIds.length,
-          maxSafeHide,
-        }),
-      );
-    } else {
-      for (let i = 0; i < pendingHideIds.length; i += 100) {
-        const { error } = await db
-          .from('jobs')
-          .update({ status: 'hidden' })
-          .eq('status', 'published')
-          .in('id', pendingHideIds.slice(i, i + 100));
-        if (error) throw error;
-      }
-    }
-    for (let i = 0; i < pendingExpireIds.length; i += 100) {
-      const { error } = await db
-        .from('jobs')
-        .update({ status: 'expired' })
-        .eq('status', 'published')
-        .in('id', pendingExpireIds.slice(i, i + 100));
-      if (error) throw error;
-    }
-  }
-  return summary;
+  return { ...summary, recovered, unresolved };
 }

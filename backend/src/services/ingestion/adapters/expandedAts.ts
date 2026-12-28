@@ -469,7 +469,7 @@ export async function fetchSoftgardenBoard(
   for (const el of items) {
     const item = el?.item;
     if (!item) continue;
-    const org = item.hiringOrganization as { name?: string } | undefined;
+    const org = item.hiringOrganization as { name?: string; url?: string; sameAs?: string } | undefined;
     const ident = item.identifier as { value?: string } | undefined;
     const rawLoc = Array.isArray(item.jobLocation) ? item.jobLocation[0] : item.jobLocation;
     const addr = (rawLoc as { address?: { addressLocality?: string; addressCountry?: string } } | undefined)?.address;
@@ -479,6 +479,7 @@ export async function fetchSoftgardenBoard(
       sourceId: 'softgarden',
       externalId: `${tenant}:${String(ident?.value ?? item['@id'] ?? url ?? '')}`,
       companyName: companyName || org?.name || tenant,
+      companyWebsiteUrl: org?.url || org?.sameAs,
       title: String(item.title ?? '').trim(),
       location: loc,
       country: addr?.addressCountry || null,

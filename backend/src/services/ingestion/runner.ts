@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import {payColumns} from './salary.js';
 import { keys } from './credentials.js';
-import { checkCommunityPosting, boards, boardFor, isApprovedPublicFeedUrl, revalidatePublishedJobs, verifier } from './urlVerifier.js';
+import { boards, boardFor, revalidatePublishedJobs, verifier } from './urlVerifier.js';
 import { emitScanLog } from './logStream.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -35,7 +36,6 @@ import {
   fetchExpandedNewAtsBoard,
   type ExpandedNewAtsType,
 } from './adapters/expandedAts.js';
-import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
@@ -376,7 +376,7 @@ export async function persistJobs(
   >();
   for (const job of jobs) {
     const slug = slugify(job.companyName);
-    const resolvedLogo = resolveJobCompanyLogoFallback(job.companyLogoUrl, job.applyUrl);
+    const resolvedLogo = job.companyLogoUrl;
     const existingEntry = uniqueCompanies.get(slug);
     if (!existingEntry) {
       uniqueCompanies.set(slug, {
@@ -584,7 +584,7 @@ export async function persistJobs(
   // 4. Batch insert new jobs + job_intelligence
   const intelByFp = new Map(intelQueue.map((i) => [i.fingerprint, i]));
   async function insertChunk(chunk: Record<string, unknown>[], depth = 0): Promise<void> {
-    const { data, error } = await admin.from('jobs').insert(chunk).select('id, fingerprint');
+    const { data, error } = await admin.from('jobs').insert(chunk).select('id, fingerprint, status');
     if (error?.code === '57014' && depth < 3 && chunk.length > 1) {
       // A PostgreSQL statement timeout rolls back this insert. Retry smaller
       // batches sequentially. Never replay an ambiguous transport failure.
@@ -598,7 +598,8 @@ export async function persistJobs(
       errors.push(`jobs insert batch: ${error.message}`);
     } else {
       const rows = data ?? [];
-      inserted += rows.length;
+      inserted += rows.filter(r => r.status === 'published').length;
+      skipped += rows.filter(r => r.status !== 'published').length;
       const intelRows = rows.map((r) => {
         const meta = intelByFp.get(String(r.fingerprint));
         return {
@@ -778,16 +779,23 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
     const ingest=async(rows:RawJobCandidate[])=>{
       jobsFetched+=rows.length;
       const normalized: NormalizedJob[] = [];
+      const rejects = new Map<string, Record<string, unknown>>();
       for (const raw of rows) {
         const result = validateAndNormalizeJobWithReason(raw);
-        if (result.job && sourceId==='hackernews' && !await checkCommunityPosting(result.job.companyName,result.job.title,result.job.applyUrl)){
-          addRejection('unverified_community_link');
-          continue;
-        }
         if (result.job) normalized.push(result.job);
-        else addRejection(result.reason ?? 'invalid_row');
+        else {
+          const reason = result.reason ?? 'invalid_row';
+          addRejection(reason);
+          const identity = raw.externalId || JSON.stringify([raw.companyName, raw.title, raw.location, raw.applyUrl]);
+          const key = createHash('sha256').update(identity).digest('hex');
+          rejects.set(key, {source_id: sourceId, evidence_key: key, reason, candidate: raw, last_seen_at: new Date().toISOString()});
+        }
       }
-
+      const retained = [...rejects.values()];
+      for (let i = 0; i < retained.length; i += 50) {
+        const res = await admin.from('ingestion_unresolved').upsert(retained.slice(i, i + 50), {onConflict:'source_id,evidence_key'});
+        if (res.error) throw res.error;
+      }
       const isAtsBoardSource = boards.some((b) => b[0] === sourceId);
       const isZeroKeySource =
         Object.hasOwn(ZERO_KEY_FETCHERS, sourceId) ||
@@ -821,24 +829,8 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
         }
       }
       meta.invalidRows += rows.length - normalized.length;
-      const eligible = normalized.filter((j) => {
-        const allowedUrl = isAtsBoardSource
-          ? Boolean(boardFor(sourceId, j.companyName, j.applyUrl))
-          : isZeroKeySource
-            ? isApprovedPublicFeedUrl(sourceId, j.applyUrl)
-            : Boolean(boardFor(sourceId, j.companyName, j.applyUrl));
-        if (!allowedUrl) {
-          meta.rejectedUrls++;
-          addRejection(isAtsBoardSource ? 'unapproved_board_url' : 'unapproved_source_host');
-          return false;
-        }
-        if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) {
-          meta.excludedExpired++;
-          addRejection('expired');
-          return false;
-        }
-        return true;
-      });
+      // All normalized sources enter the same database-backed verification queue.
+      const eligible = normalized;
       acceptedCount+=eligible.length;
       const deduped = deduplicateJobs(eligible);
       const inBatchDuplicates = eligible.length - deduped.length;
@@ -858,7 +850,7 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
       if (persisted.inserted > 0) {
         const sample = deduped
           .slice(0, 3)
-          .map((j) => `${j.companyName} — ${j.title}`)
+          .map((j) => `${j.companyName} â€” ${j.title}`)
           .join(' | ');
         emitScanLog({
           sourceId,

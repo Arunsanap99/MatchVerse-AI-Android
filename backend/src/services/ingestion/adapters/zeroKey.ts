@@ -309,7 +309,7 @@ export async function fetchJobTechSweden(): Promise<RawJobCandidate[]> {
     'https://jobsearch.api.jobtechdev.se/search?limit=50'
   );
   return (data.hits ?? []).map((j) => {
-    const employer = j.employer as { name?: string } | undefined;
+    const employer = j.employer as { name?: string; url?: string } | undefined;
     const addr = j.workplace_address as { municipality?: string; country?: string } | undefined;
     const desc = j.description as { text?: string } | undefined;
     const details = j.application_details as { url?: string } | undefined;
@@ -317,6 +317,7 @@ export async function fetchJobTechSweden(): Promise<RawJobCandidate[]> {
       sourceId: 'jobtech_sweden',
       externalId: String(j.id ?? ''),
       companyName: employer?.name ?? '',
+      companyWebsiteUrl: employer?.url,
       title: String(j.headline ?? ''),
       location: [addr?.municipality, addr?.country].filter(Boolean).join(', ') || 'Sweden',
       country: addr?.country ?? 'Sweden',

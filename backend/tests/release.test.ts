@@ -157,3 +157,14 @@ it('rechecks an empty ATS feed once before quarantining the board', async () => 
   assert.equal(await check(row),'ok');
   assert.equal(calls,2);
 });
+
+it('rejects an aggregator-only link and accepts an exact live employer posting across sources', async () => {
+  const applyUrl = 'https://jobs.lever.co/cred/d2c9fa0b-b0c2-455c-97fe-36b7c1918716/apply';
+  const posting = {sourceId:'lever',companyName:'CRED',title:'Engineer',applyUrl};
+  const row = {source_id:'referral',company_name:'CRED',title:'Engineer',apply_url:applyUrl};
+  const check = verifier(async () => [posting]);
+  assert.equal(await check(row), 'ok');
+  assert.notEqual(await check({...row, title:'Accountant'}), 'ok');
+  assert.notEqual(await check({...row, apply_url:'https://www.arbeitnow.com/jobs/companies/cred/engineer'}), 'ok');
+  assert.notEqual(await check({...row, apply_url:applyUrl + '?redirect=other'}), 'ok');
+});

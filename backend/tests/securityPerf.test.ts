@@ -1,3 +1,4 @@
+import { boards } from '../src/services/ingestion/urlVerifier.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -47,7 +48,7 @@ test('security headers, minimal health metadata, billing safety lock, and cache 
     const healthBody = (await health.json()) as Record<string, unknown>;
     assert.equal('pubKeyLen' in healthBody, false);
     assert.equal('secKeyLen' in healthBody, false);
-    assert.equal(healthBody.boardsVersion, 261);
+    assert.equal(healthBody.boardsVersion, boards.length);
 
     const billing = await fetch(`${baseUrl}/api/v1/billing/mode`);
     assert.equal(billing.status, 200);

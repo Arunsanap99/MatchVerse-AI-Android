@@ -47,7 +47,7 @@ test('deriveCompanyCareersUrl and deriveCompanyWebsiteUrl avoid aggregator domai
   );
   assert.equal(
     deriveCompanyWebsiteUrl('https://genpact.wd108.myworkdayjobs.com/External_Careers/job/Noida/Intern_JR1'),
-    'https://genpact.com',
+    null,
   );
   assert.equal(deriveCompanyCareersUrl('https://himalayas.app/companies/acme/jobs/dev'), null);
   assert.equal(deriveCompanyWebsiteUrl('https://himalayas.app/companies/acme/jobs/dev'), null);
@@ -72,4 +72,13 @@ test('normalizeJobApplicationUrls separates all four fields and labels fallback 
   assert.equal(listing.applyLabel, 'View Original Listing');
   assert.equal(listing.jobDetailsUrl, 'https://himalayas.app/companies/acme/jobs/backend-dev');
   assert.equal(listing.companyCareersUrl, null);
+});
+
+test('scraped employer homepage stays separate from the application link', () => {
+  const applyUrl = 'https://jobs.lever.co/acme/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234';
+  const normalize = (companyWebsiteUrl: string) => normalizeJobApplicationUrls({ applyUrl, companyWebsiteUrl });
+  assert.equal(normalize('https://acme.se/about').companyWebsiteUrl, 'https://acme.se/about');
+  assert.equal(normalize('https://acme.se/about').applyUrl, applyUrl + '/apply');
+  assert.equal(normalize('https://www.linkedin.com/company/acme').companyWebsiteUrl, null);
+  assert.equal(normalize('https://127.0.0.1').companyWebsiteUrl, null);
 });

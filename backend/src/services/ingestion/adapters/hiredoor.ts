@@ -178,6 +178,7 @@ interface ScrapedJobDetail {
   title: string;
   companyName: string;
   companyLogo?: string;
+  companyWebsiteUrl?: string;
   location: string;
   workMode: string;
   jobType: string;
@@ -426,10 +427,10 @@ export function isHireDoorRobotsAllowed(robotsTxt: string, path: string): boolea
 function detectAntiBotChallenge(status: number, html: string): string | null {
   if (status === 429) return 'HTTP 429 rate limited by HireDoor';
   if (/cf-browser-verification|challenges\.cloudflare\.com|attention required/i.test(html)) {
-    return 'Cloudflare / anti-bot challenge detected — aborting without bypass';
+    return 'Cloudflare / anti-bot challenge detected â€” aborting without bypass';
   }
   if (/g-recaptcha|hcaptcha|turnstile|verify you are human/i.test(html)) {
-    return 'CAPTCHA challenge detected — aborting without bypass';
+    return 'CAPTCHA challenge detected â€” aborting without bypass';
   }
   return null;
 }
@@ -486,6 +487,7 @@ export function mapHireDoorDetailToCandidate(
     sourceId: HIREDOOR_SOURCE_ID,
     externalId: extractHireDoorSlug(jobUrl),
     companyName,
+    companyWebsiteUrl: detail.companyWebsiteUrl,
     companyLogoUrl: isValidCompanyLogoUrl(detail.companyLogo) ? detail.companyLogo.trim() : null,
     title,
     location,
@@ -502,7 +504,7 @@ export function mapHireDoorDetailToCandidate(
   };
 }
 
-// ── Shared runtime state & resume queue ───────────────────────────────────────
+// â”€â”€ Shared runtime state & resume queue â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 let activeRun: Promise<void> | null = null;
 let stopRequested = false;
 let resumeQueue: QueuedJobTarget[] = [];
@@ -916,7 +918,7 @@ async function collectVerticalUrls(
     }
 
     if (!urls.length) {
-      log('info', `[${vertical}] Page ${pageNum}: no job cards found — stopping pagination for vertical.`);
+      log('info', `[${vertical}] Page ${pageNum}: no job cards found â€” stopping pagination for vertical.`);
       if (mode !== 'pages') break;
       continue;
     }
@@ -1027,6 +1029,7 @@ async function scrapeJobDetail(
     const detail = (await page.evaluate(`(() => {
       let title = document.querySelector('h1')?.innerText?.trim() || '';
       let companyName = '';
+      let companyWebsiteUrl = '';
 
       const ldScripts = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
       for (const s of ldScripts) {
@@ -1034,6 +1037,7 @@ async function scrapeJobDetail(
           const parsed = JSON.parse(s.textContent || '{}');
           if (parsed['@type'] === 'JobPosting') {
             if (!title && typeof parsed.title === 'string') title = parsed.title.trim();
+            companyWebsiteUrl = parsed.hiringOrganization?.url || parsed.hiringOrganization?.sameAs || '';
             if (!companyName && typeof parsed.hiringOrganization?.name === 'string') {
               companyName = parsed.hiringOrganization.name.trim();
             }
@@ -1081,7 +1085,7 @@ async function scrapeJobDetail(
       }
       function splitLines(text) {
         return text
-          ? text.split('\\n').map((l) => l.replace(/^[•\\-*\\d.)\\s]+/, '').trim()).filter((l) => l.length > 2 && l.length < 300)
+          ? text.split('\\n').map((l) => l.replace(/^[â€¢\\-*\\d.)\\s]+/, '').trim()).filter((l) => l.length > 2 && l.length < 300)
           : [];
       }
 
@@ -1093,7 +1097,7 @@ async function scrapeJobDetail(
       else if (/\\bContract\\b/i.test(bodyText)) jobType = 'Contract';
       else if (/\\bPart-time\\b/i.test(bodyText)) jobType = 'Part-time';
 
-      const salary = (/(?:Salary|Stipend)\\s*\\n*([₹$€£][^\\n]+)/i.exec(bodyText)?.[1] || '').trim();
+      const salary = (/(?:Salary|Stipend)\\s*\\n*([â‚¹$â‚¬Â£][^\\n]+)/i.exec(bodyText)?.[1] || '').trim();
       const location = (/Location\\s*\\n*([^\\n]+)/i.exec(bodyText)?.[1] || '').trim();
       const eligibleBatch = (/Eligible batch\\s*\\n*([^\\n]+)/i.exec(bodyText)?.[1] || '').trim();
       const experience = (/Experience:\\s*([^\\n]+)/i.exec(bodyText)?.[1] || '').trim() || eligibleBatch;
@@ -1102,6 +1106,7 @@ async function scrapeJobDetail(
       return {
         title,
         companyName,
+        companyWebsiteUrl,
         companyLogo,
         location,
         workMode,
@@ -1368,7 +1373,7 @@ async function runHireDoorInternal(
         resumeQueue = queue.slice(i);
         scanState.canResume = resumeQueue.length > 0;
         scanState.remainingCount = resumeQueue.length;
-        log('warn', `Stop requested — saved ${resumeQueue.length} URL(s) for resume.`);
+        log('warn', `Stop requested â€” saved ${resumeQueue.length} URL(s) for resume.`);
         break;
       }
 

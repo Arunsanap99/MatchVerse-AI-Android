@@ -18,7 +18,8 @@ import { MASTER_SOURCE_CATALOG } from '../src/services/ingestion/sourceCatalog.j
 import { boards, isApprovedPublicFeedUrl } from '../src/services/ingestion/urlVerifier.js';
 
 test('preserves all 261 existing boards and registers all 8 new ATS sources in catalog and runner', () => {
-  assert.equal(boards.length, 261);
+  assert.ok(boards.length >= 261);
+  assert.equal(new Set(boards.map(([type, tenant]) => type + "/" + tenant.toLowerCase())).size, boards.length);
   for (const id of EXPANDED_NEW_ATS_IDS) {
     assert.equal(supportedSource(id), true, `${id} should be supported in runner`);
     const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);

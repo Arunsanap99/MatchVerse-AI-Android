@@ -56,6 +56,7 @@ export function isSafeRasterLogoUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' || u.username || u.password) return false;
+    if (/(^|\.)(google\.com|gstatic\.com|clearbit\.com|logo\.dev)$/.test(u.hostname) && /favicon|logo|s2/i.test(u.href)) return false;
     const path = u.pathname.toLowerCase();
     if (path.endsWith('.svg') || path.endsWith('.svgz')) return false;
     return true;

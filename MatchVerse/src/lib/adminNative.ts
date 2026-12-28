@@ -212,7 +212,11 @@ export async function execute(action: Action, fields: Record<string, string>) {
   if (action.kind === 'billing') body = { revision: body.revision, item: body.item };
   if (action.kind === 'promo')
     body.creative = body.destination === 'https://skillverse.web.app' ? 'skillverse' : 'custom';
-  if (body.id === 'auto') throw Error('Missing request identifier');
+  if (body.id === 'auto') {
+    const rid = await request('request-id');
+    if (typeof rid?.id !== 'string' || !rid.id) throw Error('Missing request identifier. Refresh and retry.');
+    body.id = rid.id;
+  }
   return request(action.route, action.method, body);
 }
 export async function loadSection(key: Section, page: number, q: string, days: number, filter: string) {

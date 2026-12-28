@@ -277,7 +277,11 @@ export function deriveCompanyCareersUrl(rawUrl: string | null | undefined): stri
 
 export function deriveCompanyWebsiteUrl(rawUrl: string | null | undefined): string | null {
   const domain = extractEmployerDomainFromUrl(rawUrl);
-  if (!domain) return null;
+  const clean = sanitizeHttpUrl(rawUrl);
+  if (!domain || !clean) return null;
+  const host = new URL(clean).hostname.toLowerCase();
+  if (host !== domain && !host.endsWith('.' + domain)) return null;
+  if (/^[\d.]+$/.test(host) || /(^|\.)(facebook\.com|instagram\.com|twitter\.com|x\.com)$/.test(host)) return null;
   return `https://${domain}`;
 }
 
@@ -302,7 +306,7 @@ export function normalizeJobApplicationUrls(input: {
     deriveCompanyCareersUrl(rawDetails);
 
   const companyWebsiteUrl =
-    sanitizeHttpUrl(input.companyWebsiteUrl) ||
+    (deriveCompanyWebsiteUrl(input.companyWebsiteUrl) && sanitizeHttpUrl(input.companyWebsiteUrl)) ||
     deriveCompanyWebsiteUrl(upgraded.applyUrl) ||
     deriveCompanyWebsiteUrl(companyCareersUrl) ||
     deriveCompanyWebsiteUrl(rawDetails);
@@ -352,7 +356,7 @@ export function normalizeJobApplicationUrls(input: {
   };
 }
 
-// ── Cached, rate-limited permitted redirect resolution ────────────────────────
+// â”€â”€ Cached, rate-limited permitted redirect resolution â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 const redirectCache = new Map<string, { finalUrl: string; status: number; ok: boolean; expiresAt: number }>();
 const REDIRECT_CACHE_TTL_MS = 15 * 60_000;
 const REDIRECT_CACHE_MAX = 2_000;
