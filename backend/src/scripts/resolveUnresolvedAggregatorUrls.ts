@@ -118,6 +118,7 @@ async function discoverOfficialUrlFromJsonLd(
   }
 }
 import { discoverExactJobUrl, getConfiguredSearchProvider } from '../services/ingestion/exactJobSearch.js';
+import { discoverUrlsViaSitemapAndCommonCrawl } from '../services/ingestion/sitemapAndCrawlDiscovery.js';
 
 function extractCandidatesFromDescription(
   desc: string | null | undefined,
@@ -339,6 +340,19 @@ async function main() {
       const jsonLdUrl = await discoverOfficialUrlFromJsonLd(j.company_careers_url, j.company_name, j.title, j.location);
       if (jsonLdUrl) {
         match = { matched: true, applyUrl: jsonLdUrl, matchedSourceId: j.source_id };
+      }
+    }
+
+    // Stage 2.3: Free official employer sitemap.xml + Common Crawl public CDX index
+    if (!match.matched && j.company_website_url && !isAggregatorUrl(j.company_website_url)) {
+      try {
+        const domain = new URL(j.company_website_url).hostname.replace(/^www\./, '');
+        const ccHit = await discoverUrlsViaSitemapAndCommonCrawl(domain, j.title);
+        if (ccHit) {
+          match = { matched: true, applyUrl: ccHit.url, matchedSourceId: j.source_id };
+        }
+      } catch {
+        // non-fatal
       }
     }
 
