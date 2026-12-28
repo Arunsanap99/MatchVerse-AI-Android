@@ -3,6 +3,7 @@ import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { runSourceScan, runExpirySweep, supportedSource } from './runner.js';
 import { emitScanLog } from './logStream.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
+import { pollQueuedHireDoorScan } from './adapters/hiredoor.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
@@ -237,7 +238,11 @@ export async function tick() {
   }
 }
 export function startWorker() {
-  const timer = setInterval(() => void tick(), 30000);
+  const timer = setInterval(() => {
+    void tick();
+    if (local) void pollQueuedHireDoorScan().catch(() => {});
+  }, 30000);
   void tick();
+  if (local) void pollQueuedHireDoorScan().catch(() => {});
   return timer;
 }

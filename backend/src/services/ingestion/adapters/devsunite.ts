@@ -1,6 +1,8 @@
+import { getSupabaseAdminClient } from '../../../lib/supabase.js';
 import type { RawJobCandidate } from '../types.js';
 
 const BASE_URL = 'https://devsunite.com';
+const SITEMAP_URLS = ['/sitemap-jobs-1.xml', '/sitemap-jobs-2.xml'];
 const HUB_FEEDS = [
   '/jobs.md',
   '/jobs-in-bangalore.md',
@@ -14,14 +16,79 @@ const HUB_FEEDS = [
   '/jobs-in-germany.md',
   '/jobs-in-australia.md',
 ];
-const MAX_JOBS = 150;
-const CONCURRENCY = 5;
+const MAX_JOBS = process.env.RENDER_GIT_COMMIT ? 120 : 200;
+const CONCURRENCY = 4;
+const BATCH_DELAY_MS = 200;
 const HEADERS = {
   'User-Agent': 'MatchVerse-Bot/0.1 (+https://matchverse-ai-android.onrender.com)',
   Accept: 'text/markdown, text/html, */*',
 };
 
-function parseMarkdownListing(md: string, canonicalUrl: string): RawJobCandidate | null {
+const INDIA_OR_REMOTE_RE =
+  /-(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|coimbatore|remote)-/i;
+const EARLY_CAREER_RE =
+  /(intern|fresher|graduate|trainee|entry|junior|associate|sde-1|sde-i|0-1|0-2|new-grad)/i;
+const CLOSED_TEXT_RE =
+  /\b(no longer accepting applications|position has been filled|job (?:has )?expired|closed for applications|listing (?:has been )?removed)\b/i;
+
+export interface SitemapJobEntry {
+  path: string;
+  lastmod: string;
+}
+
+export function extractDevsUniteSitemapEntries(xml: string): SitemapJobEntry[] {
+  const entries: SitemapJobEntry[] = [];
+  const seen = new Set<string>();
+  for (const m of xml.matchAll(/<url>\s*<loc>([^<]+)<\/loc>(?:\s*<lastmod>([^<]+)<\/lastmod>)?/gi)) {
+    const loc = m[1]?.trim();
+    if (!loc) continue;
+    const pathMatch = /^https:\/\/(?:www\.)?devsunite\.com(\/jobs\/[a-z0-9-]+)\/?$/i.exec(loc);
+    if (!pathMatch) continue;
+    const path = pathMatch[1].toLowerCase();
+    if (seen.has(path)) continue;
+    seen.add(path);
+    entries.push({ path, lastmod: m[2]?.trim() || '' });
+  }
+  return entries;
+}
+
+function entryScore(entry: SitemapJobEntry): number {
+  let score = 0;
+  if (INDIA_OR_REMOTE_RE.test(entry.path)) score += 20;
+  if (EARLY_CAREER_RE.test(entry.path)) score += 10;
+  return score;
+}
+
+export function prioritizeDevsUniteEntries(
+  entries: SitemapJobEntry[],
+  existingSlugs: Set<string>,
+  limit: number,
+): string[] {
+  const unseen = entries.filter((e) => {
+    const slug = e.path.split('/').pop() || '';
+    return slug && !existingSlugs.has(slug);
+  });
+  unseen.sort((a, b) => {
+    const scoreDiff = entryScore(b) - entryScore(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    const ta = a.lastmod ? Date.parse(a.lastmod) || 0 : 0;
+    const tb = b.lastmod ? Date.parse(b.lastmod) || 0 : 0;
+    return tb - ta;
+  });
+  const selected = unseen.slice(0, limit).map((e) => e.path);
+  if (selected.length >= limit) return selected;
+
+  // Fallback to already-seen entries (newest first) only if sitemap has fewer unseen jobs than limit
+  const seenPaths = entries
+    .filter((e) => existingSlugs.has(e.path.split('/').pop() || ''))
+    .sort((a, b) => (Date.parse(b.lastmod || '') || 0) - (Date.parse(a.lastmod || '') || 0))
+    .slice(0, limit - selected.length)
+    .map((e) => e.path);
+  return Array.from(new Set([...selected, ...seenPaths]));
+}
+
+export function parseDevsUniteMarkdown(md: string, canonicalUrl: string): RawJobCandidate | null {
+  if (!md || CLOSED_TEXT_RE.test(md.slice(0, 2500))) return null;
   const heading = /^#\s+(.+?)\s+at\s+(.+)$/m.exec(md);
   const meta = (label: string) =>
     new RegExp(`^-\\s+\\*\\*${label}\\*\\*:\\s*(.+)$`, 'mi').exec(md)?.[1]?.trim() ?? '';
@@ -30,13 +97,27 @@ function parseMarkdownListing(md: string, canonicalUrl: string): RawJobCandidate
   const title = meta('Role') || heading?.[1]?.trim() || '';
   if (!companyName || !title) return null;
 
-  const location = meta('Location') || undefined;
+  const blockquote = /^>\s*(.+)$/m.exec(md)?.[1] ?? '';
+  const locationRaw = meta('Location') || undefined;
+  const remote = /\bremote\b/i.test(`${locationRaw ?? ''} ${title} ${blockquote}`);
+  const location = locationRaw
+    ? remote && !/\bremote\b/i.test(locationRaw)
+      ? `${locationRaw} (Remote)`
+      : locationRaw
+    : remote
+      ? 'Remote'
+      : undefined;
+
   const employmentType = meta('Employment type') || undefined;
   const experienceLevel = meta('Experience') || undefined;
   const salaryRaw = meta('Salary');
-  const salaryText = salaryRaw && !/^competitive$/i.test(salaryRaw) ? salaryRaw : undefined;
+  const salaryText =
+    salaryRaw && !/^(competitive|not disclosed|n\/a|tbd|unspecified|-)$/i.test(salaryRaw)
+      ? salaryRaw
+      : undefined;
   const postedRaw = meta('Posted');
-  const postedAt = postedRaw && !Number.isNaN(Date.parse(postedRaw)) ? new Date(postedRaw).toISOString() : undefined;
+  const postedAt =
+    postedRaw && !Number.isNaN(Date.parse(postedRaw)) ? new Date(postedRaw).toISOString() : undefined;
 
   const skillsBlock = /##\s+Required skills\s+([\s\S]*?)(?:\n##\s|$)/i.exec(md)?.[1] ?? '';
   const skills = skillsBlock
@@ -46,8 +127,8 @@ function parseMarkdownListing(md: string, canonicalUrl: string): RawJobCandidate
     .slice(0, 20);
 
   const descBlock = /##\s+Job description\s+([\s\S]*)$/i.exec(md)?.[1]?.trim() ?? md;
-  const slug = canonicalUrl.split('/').pop() || canonicalUrl;
-  const remote = /\bremote\b/i.test(`${location ?? ''} ${title} ${md.slice(0, 400)}`);
+  const slug = canonicalUrl.split('/').pop()?.toLowerCase() || canonicalUrl;
+  const normalizedCanonical = canonicalUrl.replace(/\.md$/i, '').replace(/\/+$/, '');
 
   return {
     sourceId: 'devsunite',
@@ -61,34 +142,100 @@ function parseMarkdownListing(md: string, canonicalUrl: string): RawJobCandidate
     salaryText,
     skills,
     descriptionText: descBlock.slice(0, 12000),
-    applyUrl: canonicalUrl,
+    applyUrl: normalizedCanonical,
     postedAt,
   };
 }
 
-export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
+async function fetchExistingDevsUniteSlugs(): Promise<Set<string>> {
   const slugs = new Set<string>();
-  for (const hub of HUB_FEEDS) {
-    if (slugs.size >= MAX_JOBS) break;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return slugs;
+  let offset = 0;
+  const pageSize = 500;
+  while (true) {
+    const { data, error } = await admin
+      .from('jobs')
+      .select('apply_url, sources')
+      .eq('source_id', 'devsunite')
+      .range(offset, offset + pageSize - 1);
+    if (error || !data?.length) break;
+    for (const row of data) {
+      if (typeof row.apply_url === 'string') {
+        const slug = row.apply_url.split('/').pop()?.split('?')[0]?.toLowerCase();
+        if (slug) slugs.add(slug);
+      }
+      if (Array.isArray(row.sources)) {
+        for (const s of row.sources as Array<{ externalId?: string }>) {
+          if (s.externalId) slugs.add(s.externalId.toLowerCase());
+        }
+      }
+    }
+    if (data.length < pageSize) break;
+    offset += pageSize;
+  }
+  return slugs;
+}
+
+async function discoverPathsFromSitemaps(): Promise<SitemapJobEntry[]> {
+  const all: SitemapJobEntry[] = [];
+  const seen = new Set<string>();
+  for (const sm of SITEMAP_URLS) {
     try {
-      const res = await fetch(`${BASE_URL}${hub}`, { headers: HEADERS, signal: AbortSignal.timeout(12_000) });
+      const res = await fetch(`${BASE_URL}${sm}`, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) continue;
+      const xml = await res.text();
+      for (const entry of extractDevsUniteSitemapEntries(xml)) {
+        if (seen.has(entry.path)) continue;
+        seen.add(entry.path);
+        all.push(entry);
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    } catch {
+      // Fall through to remaining sitemaps or hub fallback
+    }
+  }
+  return all;
+}
+
+async function discoverPathsFromHubs(): Promise<SitemapJobEntry[]> {
+  const entries: SitemapJobEntry[] = [];
+  const seen = new Set<string>();
+  for (const hub of HUB_FEEDS) {
+    try {
+      const res = await fetch(`${BASE_URL}${hub}`, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(12_000),
+      });
       if (!res.ok) continue;
       const body = await res.text();
       for (const m of body.matchAll(/https:\/\/devsunite\.com(\/jobs\/[a-z0-9-]+)(?:\.md)?/gi)) {
-        const path = m[1];
-        if (!slugs.has(path)) {
-          slugs.add(path);
-          if (slugs.size >= MAX_JOBS) break;
-        }
+        const path = m[1].toLowerCase();
+        if (seen.has(path)) continue;
+        seen.add(path);
+        entries.push({ path, lastmod: '' });
       }
       await new Promise((r) => setTimeout(r, 150));
     } catch {
       // Continue across remaining hubs
     }
   }
+  return entries;
+}
 
-  const paths = [...slugs].slice(0, MAX_JOBS);
+export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
+  const [sitemapEntries, existingSlugs] = await Promise.all([
+    discoverPathsFromSitemaps(),
+    fetchExistingDevsUniteSlugs(),
+  ]);
+  const entries = sitemapEntries.length > 0 ? sitemapEntries : await discoverPathsFromHubs();
+  const paths = prioritizeDevsUniteEntries(entries, existingSlugs, MAX_JOBS);
+
   const jobs: RawJobCandidate[] = [];
+  const seenIds = new Set<string>();
   for (let i = 0; i < paths.length; i += CONCURRENCY) {
     const batch = paths.slice(i, i + CONCURRENCY);
     const results = await Promise.all(
@@ -101,16 +248,18 @@ export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
           });
           if (!res.ok) return null;
           const md = await res.text();
-          return parseMarkdownListing(md, canonical);
+          return parseDevsUniteMarkdown(md, canonical);
         } catch {
           return null;
         }
       }),
     );
     for (const item of results) {
-      if (item) jobs.push(item);
+      if (!item || !item.externalId || seenIds.has(item.externalId)) continue;
+      seenIds.add(item.externalId);
+      jobs.push(item);
     }
-    if (i + CONCURRENCY < paths.length) await new Promise((r) => setTimeout(r, 150));
+    if (i + CONCURRENCY < paths.length) await new Promise((r) => setTimeout(r, BATCH_DELAY_MS));
   }
   return jobs;
 }

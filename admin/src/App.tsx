@@ -4,7 +4,7 @@ import {Intelligence} from './Intelligence';
 import {Content} from './Content';
 import {fetchJson} from './lib/api';
 import { Support } from './Support';
-import { Sparkles, Megaphone, Mail, ShieldCheck, Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
+import { DoorOpen, Sparkles, Megaphone, Mail, ShieldCheck, Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -21,7 +21,7 @@ import { AdminAuthProvider, useAdminAuth } from './providers/AdminAuthProvider';
 
 const Billing = React.lazy(() => import('./Billing').then(({ Billing }) => ({ default: Billing })));
 
-type TabKey = 'overview' | 'sources' | 'jobs' | 'users' | 'support' | 'billing' | 'content' | 'intelligence';
+type TabKey = 'overview' | 'sources' | 'hiredoor' | 'jobs' | 'users' | 'support' | 'billing' | 'content' | 'intelligence';
 
 function LoginView() {
   useEffect(()=>{document.title='MatchVerse Admin - Sign In';return ()=>{document.title='MatchVerse Admin'}},[]);
@@ -105,7 +105,7 @@ function LoginView() {
 
 const tabFromHash=():TabKey=>{
  const key=location.hash.slice(1);
- return ['overview','sources','jobs','users','support','billing','content','intelligence'].includes(key)?key as TabKey:'overview'
+ return ['overview','sources','hiredoor','jobs','users','support','billing','content','intelligence'].includes(key)?key as TabKey:'overview'
 };
 function DashboardView() {
 
@@ -193,6 +193,15 @@ function DashboardView() {
     }
   }, []);
 
+  const loadHireDoor = useCallback(async () => {
+    const [hdRes, logRes] = await Promise.all([
+      adminApi.hireDoorStatus().catch(() => null),
+      adminApi.getScanLogs({ limit: 150 }).catch(() => ({ items: [], lastId: 0 })),
+    ]);
+    if (hdRes) setHireDoor(hdRes);
+    setScanLogs(logRes.items);
+  }, []);
+
   const loadJobs = useCallback(async () => {
     const res = await adminApi.getJobs({
       offset: page * 50,
@@ -220,6 +229,8 @@ function DashboardView() {
         .catch((err: Error) => setError(err.message));
     } else if (tab === 'sources') {
       loadSourcesAndScans().catch((err: Error) => setError(err.message));
+    } else if (tab === 'hiredoor') {
+      loadHireDoor().catch((err: Error) => setError(err.message));
     } else if (tab === 'jobs') {
       loadJobs().catch((err: Error) => setError(err.message));
     } else if (tab === 'users') {
@@ -228,7 +239,7 @@ function DashboardView() {
       void adminApi.getUsers(usersPage*100,accountQuery).then(res=>{if(active)setUsers(res.items)}).catch(err=>{if(active)setError(err.message)}).finally(()=>{if(active)loadUsers(false)});
       return ()=>{active=false}
     }
-  }, [tab, loadSourcesAndScans, loadJobs, usersPage,accountQuery]);
+  }, [tab, loadSourcesAndScans, loadHireDoor, loadJobs, usersPage,accountQuery]);
 
   const handleToggleSource = async (src: JobSourceRow) => {
     setError(null);
@@ -244,13 +255,23 @@ function DashboardView() {
   };
 
   useEffect(() => {
-    if (tab !== 'sources') return;
+    if (tab !== 'sources' && tab !== 'hiredoor') return;
     let alive = true;
     let polling=false;
     async function poll() {
       if(polling || document.hidden)return;
       polling=true;
       try {
+        if (tab === 'hiredoor') {
+          const [hd, logRes] = await Promise.all([
+            adminApi.hireDoorStatus().catch(() => null),
+            adminApi.getScanLogs({ limit: 150 }).catch(() => ({ items: [], lastId: 0 })),
+          ]);
+          if (!alive) return;
+          if (hd) setHireDoor(hd);
+          if (!logPaused) setScanLogs(logRes.items);
+          return;
+        }
         const [c, hd, th] = await Promise.all([
           adminApi.control(),
           adminApi.hireDoorStatus().catch(() => null),
@@ -323,6 +344,7 @@ function DashboardView() {
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
     { key: 'overview', label: 'Overview', icon: <LayoutDashboard size={17} /> },
     { key: 'sources', label: 'Sources & Scans', icon: <Database size={17} /> },
+    { key: 'hiredoor', label: 'HireDoor', icon: <DoorOpen size={17} /> },
     { key: 'jobs', label: 'Jobs & Moderation', icon: <Briefcase size={17} /> },
     {key:'intelligence', label:'Matchy & ranking',icon:<Sparkles size={17}/>},
     { key: 'content', label:'Promotions & Campaigns',icon:<Megaphone size={17}/> },
@@ -357,7 +379,7 @@ function DashboardView() {
 
         <nav className="nav-list" aria-label="Admin navigation">
           {Object.entries({
-            Workspace: ['overview', 'sources', 'jobs'],
+            Workspace: ['overview', 'sources', 'hiredoor', 'jobs'],
             Engagement: ['content', 'intelligence', 'billing'],
             Accounts: ['users', 'support'],
           }).map(([group, keys]) => (
@@ -462,6 +484,199 @@ function DashboardView() {
               ))}
             </details>
           )}
+          {tab === 'hiredoor' && (
+            <>
+              <div className="kpi-grid">
+                <div className="card">
+                  <div className="kpi-label">Scraper Status</div>
+                  <div className="kpi-value" style={{ fontSize: 18, textTransform: 'uppercase' }}>
+                    {hireDoor?.state.status ?? 'idle'}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Published Jobs</div>
+                  <div className="kpi-value">{hireDoor?.publishedJobs ?? '—'}</div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Authorization</div>
+                  <div className="kpi-value" style={{ fontSize: 16 }}>
+                    {hireDoor?.authorized === true ? 'Approved' : 'Required'}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Credentials</div>
+                  <div className="kpi-value" style={{ fontSize: 16 }}>
+                    {hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
+                  </div>
+                </div>
+              </div>
+
+              {hireDoor && hireDoor.authorized !== true && (
+                <div className="banner banner-warn">
+                  HireDoor authorization required. Set <code>HIREDOOR_AUTOMATION_APPROVED=true</code> on the backend only after written provider authorization before starting automated HireDoor scans.
+                </div>
+              )}
+
+              <div className="card">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper Controls</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      {hireDoor?.credentialsConfigured
+                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
+                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => void loadHireDoor().catch((e) => setError((e as Error).message))}
+                    >
+                      <RefreshCw size={14} /> Refresh
+                    </button>
+                    <button className="btn btn-ghost" onClick={() => selectTab('sources')}>
+                      <Database size={14} /> Sources & Scans
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                  <select aria-label="HireDoor vertical" value={hdCategory} onChange={(e) => setHdCategory(e.target.value as 'Tech' | 'Non-Tech' | 'both')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="both">Tech + Non-Tech</option>
+                    <option value="Tech">Tech only</option>
+                    <option value="Non-Tech">Non-Tech only</option>
+                  </select>
+                  <select aria-label="HireDoor scan mode" value={hdMode} onChange={(e) => setHdMode(e.target.value as 'incremental' | 'full' | 'pages')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="incremental">Incremental</option>
+                    <option value="full">Full scan</option>
+                    <option value="pages">Specific pages</option>
+                  </select>
+                  {hdMode === 'pages' ? (
+                    <input aria-label="Pages" placeholder="Pages e.g. 1,2,3" value={hdPages} onChange={(e) => setHdPages(e.target.value)} style={{ width: 130, minHeight: 34, fontSize: 12.5 }} />
+                  ) : (
+                    <>
+                      <input aria-label="Max jobs" title="Max jobs per vertical (1-500)" type="number" min={1} max={500} value={hdLimit} onChange={(e) => setHdLimit(e.target.value)} style={{ width: 84, minHeight: 34, fontSize: 12.5 }} />
+                      <input aria-label="Max pages" title="Max pages per vertical (1-100)" type="number" min={1} max={100} value={hdMaxPages} onChange={(e) => setHdMaxPages(e.target.value)} style={{ width: 76, minHeight: 34, fontSize: 12.5 }} />
+                    </>
+                  )}
+                  <button
+                    className="btn btn-primary"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try {
+                        const pages = hdPages.split(/[,;\s]+/).map((p) => Number.parseInt(p, 10)).filter((p) => p > 0);
+                        await adminApi.hireDoorStart({
+                          category: hdCategory,
+                          mode: hdMode,
+                          limit: Math.min(500, Math.max(1, Number.parseInt(hdLimit, 10) || 150)),
+                          maxPages: Math.min(100, Math.max(1, Number.parseInt(hdMaxPages, 10) || 25)),
+                          ...(hdMode === 'pages' ? { pages } : {}),
+                        });
+                        setHireDoor(await adminApi.hireDoorStatus());
+                        setNotice('HireDoor scan started. Watch live logs below.');
+                      } catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    <Play size={14} /> Start HireDoor
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || !hireDoor?.state.isActive}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Resume{hireDoor?.state.remainingCount ? ` (${hireDoor.state.remainingCount})` : ''}
+                  </button>
+                </div>
+                {hireDoor?.state && (
+                  <div style={{ fontSize: 12 }}>
+                    <div style={{ height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginBottom: 6 }}>
+                      <div
+                        style={{
+                          height: '100%',
+                          background: hireDoor.state.status === 'failed' ? '#ef4444' : '#10b981',
+                          width: `${hireDoor.state.totalToScrape > 0 ? Math.min(100, Math.round((hireDoor.state.processedCount / hireDoor.state.totalToScrape) * 100)) : 0}%`,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                    <div className="muted">
+                      {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
+                      Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
+                      Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
+                      Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
+                      Errors: {hireDoor.state.errorsCount}
+                      {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
+                    </div>
+                    {hireDoor.state.lastError && (
+                      <div className="banner banner-error" style={{ marginTop: 10 }}>
+                        {hireDoor.state.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                  <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Logs</h2>
+                  <button className="btn btn-ghost" onClick={() => setLogPaused((p) => !p)}>
+                    {logPaused ? 'Resume logs' : 'Pause logs'}
+                  </button>
+                </div>
+                <div
+                  style={{
+                    background: '#0f172a',
+                    color: '#e2e8f0',
+                    borderRadius: 10,
+                    padding: 12,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 12,
+                    maxHeight: 280,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {(() => {
+                    const hdLogs = scanLogs.filter(
+                      (entry) => entry.sourceId === 'hiredoor' || entry.sourceName.toLowerCase().includes('hiredoor'),
+                    );
+                    if (!hdLogs.length) {
+                      return <div style={{ color: '#94a3b8' }}>No HireDoor logs in the current server session yet.</div>;
+                    }
+                    return hdLogs.slice(-100).map((entry) => (
+                      <div
+                        key={entry.id}
+                        style={{
+                          color: entry.level === 'error' ? '#fca5a5' : entry.level === 'warn' ? '#fcd34d' : '#a7f3d0',
+                          lineHeight: 1.55,
+                        }}
+                      >
+                        [{new Date(entry.timestamp).toLocaleTimeString()}] {entry.message}
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            </>
+          )}
+
           {tab === 'jobs' && (
             <button
               onClick={() =>
@@ -530,6 +745,12 @@ function DashboardView() {
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                     <button
                       className="btn btn-ghost"
+                      onClick={() => selectTab('hiredoor')}
+                    >
+                      <DoorOpen size={14} /> Open HireDoor
+                    </button>
+                    <button
+                      className="btn btn-ghost"
                       disabled={!catalog?.items.find((x) => x.id === 'linkedin')?.available}
                       title={catalog?.items.find((x) => x.id === 'linkedin')?.blocker || 'Run LinkedIn discovery'}
                       onClick={() =>
@@ -547,110 +768,6 @@ function DashboardView() {
                     </button>
                   </div>
                 </div>
-              </div>
-
-              <div className="card">
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <div>
-                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper</h2>
-                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-                      {hireDoor?.credentialsConfigured
-                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ` · Daily sync ON` : ''}`
-                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
-                    </p>
-                  </div>
-                  <span style={{ fontSize: 12, fontWeight: 600, textTransform: 'uppercase', color: hireDoor?.state.isActive ? '#059669' : '#64748b' }}>
-                    {hireDoor?.state.status ?? 'idle'}
-                  </span>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
-                  <select aria-label="HireDoor vertical" value={hdCategory} onChange={(e) => setHdCategory(e.target.value as 'Tech' | 'Non-Tech' | 'both')} style={{ minHeight: 34, fontSize: 12.5 }}>
-                    <option value="both">Tech + Non-Tech</option>
-                    <option value="Tech">Tech only</option>
-                    <option value="Non-Tech">Non-Tech only</option>
-                  </select>
-                  <select aria-label="HireDoor scan mode" value={hdMode} onChange={(e) => setHdMode(e.target.value as 'incremental' | 'full' | 'pages')} style={{ minHeight: 34, fontSize: 12.5 }}>
-                    <option value="incremental">Incremental</option>
-                    <option value="full">Full scan</option>
-                    <option value="pages">Specific pages</option>
-                  </select>
-                  {hdMode === 'pages' ? (
-                    <input aria-label="Pages" placeholder="Pages e.g. 1,2,3" value={hdPages} onChange={(e) => setHdPages(e.target.value)} style={{ width: 130, minHeight: 34, fontSize: 12.5 }} />
-                  ) : (
-                    <>
-                      <input aria-label="Max jobs" title="Max jobs per vertical (1-500)" type="number" min={1} max={500} value={hdLimit} onChange={(e) => setHdLimit(e.target.value)} style={{ width: 84, minHeight: 34, fontSize: 12.5 }} />
-                      <input aria-label="Max pages" title="Max pages per vertical (1-100)" type="number" min={1} max={100} value={hdMaxPages} onChange={(e) => setHdMaxPages(e.target.value)} style={{ width: 76, minHeight: 34, fontSize: 12.5 }} />
-                    </>
-                  )}
-                  <button
-                    className="btn btn-primary"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive)}
-                    onClick={async () => {
-                      setHdBusy(true); setError(null);
-                      try {
-                        const pages = hdPages.split(/[,;\s]+/).map((p) => Number.parseInt(p, 10)).filter((p) => p > 0);
-                        await adminApi.hireDoorStart({
-                          category: hdCategory,
-                          mode: hdMode,
-                          limit: Math.min(500, Math.max(1, Number.parseInt(hdLimit, 10) || 150)),
-                          maxPages: Math.min(100, Math.max(1, Number.parseInt(hdMaxPages, 10) || 25)),
-                          ...(hdMode === 'pages' ? { pages } : {}),
-                        });
-                        setHireDoor(await adminApi.hireDoorStatus());
-                        setNotice('HireDoor scan started. Watch live logs below.');
-                      } catch (e) { setError((e as Error).message); }
-                      finally { setHdBusy(false); }
-                    }}
-                  >
-                    Start
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    disabled={hdBusy || !hireDoor?.state.isActive}
-                    onClick={async () => {
-                      setHdBusy(true); setError(null);
-                      try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
-                      catch (e) { setError((e as Error).message); }
-                      finally { setHdBusy(false); }
-                    }}
-                  >
-                    Stop
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume}
-                    onClick={async () => {
-                      setHdBusy(true); setError(null);
-                      try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }
-                      catch (e) { setError((e as Error).message); }
-                      finally { setHdBusy(false); }
-                    }}
-                  >
-                    Resume{hireDoor?.state.remainingCount ? ` (${hireDoor.state.remainingCount})` : ''}
-                  </button>
-                </div>
-                {hireDoor?.state && (
-                  <div style={{ fontSize: 12 }}>
-                    <div style={{ height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginBottom: 6 }}>
-                      <div
-                        style={{
-                          height: '100%',
-                          background: hireDoor.state.status === 'failed' ? '#ef4444' : '#10b981',
-                          width: `${hireDoor.state.totalToScrape > 0 ? Math.min(100, Math.round((hireDoor.state.processedCount / hireDoor.state.totalToScrape) * 100)) : 0}%`,
-                          transition: 'width 0.3s ease',
-                        }}
-                      />
-                    </div>
-                    <div className="muted">
-                      {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
-                      Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
-                      Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
-                      Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
-                      Errors: {hireDoor.state.errorsCount}
-                      {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="card">
@@ -1349,6 +1466,199 @@ function DashboardView() {
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'hiredoor' && (
+            <>
+              <div className="kpi-grid">
+                <div className="card">
+                  <div className="kpi-label">Scraper Status</div>
+                  <div className="kpi-value" style={{ fontSize: 18, textTransform: 'uppercase' }}>
+                    {hireDoor?.state.status ?? 'idle'}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Published Jobs</div>
+                  <div className="kpi-value">{hireDoor?.publishedJobs ?? '—'}</div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Authorization</div>
+                  <div className="kpi-value" style={{ fontSize: 16 }}>
+                    {hireDoor?.authorized === true ? 'Approved' : 'Required'}
+                  </div>
+                </div>
+                <div className="card">
+                  <div className="kpi-label">Credentials</div>
+                  <div className="kpi-value" style={{ fontSize: 16 }}>
+                    {hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
+                  </div>
+                </div>
+              </div>
+
+              {hireDoor && hireDoor.authorized !== true && (
+                <div className="banner banner-warn">
+                  HireDoor authorization required. Set <code>HIREDOOR_AUTOMATION_APPROVED=true</code> on the backend only after written provider authorization before starting automated HireDoor scans.
+                </div>
+              )}
+
+              <div className="card">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                  <div>
+                    <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper Controls</h2>
+                    <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
+                      {hireDoor?.credentialsConfigured
+                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
+                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => void loadHireDoor().catch((e) => setError((e as Error).message))}
+                    >
+                      <RefreshCw size={14} /> Refresh
+                    </button>
+                    <button className="btn btn-ghost" onClick={() => selectTab('sources')}>
+                      <Database size={14} /> Sources & Scans
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                  <select aria-label="HireDoor vertical" value={hdCategory} onChange={(e) => setHdCategory(e.target.value as 'Tech' | 'Non-Tech' | 'both')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="both">Tech + Non-Tech</option>
+                    <option value="Tech">Tech only</option>
+                    <option value="Non-Tech">Non-Tech only</option>
+                  </select>
+                  <select aria-label="HireDoor scan mode" value={hdMode} onChange={(e) => setHdMode(e.target.value as 'incremental' | 'full' | 'pages')} style={{ minHeight: 34, fontSize: 12.5 }}>
+                    <option value="incremental">Incremental</option>
+                    <option value="full">Full scan</option>
+                    <option value="pages">Specific pages</option>
+                  </select>
+                  {hdMode === 'pages' ? (
+                    <input aria-label="Pages" placeholder="Pages e.g. 1,2,3" value={hdPages} onChange={(e) => setHdPages(e.target.value)} style={{ width: 130, minHeight: 34, fontSize: 12.5 }} />
+                  ) : (
+                    <>
+                      <input aria-label="Max jobs" title="Max jobs per vertical (1-500)" type="number" min={1} max={500} value={hdLimit} onChange={(e) => setHdLimit(e.target.value)} style={{ width: 84, minHeight: 34, fontSize: 12.5 }} />
+                      <input aria-label="Max pages" title="Max pages per vertical (1-100)" type="number" min={1} max={100} value={hdMaxPages} onChange={(e) => setHdMaxPages(e.target.value)} style={{ width: 76, minHeight: 34, fontSize: 12.5 }} />
+                    </>
+                  )}
+                  <button
+                    className="btn btn-primary"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try {
+                        const pages = hdPages.split(/[,;\s]+/).map((p) => Number.parseInt(p, 10)).filter((p) => p > 0);
+                        await adminApi.hireDoorStart({
+                          category: hdCategory,
+                          mode: hdMode,
+                          limit: Math.min(500, Math.max(1, Number.parseInt(hdLimit, 10) || 150)),
+                          maxPages: Math.min(100, Math.max(1, Number.parseInt(hdMaxPages, 10) || 25)),
+                          ...(hdMode === 'pages' ? { pages } : {}),
+                        });
+                        setHireDoor(await adminApi.hireDoorStatus());
+                        setNotice('HireDoor scan started. Watch live logs below.');
+                      } catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    <Play size={14} /> Start HireDoor
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || !hireDoor?.state.isActive}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Stop
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
+                    onClick={async () => {
+                      setHdBusy(true); setError(null);
+                      try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }
+                      catch (e) { setError((e as Error).message); }
+                      finally { setHdBusy(false); }
+                    }}
+                  >
+                    Resume{hireDoor?.state.remainingCount ? ` (${hireDoor.state.remainingCount})` : ''}
+                  </button>
+                </div>
+                {hireDoor?.state && (
+                  <div style={{ fontSize: 12 }}>
+                    <div style={{ height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginBottom: 6 }}>
+                      <div
+                        style={{
+                          height: '100%',
+                          background: hireDoor.state.status === 'failed' ? '#ef4444' : '#10b981',
+                          width: `${hireDoor.state.totalToScrape > 0 ? Math.min(100, Math.round((hireDoor.state.processedCount / hireDoor.state.totalToScrape) * 100)) : 0}%`,
+                          transition: 'width 0.3s ease',
+                        }}
+                      />
+                    </div>
+                    <div className="muted">
+                      {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
+                      Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
+                      Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
+                      Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
+                      Errors: {hireDoor.state.errorsCount}
+                      {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
+                    </div>
+                    {hireDoor.state.lastError && (
+                      <div className="banner banner-error" style={{ marginTop: 10 }}>
+                        {hireDoor.state.lastError}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                  <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Logs</h2>
+                  <button className="btn btn-ghost" onClick={() => setLogPaused((p) => !p)}>
+                    {logPaused ? 'Resume logs' : 'Pause logs'}
+                  </button>
+                </div>
+                <div
+                  style={{
+                    background: '#0f172a',
+                    color: '#e2e8f0',
+                    borderRadius: 10,
+                    padding: 12,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 12,
+                    maxHeight: 280,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {(() => {
+                    const hdLogs = scanLogs.filter(
+                      (entry) => entry.sourceId === 'hiredoor' || entry.sourceName.toLowerCase().includes('hiredoor'),
+                    );
+                    if (!hdLogs.length) {
+                      return <div style={{ color: '#94a3b8' }}>No HireDoor logs in the current server session yet.</div>;
+                    }
+                    return hdLogs.slice(-100).map((entry) => (
+                      <div
+                        key={entry.id}
+                        style={{
+                          color: entry.level === 'error' ? '#fca5a5' : entry.level === 'warn' ? '#fcd34d' : '#a7f3d0',
+                          lineHeight: 1.55,
+                        }}
+                      >
+                        [{new Date(entry.timestamp).toLocaleTimeString()}] {entry.message}
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            </>
           )}
 
           {tab === 'jobs' && (

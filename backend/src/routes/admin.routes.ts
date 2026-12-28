@@ -28,9 +28,12 @@ import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logS
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import {
   getHireDoorStatus,
+  getPersistedHireDoorLogs,
+  queueHireDoorScanForWorker,
   resumeHireDoorScan,
+  resumeHireDoorScanRemote,
   startHireDoorScan,
-  stopHireDoorScan,
+  stopHireDoorScanRemote,
 } from '../services/ingestion/adapters/hiredoor.js';
 import {
   discoverAndRegisterTurboHirePortal,
@@ -668,26 +671,34 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json(await getHireDoorStatus());
   });
 
-  router.post('/hiredoor/start', (req, res) => {
+  router.post('/hiredoor/start', async (req, res) => {
     const parsed = hireDoorStartSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid HireDoor scan options.' });
       return;
     }
     try {
-      res.status(202).json({ state: startHireDoorScan(parsed.data) });
+      const delegateToWorker =
+        Boolean(process.env.RENDER_GIT_COMMIT) && process.env.HIREDOOR_RUN_ON_RENDER !== 'true';
+      const state = delegateToWorker
+        ? await queueHireDoorScanForWorker(parsed.data)
+        : startHireDoorScan(parsed.data);
+      res.status(202).json({ state });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to start HireDoor scan.' });
     }
   });
 
-  router.post('/hiredoor/stop', (_req, res) => {
-    res.json({ state: stopHireDoorScan() });
+  router.post('/hiredoor/stop', async (_req, res) => {
+    res.json({ state: await stopHireDoorScanRemote() });
   });
 
-  router.post('/hiredoor/resume', (_req, res) => {
+  router.post('/hiredoor/resume', async (_req, res) => {
     try {
-      res.status(202).json({ state: resumeHireDoorScan() });
+      const delegateToWorker =
+        Boolean(process.env.RENDER_GIT_COMMIT) && process.env.HIREDOOR_RUN_ON_RENDER !== 'true';
+      const state = delegateToWorker ? await resumeHireDoorScanRemote() : resumeHireDoorScan();
+      res.status(202).json({ state });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to resume HireDoor scan.' });
     }
@@ -800,12 +811,26 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
   });
 
-  router.get('/scans/logs', (req, res) => {
+  router.get('/scans/logs', async (req, res) => {
     const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : undefined;
     const sinceId = Math.max(0, Number.parseInt(String(req.query.sinceId ?? '0'), 10) || 0);
     const limit = Math.min(300, Math.max(1, Number.parseInt(String(req.query.limit ?? '120'), 10) || 120));
-    const items = getRecentScanLogs({ sourceId: sourceId || undefined, sinceId, limit });
-    res.json({ items, lastId: items.length ? items[items.length - 1].id : sinceId });
+    const liveItems = getRecentScanLogs({ sourceId: sourceId || undefined, sinceId, limit });
+    if (!sourceId || sourceId === 'hiredoor') {
+      const persisted = await getPersistedHireDoorLogs(60).catch(() => []);
+      const seenKeys = new Set(liveItems.map((e) => `${e.sourceId}|${e.timestamp.slice(0, 19)}|${e.message}`));
+      const merged = [
+        ...liveItems,
+        ...persisted.filter(
+          (e) => e.id > sinceId && !seenKeys.has(`${e.sourceId}|${e.timestamp.slice(0, 19)}|${e.message}`),
+        ),
+      ]
+        .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+        .slice(-limit);
+      res.json({ items: merged, lastId: merged.length ? merged[merged.length - 1].id : sinceId });
+      return;
+    }
+    res.json({ items: liveItems, lastId: liveItems.length ? liveItems[liveItems.length - 1].id : sinceId });
   });
 
   router.get('/scans/logs/stream', (req, res) => {

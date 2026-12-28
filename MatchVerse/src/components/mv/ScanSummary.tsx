@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { View, Pressable, StyleSheet, AppState, ActivityIndicator } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
-import { Activity, Database, CalendarClock, Terminal, Play, RefreshCw } from 'lucide-react-native';
+import { Activity, Database, CalendarClock, Terminal, DoorOpen, Play, RefreshCw } from 'lucide-react-native';
 import { Text } from './Typography';
 import { invalidateAdminReads, request, type Data } from '@/lib/adminNative';
 
@@ -95,6 +95,12 @@ export function ScanSummary({ sources, revision }: { sources: boolean; revision?
           style={s.actionBtn}>
           <Terminal size={14} color="#174eb8" />
           <Text style={s.actionText}>Terminal</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="HireDoor" onPress={() => router.push('/admin/hiredoor' as never)}
+          android_ripple={{ color: '#dbeafe' }}
+          style={s.actionBtn}>
+          <DoorOpen size={14} color="#174eb8" />
+          <Text style={s.actionText}>HireDoor</Text>
         </Pressable>
         {sources && (
           <Pressable accessibilityRole="button" accessibilityLabel="Sources" onPress={() => router.push('/admin/sources' as never)}

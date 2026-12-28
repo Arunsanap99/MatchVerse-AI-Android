@@ -1,5 +1,5 @@
-import {PublishedCards} from '@/providers/ConfigProvider';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
+import {PublishedCards} from '@/providers/ConfigProvider';
 import { Hero } from '@/components/mv/Hero';
 import { Text } from '@/components/mv/Typography';
 import { useState, useCallback } from 'react';

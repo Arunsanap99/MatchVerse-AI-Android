@@ -5,7 +5,12 @@ import { emitScanLog } from './logStream.js';
 import { queue, state as getScanControlState } from './control.js';
 import { runExpirySweep } from './runner.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
-import { getHireDoorConfig, getHireDoorStatus, startHireDoorScan } from './adapters/hiredoor.js';
+import {
+  getHireDoorConfig,
+  getHireDoorStatus,
+  queueHireDoorScanForWorker,
+  startHireDoorScan,
+} from './adapters/hiredoor.js';
 import { getTurboHireStatus, startTurboHireScan } from './adapters/turbohire.js';
 
 export type CronScheduleKind = 'daily_ist' | 'interval';
@@ -287,12 +292,19 @@ async function runJobBody(scheduleId: string): Promise<{
       };
     }
     const cfg = getHireDoorConfig();
-    startHireDoorScan({
-      category: 'both',
-      mode: 'incremental',
+    const scanOpts = {
+      category: 'both' as const,
+      mode: 'incremental' as const,
       limit: cfg.maxJobsPerScan,
       maxPages: cfg.maxPages,
-    });
+    };
+    const delegateToWorker =
+      Boolean(process.env.RENDER_GIT_COMMIT) && process.env.HIREDOOR_RUN_ON_RENDER !== 'true';
+    if (delegateToWorker) {
+      await queueHireDoorScanForWorker(scanOpts);
+    } else {
+      startHireDoorScan(scanOpts);
+    }
     // Wait up to 15 minutes for completion so execution history reflects real counts
     const deadline = Date.now() + 15 * 60_000;
     while (Date.now() < deadline) {

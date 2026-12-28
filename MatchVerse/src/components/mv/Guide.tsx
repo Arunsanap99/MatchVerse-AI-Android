@@ -4,15 +4,23 @@ import { Image, View, Pressable, ScrollView } from 'react-native';
 import { COLORS as C } from '@/constants/mockData';
 import { ui } from './ui';
 export { ui } from './ui';
-export function Mark({ name, size = 36 }: { name: string; size?: number }) {
+export function Mark({ name, size = 36, company }: {
+  name: string;
+  size?: number;
+  company?: { logo_url?: string | null; website?: string | null } | null;
+}) {
+  const [failed, setFailed] = React.useState<string>();
+
   const key = name.trim().toLowerCase();
   const logo =
     key === 'google'
       ? require('../../../assets/google.png')
       : key === 'stripe'
         ? require('../../../assets/stripe.png')
-        : null;
-  if (logo)
+        : key === 'veolia' ? require('../../../assets/veolia.png') : null;
+  const uri = company?.logo_url;
+  const remote = uri?.startsWith('https://') && uri !== failed ? uri : undefined;
+  if (logo || remote)
     return (
       <View
         style={{
@@ -26,27 +34,11 @@ export function Mark({ name, size = 36 }: { name: string; size?: number }) {
           borderColor: C.slateBorder,
         }}
       >
-        <Image source={logo} style={{ height: size * 0.76, width: size * 0.76 }} />
+        <Image resizeMode="contain" accessibilityLabel={name} onError={() => setFailed(remote)} source={logo || { uri: remote }} style={{ height: size * 0.76, width: size * 0.76 }} />
       </View>
     );
 
-  const color = ['#4F46E5', '#0F766E', '#2563EB', '#BE185D', '#0F172A'][name.length % 5];
-  return (
-    <View
-      style={{
-        backgroundColor: color + '12',
-        borderRadius: 10,
-        width: size,
-        height: size,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Text style={{ fontSize: size * 0.5, color, fontWeight: '800' }}>
-        {name.trim()[0]?.toUpperCase()}
-      </Text>
-    </View>
-  );
+  return null;
 }
 export function Role({ name, company, sub }: { name: string; company: string; sub?: string | null }) {
   return (
