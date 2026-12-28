@@ -1,4 +1,4 @@
-﻿import { useCallback, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { deviceCandidate } from './deviceMatches';
 import { eligible, scoreJobMatch, type JobMatchTarget } from './matchingEngine';
