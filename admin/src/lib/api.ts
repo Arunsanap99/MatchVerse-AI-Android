@@ -424,3 +424,49 @@ export const adminApi = {
       { method: 'PATCH', body: { status } },
     ),
 };
+
+export interface FirestoreDiscoveryStatus {
+  catalogProvider: string;
+  ingestionProvider: string;
+  firestoreConfigured: boolean;
+  firestoreQuota: {
+    dayUtc: string;
+    reads: number;
+    writes: number;
+    deletes: number;
+    readLimit: number;
+    writeLimit: number;
+    deleteLimit: number;
+    readPct: number;
+    writePct: number;
+    deletePct: number;
+    throttled: boolean;
+  };
+  catalogStats: {
+    total_jobs: number;
+    published_jobs: number;
+    expired_jobs: number;
+    hidden_jobs: number;
+    total_companies: number;
+    total_sources: number;
+  } | null;
+  migrationCheckpoint: {
+    status: string;
+    total_migrated: number;
+    pending_count: number;
+    last_error: string | null;
+  } | null;
+  externalSpillQueueCount: number;
+  discoveryQueue: {
+    totalQueued: number;
+    pending: number;
+    resolved: number;
+    exhausted: number;
+    activeCooldowns: number;
+    cacheEntries: number;
+  };
+}
+
+export function fetchFirestoreDiscoveryStatus(): Promise<FirestoreDiscoveryStatus> {
+  return fetchJson<FirestoreDiscoveryStatus>('/api/v1/admin/discovery/firestore-status');
+}

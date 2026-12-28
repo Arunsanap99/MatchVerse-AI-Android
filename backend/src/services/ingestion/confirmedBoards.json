@@ -2356,5 +2356,173 @@
     "slug": "lyzr",
     "name": "Lyzr Inc.",
     "evidence": "https://api.ashbyhq.com/posting-api/job-board/lyzr"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "geniussports",
+    "name": "Geniussports",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/geniussports"
+  },
+  {
+    "type": "ashby",
+    "slug": "coder",
+    "name": "Coder",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/coder"
+  },
+  {
+    "type": "lever",
+    "slug": "cfgi",
+    "name": "Cfgi",
+    "evidence": "https://api.lever.co/v0/postings/cfgi?mode=json"
+  },
+  {
+    "type": "lever",
+    "slug": "malt",
+    "name": "Malt",
+    "evidence": "https://api.lever.co/v0/postings/malt?mode=json"
+  },
+  {
+    "type": "lever",
+    "slug": "unisoninfra",
+    "name": "Unisoninfra",
+    "evidence": "https://api.lever.co/v0/postings/unisoninfra?mode=json"
+  },
+  {
+    "type": "lever",
+    "slug": "bigblue",
+    "name": "Bigblue",
+    "evidence": "https://api.lever.co/v0/postings/bigblue?mode=json"
+  },
+  {
+    "type": "lever",
+    "slug": "scholarrock",
+    "name": "Scholarrock",
+    "evidence": "https://api.lever.co/v0/postings/scholarrock?mode=json"
+  },
+  {
+    "type": "lever",
+    "slug": "jobgether",
+    "name": "Jobgether",
+    "evidence": "https://api.lever.co/v0/postings/jobgether?mode=json"
+  },
+  {
+    "type": "ashby",
+    "slug": "ethon",
+    "name": "Ethon",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/ethon"
+  },
+  {
+    "type": "lever",
+    "slug": "insify",
+    "name": "Insify",
+    "evidence": "https://api.lever.co/v0/postings/insify?mode=json"
+  },
+  {
+    "type": "ashby",
+    "slug": "datasnipper",
+    "name": "Datasnipper",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/datasnipper"
+  },
+  {
+    "type": "ashby",
+    "slug": "skynrg",
+    "name": "Skynrg",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/skynrg"
+  },
+  {
+    "type": "ashby",
+    "slug": "vio",
+    "name": "Vio",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/vio"
+  },
+  {
+    "type": "ashby",
+    "slug": "docplanner",
+    "name": "Docplanner",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/docplanner"
+  },
+  {
+    "type": "ashby",
+    "slug": "lambda",
+    "name": "Lambda",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/lambda"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "pathrobotics",
+    "name": "Path Robotics",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/pathrobotics"
+  },
+  {
+    "type": "lever",
+    "slug": "jumpcloud",
+    "name": "JumpCloud",
+    "evidence": "https://api.lever.co/v0/postings/jumpcloud?mode=json"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "rushstreetinteractive",
+    "name": "Rush Street Interactive",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/rushstreetinteractive"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "life360",
+    "name": "Life360",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/life360"
+  },
+  {
+    "type": "lever",
+    "slug": "questanalytics",
+    "name": "Quest Analytics",
+    "evidence": "https://api.lever.co/v0/postings/questanalytics?mode=json"
+  },
+  {
+    "type": "ashby",
+    "slug": "phantom",
+    "name": "Phantom",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/phantom"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "ninjaone",
+    "name": "NinjaOne",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/ninjaone"
+  },
+  {
+    "type": "lever",
+    "slug": "gofluent",
+    "name": "goFLUENT",
+    "evidence": "https://api.lever.co/v0/postings/gofluent?mode=json"
+  },
+  {
+    "type": "smartrecruiters",
+    "slug": "sgs",
+    "name": "SGS",
+    "evidence": "https://api.smartrecruiters.com/v1/companies/sgs/postings?limit=1"
+  },
+  {
+    "type": "lever",
+    "slug": "xsolla",
+    "name": "Xsolla",
+    "evidence": "https://api.lever.co/v0/postings/xsolla?mode=json"
+  },
+  {
+    "type": "ashby",
+    "slug": "opsmill",
+    "name": "OpsMill",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/opsmill"
+  },
+  {
+    "type": "ashby",
+    "slug": "sardine",
+    "name": "Sardine",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/sardine"
+  },
+  {
+    "type": "lever",
+    "slug": "blinkux",
+    "name": "Blink UX",
+    "evidence": "https://api.lever.co/v0/postings/blinkux?mode=json"
   }
 ]

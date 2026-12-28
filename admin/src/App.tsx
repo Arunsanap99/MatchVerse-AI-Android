@@ -3,6 +3,7 @@ import {Intelligence} from './Intelligence';
 import {Content} from './Content';
 import {fetchJson} from './lib/api';
 import { Support } from './Support';
+import { FirestoreStatusCard } from './FirestoreStatusCard';
 import { DoorOpen, Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
@@ -698,6 +699,7 @@ function DashboardView() {
           )}
           {tab === 'sources' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <FirestoreStatusCard />
               <div className="kpi-grid">
                 <div className="card">
                   <div className="kpi-label">Registered Sources</div>
