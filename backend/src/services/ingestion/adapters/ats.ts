@@ -188,12 +188,40 @@ export async function fetchWorkdayBoard(identifier: string, companyName?: string
   const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
   const collected: RawJobCandidate[] = [];
   const pageSize = 20;
+
+  async function postWorkdayPage(offset: number): Promise<{ total?: number; jobPostings?: Array<Record<string, unknown>> } | null> {
+    const maxRetries = 3;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { ...DEFAULT_HEADERS, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: '' }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        return (await res.json()) as { total?: number; jobPostings?: Array<Record<string, unknown>> };
+      }
+      if (res.status === 429 || res.status === 503 || res.status === 502) {
+        if (attempt < maxRetries) {
+          const retryAfter = Number(res.headers.get('retry-after'));
+          const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(10_000, retryAfter * 1000)
+            : Math.min(8_000, 1000 * 2 ** attempt + Math.floor(Math.random() * 300));
+          await new Promise((r) => setTimeout(r, delayMs));
+          continue;
+        }
+        // Exhausted retries on a rate-limited tenant: preserve already collected rows instead of failing the board
+        if (collected.length > 0) return null;
+      }
+      throw new Error(`HTTP ${res.status} fetching ${endpoint}`);
+    }
+    return null;
+  }
+
   for (let offset = 0; offset < 10000; offset += pageSize) {
-    const data = await fetchJson<{ total?: number; jobPostings?: Array<Record<string, unknown>> }>(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: '' }),
-    });
+    if (offset > 0) await new Promise((r) => setTimeout(r, 150));
+    const data = await postWorkdayPage(offset);
+    if (!data) break;
     const batch = data.jobPostings ?? [];
     if (!batch.length) break;
     for (const j of batch) {

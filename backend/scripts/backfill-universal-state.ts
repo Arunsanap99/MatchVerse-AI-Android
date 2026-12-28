@@ -59,7 +59,7 @@ if (!supabaseUrl || !supabaseKey) {
 
 const sb = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
 const PAGE_SIZE = 500;
-const CONCURRENCY = 12;
+const CONCURRENCY = 24;
 
 interface JobRow {
   id: string;
@@ -151,15 +151,28 @@ async function main() {
       });
     }
 
-    // Bounded concurrent updates (does NOT touch identity columns so trigger won't wipe vacancy_verified_at)
+    // Bounded concurrent updates with retry & exact error logging (does NOT touch identity columns)
     for (let i = 0; i < updates.length; i += CONCURRENCY) {
       const slice = updates.slice(i, i + CONCURRENCY);
       const results = await Promise.all(
-        slice.map((u) => sb.from('jobs').update(u.patch).eq('id', u.id)),
+        slice.map(async (u) => {
+          for (let attempt = 0; attempt <= 2; attempt++) {
+            const res = await sb.from('jobs').update(u.patch).eq('id', u.id);
+            if (!res.error) return { ok: true as const };
+            if (attempt === 2) {
+              return { ok: false as const, id: u.id, message: res.error.message, code: res.error.code };
+            }
+            await new Promise((r) => setTimeout(r, 250 * 2 ** attempt));
+          }
+          return { ok: false as const, id: u.id, message: 'exhausted retries' };
+        }),
       );
       for (const r of results) {
-        if (r.error) errors++;
-        else updated++;
+        if (r.ok) updated++;
+        else {
+          errors++;
+          if (errors <= 20) console.error('UPDATE_ERROR', JSON.stringify(r));
+        }
       }
     }
 
