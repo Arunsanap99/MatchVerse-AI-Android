@@ -97,38 +97,16 @@ export default function Home() {
   const companies = new Map<string, number>();
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
   const row = (j: LiveJob, score?: number) => (
-    <Pressable key={j.id} style={[ui.box, ui.row, { padding: 11, gap: 9 }]} onPress={() => go('/job/' + j.id)}>
-      <Mark name={j.companyName} size={34} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={[ui.title, { fontSize: 13.5, lineHeight: 18 }]} numberOfLines={2}>{j.title}</Text>
-        <Text style={[ui.muted, { fontSize: 12 }]} numberOfLines={1}>{[j.companyName, j.remote ? 'Remote' : j.location].filter(Boolean).join(' · ')}</Text>
+    <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
+      <Mark name={j.companyName} />
+      <View style={{ flex: 1, gap: 4 }}>
+        <Text style={ui.title}>{j.title}</Text>
+        <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
         <SalaryLabel value={j.salaryText} />
       </View>
-      {score !== undefined ? (
-        <View
-          style={{
-            borderWidth: 1,
-            borderRadius: 6,
-            paddingHorizontal: 7,
-            paddingVertical: 2.5,
-            backgroundColor: score >= 80 ? '#F0FDFA' : score >= 60 ? '#EFF6FF' : '#F8FAFC',
-            borderColor: score >= 80 ? '#CCFBF1' : score >= 60 ? '#DBEAFE' : '#E2E8F0',
-          }}
-        >
-          <Text
-            style={{
-              fontSize: 12,
-              fontWeight: '700',
-              fontVariant: ['tabular-nums'],
-              color: score >= 80 ? '#0F766E' : score >= 60 ? '#1D4ED8' : '#475569',
-            }}
-          >
-            {score}%
-          </Text>
-        </View>
-      ) : (
-        <Text style={[ui.muted, { fontSize: 11 }]}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}</Text>
-      )}
+      <Text style={ui.link}>
+        {score !== undefined ? score + '%' : j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
+      </Text>
     </Pressable>
   );
   const section = (name: string, path: string) => (

@@ -2,7 +2,8 @@ import {Text} from './Typography';
 
 export function SalaryLabel({value}:{value?:string|null}) {
   const salary=value?.trim();
-  return <Text style={{color:salary?'#08776c':'#52667f',fontSize:12,fontWeight:salary?'700':'400',lineHeight:17}}>
-    {salary || 'Salary not disclosed'}
+  if (!salary) return null;
+  return <Text style={{color:'#08776c',fontSize:12,fontWeight:'700',lineHeight:17}}>
+    {salary}
   </Text>;
 }

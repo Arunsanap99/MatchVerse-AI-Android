@@ -271,26 +271,31 @@ function AIJobMatchesScreen() {
             return (
               <Pressable key={job.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.cardTop}>
-                  <Mark name={job.companyName} size={34} />
-                  <View style={{ flex: 1, gap: 1 }}>
+                  <Mark name={job.companyName} size={36} />
+                  <View style={{ flex: 1 }}>
                     <Text style={styles.jobTitle} numberOfLines={2}>
                       {job.title}
                     </Text>
                     <Text style={styles.jobSub} numberOfLines={1}>
-                      {job.companyName} · {job.remote ? 'Remote' : job.location || 'Unspecified'}
+                      {[
+                        job.companyName,
+                        job.remote ? 'Remote' : job.location || 'Unspecified',
+                        job.employmentType ? job.employmentType.replace(/[_-]+/g, ' ') : '',
+                        job.experienceLevel ? job.experienceLevel.replace(/[_-]+/g, ' ') : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </Text>
                   </View>
-                  <MatchPill label={scores[job.id] != null ? `${scores[job.id]}%` : 'Verified'} />
+                  <MatchPill label={scores[job.id] != null ? scores[job.id] + '% Match' : 'Verified'} />
                 </View>
 
-                <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                  <SalaryLabel value={job.salaryText} />
-                  {job.skills.length > 0 && (
-                    <Text style={styles.matchLine} numberOfLines={1}>
-                      {job.skills.slice(0, 3).join(' · ')}
-                    </Text>
-                  )}
-                </View>
+                <SalaryLabel value={job.salaryText} />
+                {job.skills.length > 0 ? (
+                  <Text style={styles.matchLine} numberOfLines={1}>
+                    {job.skills.slice(0, 4).join(' • ')}
+                  </Text>
+                ) : null}
 
                 <View style={styles.cardBottom}>
                   <Text style={styles.time}>{formatRelativeDate(job.postedAt)}</Text>
@@ -301,11 +306,11 @@ function AIJobMatchesScreen() {
                         router.push(('/apply/' + job.id) as import('expo-router').Href);
                       }}
                     >
-                      <Text style={styles.applyText}>Apply</Text>
-                    </Pressable>):<Text style={styles.time}>Unavailable</Text>}
+                      <Text style={styles.applyText}>Apply Now</Text>
+                    </Pressable>):<Text>Unavailable</Text>}
                     <Pressable style={styles.bookmarkBtn} onPress={() => toggleSave(job.id)} hitSlop={8}>
                       <Bookmark
-                        size={17}
+                        size={18}
                         color={saved ? COLORS.blue : COLORS.slateText}
                         fill={saved ? COLORS.blue : 'none'}
                       />
@@ -374,7 +379,7 @@ const styles = StyleSheet.create({
   catPillActive: { backgroundColor: COLORS.navy },
   catText: { fontSize: 11.5, fontWeight: '500', color: COLORS.slateDark },
   catTextActive: { color: COLORS.white },
-  scroll: { padding: 14, gap: 9, paddingBottom: 28 },
+  scroll: { padding: 16, gap: 12, paddingBottom: 28 },
   heading: { fontSize: 22, fontWeight: '700', color: COLORS.navy },
   sub: { fontSize: 12.5, color: COLORS.slateText, marginTop: -4, marginBottom: 4 },
   centerState: { alignItems: 'center', justifyContent: 'center', paddingVertical: 40, gap: 8 },
@@ -396,42 +401,42 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     elevation: 1,
     shadowColor: '#0F172A',
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 1 },
-    padding: 12,
+    shadowOpacity: 0.045,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    padding: 14,
     borderWidth: 1,
     borderColor: COLORS.slateBorder,
-    gap: 6,
+    gap: 8,
   },
-  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
+  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   logoTile: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    width: 40,
+    height: 40,
+    borderRadius: 10,
     backgroundColor: COLORS.blueSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoLetter: { fontSize: 15, fontWeight: '800', color: COLORS.blue },
-  jobTitle: { fontSize: 14, fontWeight: '700', color: COLORS.navy, lineHeight: 19 },
-  jobSub: { fontSize: 12, color: COLORS.slateText },
-  salary: { fontSize: 12.5, fontWeight: '700', color: COLORS.navy },
-  matchLine: { fontSize: 11.5, color: COLORS.slateDark, fontWeight: '500', flexShrink: 1 },
+  logoLetter: { fontSize: 16, fontWeight: '800', color: COLORS.blue },
+  jobTitle: { fontSize: 14.5, fontWeight: '700', color: COLORS.navy },
+  jobSub: { fontSize: 12, color: COLORS.slateText, marginTop: 2 },
+  salary: { fontSize: 13.5, fontWeight: '700', color: COLORS.navy },
+  matchLine: { fontSize: 12, color: COLORS.blue, fontWeight: '600' },
   cardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 1,
+    marginTop: 2,
   },
-  time: { fontSize: 11, color: COLORS.slateText },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  time: { fontSize: 11.5, color: COLORS.slateText },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   applyBtn: {
     backgroundColor: COLORS.blue,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
   },
-  applyText: { fontSize: 12, fontWeight: '700', color: COLORS.white },
+  applyText: { fontSize: 12.5, fontWeight: '700', color: COLORS.white },
   bookmarkBtn: { padding: 4 },
 });
