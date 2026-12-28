@@ -271,7 +271,14 @@ export function mapNormalizedJobsToFirestore(
       let foundDirect: string | null = null;
       let foundLinkedin: string | null = null;
       if (job.descriptionText) {
-        const urls = job.descriptionText.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+        const decodedDesc = job.descriptionText
+          .replace(/&quot;/gi, '"')
+          .replace(/&#(?:34|x22);/gi, '"')
+          .replace(/&#(?:39|x27);/gi, "'")
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>')
+          .replace(/&amp;/gi, '&');
+        const urls = decodedDesc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
         for (const raw of urls) {
           const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
           if (!clean) continue;

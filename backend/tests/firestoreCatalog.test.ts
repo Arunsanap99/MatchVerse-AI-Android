@@ -520,7 +520,7 @@ test('mapNormalizedJobsToFirestore upgrades embedded direct URLs and disables Ap
       ...base,
       sourceId: 'devsunite',
       applyUrl: 'https://devsunite.com/jobs/acme-swe',
-      descriptionText: 'Apply directly at https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-1234567890ab',
+      descriptionText: 'Apply directly at https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-1234567890ab&quot;&gt;here&lt;/a&gt;',
       fingerprint: 'fp-upgrade-1',
       canonicalKey: 'ck-upgrade-1',
     },

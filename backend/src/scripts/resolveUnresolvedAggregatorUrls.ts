@@ -84,7 +84,14 @@ function extractCandidatesFromDescription(
   sourceId: string | null | undefined,
 ): { directUrl: string | null; linkedinUrl: string | null; blockedAggregator: number } {
   if (!desc) return { directUrl: null, linkedinUrl: null, blockedAggregator: 0 };
-  const urls = desc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+  const decodedDesc = desc
+    .replace(/&quot;/gi, '"')
+    .replace(/&#(?:34|x22);/gi, '"')
+    .replace(/&#(?:39|x27);/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+  const urls = decodedDesc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
   let directUrl: string | null = null;
   let linkedinUrl: string | null = null;
   let blockedAggregator = 0;
