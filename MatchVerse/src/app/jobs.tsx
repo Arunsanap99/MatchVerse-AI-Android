@@ -181,8 +181,8 @@ export default function Jobs() {
               <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
               <Text style={cardStyles.company} numberOfLines={1}>{[j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 ')}</Text>
             </View>
+            {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
           </View>
-          {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
           {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>

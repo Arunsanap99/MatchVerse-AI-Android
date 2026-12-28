@@ -43,6 +43,32 @@ export interface DiscoveryFirestoreSyncResult {
   errors: string[];
 }
 
+export const AGGREGATOR_BOARD_SLUGS = new Set([
+  'jobgether',
+  'remoteok',
+  'remotive',
+  'arbeitnow',
+  'himalayas',
+  'jobicy',
+  'weworkremotely',
+  'workingnomads',
+  'devsunite',
+  'hiredoor',
+  'internshala',
+  'unstop',
+  'naukri',
+  'indeed',
+  'glassdoor',
+  'wellfound',
+  'cutshort',
+]);
+
+export function isAggregatorBoardSlug(slug: string, name?: string): boolean {
+  const s = (slug || '').trim().toLowerCase();
+  const n = (name || '').trim().toLowerCase();
+  return AGGREGATOR_BOARD_SLUGS.has(s) || AGGREGATOR_BOARD_SLUGS.has(n.replace(/[^a-z0-9]/g, ''));
+}
+
 function boardDocId(type: string, slug: string): string {
   return `${type.toLowerCase().replace(/[^a-z0-9_]/g, '_')}_${slug.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
 }
@@ -94,6 +120,7 @@ export async function syncDiscoveredBoardsToFirestore(
     const slug = (b.slug || '').trim().toLowerCase();
     const name = (b.name || '').trim();
     if (!type || !slug || !name) continue;
+    if (isAggregatorBoardSlug(slug, name)) continue;
     const id = boardDocId(type, slug);
     uniqueBoards.set(id, { ...b, type, slug, name, id });
 

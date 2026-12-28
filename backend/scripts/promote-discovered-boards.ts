@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import '../src/config/runtime.js';
 import { isFirestoreConfigured } from '../src/lib/firestore.js';
-import { syncDiscoveredBoardsToFirestore } from '../src/services/catalog/firestoreDiscoverySync.js';
+import { isAggregatorBoardSlug, syncDiscoveredBoardsToFirestore } from '../src/services/catalog/firestoreDiscoverySync.js';
 import { boards } from '../src/services/ingestion/urlVerifier.js';
 
 interface DiscoveredBoard {
@@ -93,7 +93,14 @@ async function main() {
       skippedDuplicate++;
       continue;
     }
-    if (!name || slug.length < 3 || !/^[a-z0-9-]+$/.test(slug) || !(b.activeVacancies >= 1) || !b.boardUrl.startsWith('https://')) {
+    if (
+      isAggregatorBoardSlug(slug, name) ||
+      !name ||
+      slug.length < 3 ||
+      !/^[a-z0-9-]+$/.test(slug) ||
+      !(b.activeVacancies >= 1) ||
+      !b.boardUrl.startsWith('https://')
+    ) {
       skippedInvalid++;
       continue;
     }

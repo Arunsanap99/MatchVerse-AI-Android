@@ -107,9 +107,13 @@ export default function Home() {
     <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
       <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} />
       <View style={{ flex: 1, gap: 4 }}>
-        <Text style={ui.title}>{j.title}</Text>
-        <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
-        {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
+        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={ui.title}>{j.title}</Text>
+            <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
+          </View>
+          {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
+        </View>
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
         {target.kind !== 'unavailable' && (
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>

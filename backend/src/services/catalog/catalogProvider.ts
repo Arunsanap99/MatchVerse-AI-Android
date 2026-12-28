@@ -682,6 +682,43 @@ export async function recordFirestoreScanRun(run: Record<string, unknown>): Prom
   await setFirestoreDoc('scan_runs', id, payload);
 }
 
+const ATS_BOARDS_TTL_MS = 15 * 60_000;
+let atsBoardsCache: CacheEntry<Array<{ id: string; type: string; slug: string; name: string; evidence: string }>> | null = null;
+
+export async function listEnabledFirestoreAtsBoards(): Promise<
+  Array<{ id: string; type: string; slug: string; name: string; evidence: string }>
+> {
+  if (atsBoardsCache && atsBoardsCache.expiresAt > Date.now()) {
+    return atsBoardsCache.value;
+  }
+  const docs = await runFirestoreQuery<{
+    type: string;
+    slug: string;
+    name: string;
+    evidence: string;
+    enabled?: boolean;
+  }>(
+    {
+      from: [{ collectionId: 'ats_boards' }],
+      select: { fields: [{ fieldPath: 'type' }, { fieldPath: 'slug' }, { fieldPath: 'name' }, { fieldPath: 'evidence' }, { fieldPath: 'enabled' }] },
+      where: eqFilter('enabled', true),
+      limit: 1000,
+    },
+    100,
+  );
+  const items = docs
+    .filter((d) => d.data.type && d.data.slug && d.data.name)
+    .map((d) => ({
+      id: d.id,
+      type: d.data.type,
+      slug: d.data.slug,
+      name: d.data.name,
+      evidence: d.data.evidence ?? `${d.data.type}:${d.data.slug}`,
+    }));
+  atsBoardsCache = { value: items, expiresAt: Date.now() + ATS_BOARDS_TTL_MS };
+  return items;
+}
+
 export async function listFirestoreJobSources(): Promise<Array<Record<string, unknown>>> {
   const docs = await runFirestoreQuery<Record<string, unknown>>(
     {

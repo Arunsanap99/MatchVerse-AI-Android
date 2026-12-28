@@ -2400,12 +2400,6 @@
     "evidence": "https://api.lever.co/v0/postings/scholarrock?mode=json"
   },
   {
-    "type": "lever",
-    "slug": "jobgether",
-    "name": "Jobgether",
-    "evidence": "https://api.lever.co/v0/postings/jobgether?mode=json"
-  },
-  {
     "type": "ashby",
     "slug": "ethon",
     "name": "Ethon",

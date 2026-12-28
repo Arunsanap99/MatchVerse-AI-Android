@@ -284,9 +284,9 @@ function AIJobMatchesScreen() {
                         .join(' · ')}
                     </Text>
                   </View>
+                  {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
                 </View>
 
-                {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
           <SalaryLabel value={job.salaryText} country={job.country} location={job.location} />
                 {job.skills.length > 0 ? (
                   <Text style={styles.matchLine} numberOfLines={1}>
