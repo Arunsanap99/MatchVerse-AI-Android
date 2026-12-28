@@ -53,6 +53,18 @@ services:
         sync: false
       - key: RAZORPAY_LIVE_WEBHOOK_SECRET
         sync: false
+      - key: JOB_CATALOG_PROVIDER
+        value: supabase
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: FIRESTORE_DAILY_READ_LIMIT
+        value: "45000"
+      - key: FIRESTORE_DAILY_WRITE_LIMIT
+        value: "18000"
+      - key: FIRESTORE_DAILY_DELETE_LIMIT
+        value: "18000"
 
   - type: web
     name: matchverse-admin

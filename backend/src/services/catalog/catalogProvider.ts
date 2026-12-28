@@ -1,0 +1,687 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import {
+  batchGetFirestoreDocs,
+  commitFirestoreWrites,
+  deleteFirestoreDoc,
+  firestoreQuota,
+  FirestoreApiError,
+  FirestoreQuotaError,
+  getFirestoreDoc,
+  isFirestoreConfigured,
+  runFirestoreQuery,
+  setFirestoreDoc,
+  updateFirestoreDoc,
+  type FirestoreWriteOp,
+} from '../../lib/firestore.js';
+import {
+  computeContentHash,
+  type CatalogStatsRecord,
+  type FirestoreCompanyRecord,
+  type FirestoreJobRecord,
+  type SyncCheckpointRecord,
+} from './catalogSchema.js';
+
+export type CatalogProviderMode = 'supabase' | 'firebase' | 'auto';
+
+export function getCatalogProviderMode(): CatalogProviderMode {
+  const raw = (process.env.JOB_CATALOG_PROVIDER ?? '').trim().toLowerCase();
+  if (raw === 'firebase' || raw === 'firestore') return 'firebase';
+  if (raw === 'auto') return 'auto';
+  return 'supabase';
+}
+
+export function shouldUseFirestoreForCatalog(): boolean {
+  const mode = getCatalogProviderMode();
+  if (mode === 'supabase') return false;
+  if (!isFirestoreConfigured()) return false;
+  if (mode === 'auto') {
+    const snap = firestoreQuota.snapshot();
+    if (snap.throttled) return false;
+  }
+  return true;
+}
+
+// ── Bounded in-memory caches (strict free-tier read protection) ───────────────
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+function setBounded<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number, maxEntries: number) {
+  if (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest) map.delete(oldest);
+  }
+  map.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+const STATS_TTL_MS = 5 * 60_000;
+const LIST_TTL_MS = 2 * 60_000;
+const DOC_TTL_MS = 10 * 60_000;
+const SUGGEST_TTL_MS = 5 * 60_000;
+
+let statsCache: CacheEntry<CatalogStatsRecord> | null = null;
+const jobDocCache = new Map<string, CacheEntry<FirestoreJobRecord | null>>();
+const listCache = new Map<string, CacheEntry<{ items: FirestoreJobRecord[]; total: number; nextCursor: string | null }>>();
+const listInflight = new Map<string, Promise<{ items: FirestoreJobRecord[]; total: number; nextCursor: string | null }>>();
+const suggestCache = new Map<string, CacheEntry<string[]>>();
+const companyDocCache = new Map<string, CacheEntry<FirestoreCompanyRecord | null>>();
+
+export function clearFirestoreCatalogCache(): void {
+  statsCache = null;
+  jobDocCache.clear();
+  listCache.clear();
+  suggestCache.clear();
+  companyDocCache.clear();
+}
+
+// ── Firestore Query Helpers ───────────────────────────────────────────────────
+type FieldFilter = {
+  fieldFilter: {
+    field: { fieldPath: string };
+    op: 'EQUAL' | 'NOT_EQUAL' | 'LESS_THAN' | 'LESS_THAN_OR_EQUAL' | 'GREATER_THAN' | 'GREATER_THAN_OR_EQUAL' | 'ARRAY_CONTAINS';
+    value: Record<string, unknown>;
+  };
+};
+
+function eqFilter(field: string, value: string | boolean | number): FieldFilter {
+  const encoded =
+    typeof value === 'boolean'
+      ? { booleanValue: value }
+      : typeof value === 'number'
+        ? { integerValue: String(value) }
+        : { stringValue: value };
+  return { fieldFilter: { field: { fieldPath: field }, op: 'EQUAL', value: encoded } };
+}
+
+function opFilter(
+  field: string,
+  op: FieldFilter['fieldFilter']['op'],
+  value: string | number,
+): FieldFilter {
+  const encoded = typeof value === 'number' ? { doubleValue: value } : { stringValue: value };
+  return { fieldFilter: { field: { fieldPath: field }, op, value: encoded } };
+}
+
+function andWhere(filters: FieldFilter[]): Record<string, unknown> | undefined {
+  if (!filters.length) return undefined;
+  if (filters.length === 1) return filters[0];
+  return { compositeFilter: { op: 'AND', filters } };
+}
+
+// ── Overview Stats (1 read + 5m cache) ────────────────────────────────────────
+export async function getFirestoreCatalogStats(): Promise<CatalogStatsRecord | null> {
+  if (statsCache && statsCache.expiresAt > Date.now()) return statsCache.value;
+  const doc = await getFirestoreDoc<CatalogStatsRecord>('meta', 'catalog_stats');
+  if (!doc) return null;
+  statsCache = { value: doc.data, expiresAt: Date.now() + STATS_TTL_MS };
+  return doc.data;
+}
+
+export async function saveFirestoreCatalogStats(stats: CatalogStatsRecord): Promise<void> {
+  await setFirestoreDoc('meta', 'catalog_stats', stats as unknown as Record<string, unknown>);
+  statsCache = { value: stats, expiresAt: Date.now() + STATS_TTL_MS };
+}
+
+// ── Job Reads (cached, indexed, paginated) ────────────────────────────────────
+export interface JobListFilter {
+  q?: string;
+  location?: string;
+  company?: string;
+  source?: string;
+  companyId?: string;
+  workMode?: string;
+  experience?: string;
+  employmentType?: string;
+  category?: string;
+  driveType?: string;
+  skill?: string;
+  postedWithinDays?: number;
+  hasSalary?: boolean;
+  salaryMin?: number;
+  salaryMax?: number;
+  sort?: string;
+  remote?: boolean;
+  page: number;
+  limit: number;
+}
+
+export async function listFirestoreJobs(
+  filter: JobListFilter,
+): Promise<{ items: FirestoreJobRecord[]; total: number; page: number; limit: number; nextCursor: string | null }> {
+  const page = Math.min(200, Math.max(1, filter.page));
+  const limit = Math.min(50, Math.max(1, filter.limit));
+  const canCache = page <= 5 && !filter.companyId;
+  const cacheKey = canCache ? JSON.stringify({ ...filter, page, limit }) : '';
+
+  if (canCache) {
+    const hit = listCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return { ...hit.value, page, limit };
+    }
+    if (hit) listCache.delete(cacheKey);
+  }
+
+  const execute = async () => {
+    const filters: FieldFilter[] = [eqFilter('status', 'published')];
+    if (filter.source) filters.push(eqFilter('source_id', filter.source));
+    if (filter.companyId) filters.push(eqFilter('company_id', filter.companyId));
+    if (filter.remote !== undefined) filters.push(eqFilter('remote', filter.remote));
+    if (filter.category === 'tech') filters.push(eqFilter('category', 'tech'));
+    else if (filter.category === 'non-tech' || filter.category === 'nontech') filters.push(eqFilter('category', 'non-tech'));
+    if (filter.experience === 'intern' || filter.experience === 'internship') {
+      filters.push(eqFilter('experience_bucket', 'intern'));
+    } else if (filter.experience === 'fresher') {
+      filters.push(eqFilter('experience_bucket', 'fresher'));
+    } else if (filter.experience === 'experienced') {
+      filters.push(eqFilter('experience_bucket', 'experienced'));
+    }
+    if (filter.skill) filters.push(opFilter('skills', 'ARRAY_CONTAINS', filter.skill));
+    if (filter.postedWithinDays && filter.postedWithinDays > 0 && filter.postedWithinDays <= 365) {
+      const cutoff = new Date(Date.now() - filter.postedWithinDays * 86_400_000).toISOString();
+      filters.push(opFilter('posted_at', 'GREATER_THAN_OR_EQUAL', cutoff));
+    }
+
+    const orderField =
+      filter.sort === 'company'
+        ? 'company_name_lower'
+        : filter.sort === 'title'
+          ? 'title_lower'
+          : 'posted_at';
+    const direction =
+      filter.sort === 'company' || filter.sort === 'title' || filter.sort === 'oldest'
+        ? 'ASCENDING'
+        : 'DESCENDING';
+
+    // When text filters require client-side refinement, fetch a bounded window (<= 100) to protect read quota.
+    const needsPostFilter = Boolean(
+      filter.q ||
+        filter.location ||
+        filter.company ||
+        filter.employmentType ||
+        filter.workMode === 'hybrid' ||
+        filter.driveType ||
+        filter.hasSalary ||
+        (filter.salaryMin && filter.salaryMin > 0) ||
+        (filter.salaryMax && filter.salaryMax > 0),
+    );
+    const fetchLimit = needsPostFilter ? Math.min(100, limit * 4) : limit + 1;
+    const offset = needsPostFilter ? 0 : (page - 1) * limit;
+
+    const query: Record<string, unknown> = {
+      from: [{ collectionId: 'jobs' }],
+      where: andWhere(filters),
+      orderBy: [{ field: { fieldPath: orderField }, direction }],
+      limit: fetchLimit,
+      ...(offset > 0 ? { offset } : {}),
+    };
+
+    const docs = await runFirestoreQuery<FirestoreJobRecord>(query, fetchLimit);
+    const nowMs = Date.now();
+    let records = docs.map((d) => ({ ...d.data, id: d.id }));
+
+    // Filter out expired timestamps defensively
+    records = records.filter(
+      (j) => !j.expires_at || Number.isNaN(Date.parse(j.expires_at)) || Date.parse(j.expires_at) > nowMs,
+    );
+
+    if (filter.q) {
+      const terms = filter.q.toLowerCase().split(/\s+/).filter(Boolean);
+      records = records.filter((j) => {
+        const hay = `${j.title_lower} ${j.company_name_lower} ${(j.location ?? '').toLowerCase()} ${j.skills.join(' ').toLowerCase()}`;
+        return terms.every((t) => hay.includes(t));
+      });
+    }
+    if (filter.location) {
+      const loc = filter.location.toLowerCase();
+      records = records.filter((j) => (j.location ?? '').toLowerCase().includes(loc));
+    }
+    if (filter.company) {
+      const comp = filter.company.toLowerCase();
+      records = records.filter((j) => j.company_name_lower.includes(comp));
+    }
+    if (filter.workMode === 'hybrid') {
+      records = records.filter((j) => (j.location ?? '').toLowerCase().includes('hybrid'));
+    }
+    if (filter.employmentType) {
+      const et = filter.employmentType.toLowerCase();
+      records = records.filter((j) => (j.employment_type ?? '').toLowerCase().includes(et));
+    }
+    if (filter.driveType === 'campus') {
+      records = records.filter(
+        (j) => j.title_lower.includes('campus') || (j.description_text ?? '').toLowerCase().includes('on-campus'),
+      );
+    } else if (filter.driveType === 'off-campus') {
+      records = records.filter(
+        (j) =>
+          j.title_lower.includes('off-campus') ||
+          j.title_lower.includes('off campus') ||
+          (j.description_text ?? '').toLowerCase().includes('off-campus'),
+      );
+    }
+    if (filter.hasSalary) records = records.filter((j) => Boolean(j.salary_text));
+    if (filter.salaryMin && filter.salaryMin > 0) {
+      records = records.filter((j) => typeof j.salary_max === 'number' && j.salary_max >= filter.salaryMin!);
+    }
+    if (filter.salaryMax && filter.salaryMax > 0) {
+      records = records.filter((j) => typeof j.salary_min === 'number' && j.salary_min <= filter.salaryMax!);
+    }
+
+    const hasMore = needsPostFilter ? records.length > page * limit : docs.length > limit;
+    const sliced = needsPostFilter
+      ? records.slice((page - 1) * limit, page * limit)
+      : records.slice(0, limit);
+
+    let total = sliced.length;
+    if (!needsPostFilter && !filter.source && !filter.companyId && filter.remote === undefined && !filter.category && !filter.experience && !filter.skill && !filter.postedWithinDays) {
+      const stats = await getFirestoreCatalogStats().catch(() => null);
+      if (stats?.published_jobs) total = stats.published_jobs;
+    } else if (hasMore) {
+      total = page * limit + limit;
+    } else {
+      total = (page - 1) * limit + sliced.length;
+    }
+
+    return {
+      items: sliced,
+      total,
+      nextCursor: hasMore ? String(page + 1) : null,
+    };
+  };
+
+  let res: { items: FirestoreJobRecord[]; total: number; nextCursor: string | null };
+  if (canCache) {
+    let inflight = listInflight.get(cacheKey);
+    if (!inflight) {
+      inflight = execute().finally(() => listInflight.delete(cacheKey));
+      listInflight.set(cacheKey, inflight);
+    }
+    res = await inflight;
+    setBounded(listCache, cacheKey, res, LIST_TTL_MS, 80);
+  } else {
+    res = await execute();
+  }
+  return { ...res, page, limit };
+}
+
+export async function getFirestoreJobById(id: string): Promise<FirestoreJobRecord | null> {
+  const hit = jobDocCache.get(id);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const doc = await getFirestoreDoc<FirestoreJobRecord>('jobs', id);
+  const val = doc ? { ...doc.data, id: doc.id } : null;
+  setBounded(jobDocCache, id, val, DOC_TTL_MS, 400);
+  return val;
+}
+
+export async function getFirestoreJobsByIds(ids: string[]): Promise<Map<string, FirestoreJobRecord>> {
+  const out = new Map<string, FirestoreJobRecord>();
+  const missing: string[] = [];
+  const now = Date.now();
+  for (const id of new Set(ids.filter(Boolean))) {
+    const hit = jobDocCache.get(id);
+    if (hit && hit.expiresAt > now) {
+      if (hit.value) out.set(id, hit.value);
+    } else {
+      missing.push(id);
+    }
+  }
+  if (missing.length) {
+    const docs = await batchGetFirestoreDocs<FirestoreJobRecord>('jobs', missing);
+    for (const id of missing) {
+      const d = docs.get(id);
+      const val = d ? { ...d.data, id: d.id } : null;
+      setBounded(jobDocCache, id, val, DOC_TTL_MS, 400);
+      if (val) out.set(id, val);
+    }
+  }
+  return out;
+}
+
+export async function getFirestoreSuggestions(q: string): Promise<string[]> {
+  const key = q.trim().toLowerCase();
+  if (!key) return [];
+  const hit = suggestCache.get(key);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+
+  const docs = await runFirestoreQuery<{ title: string; title_lower: string }>(
+    {
+      from: [{ collectionId: 'jobs' }],
+      select: { fields: [{ fieldPath: 'title' }] },
+      where: andWhere([
+        eqFilter('status', 'published'),
+        opFilter('title_lower', 'GREATER_THAN_OR_EQUAL', key),
+        opFilter('title_lower', 'LESS_THAN', `${key}\uf8ff`),
+      ]),
+      orderBy: [{ field: { fieldPath: 'title_lower' }, direction: 'ASCENDING' }],
+      limit: 12,
+    },
+    12,
+  );
+  const unique = Array.from(new Set(docs.map((d) => d.data.title).filter(Boolean))).slice(0, 10);
+  setBounded(suggestCache, key, unique, SUGGEST_TTL_MS, 100);
+  return unique;
+}
+
+// ── Company Reads ─────────────────────────────────────────────────────────────
+export async function listFirestoreCompanies(
+  q: string,
+  page: number,
+  limit: number,
+): Promise<{ items: FirestoreCompanyRecord[]; total: number; page: number; limit: number; nextCursor: string | null }> {
+  const safePage = Math.min(200, Math.max(1, page));
+  const safeLimit = Math.min(50, Math.max(1, limit));
+  const trimmed = q.trim().toLowerCase();
+  const filters: FieldFilter[] = [];
+  if (trimmed) {
+    filters.push(opFilter('name_lower', 'GREATER_THAN_OR_EQUAL', trimmed));
+    filters.push(opFilter('name_lower', 'LESS_THAN', `${trimmed}\uf8ff`));
+  }
+  const docs = await runFirestoreQuery<FirestoreCompanyRecord>(
+    {
+      from: [{ collectionId: 'companies' }],
+      where: andWhere(filters),
+      orderBy: [{ field: { fieldPath: 'name_lower' }, direction: 'ASCENDING' }],
+      limit: safeLimit + 1,
+      offset: (safePage - 1) * safeLimit,
+    },
+    safeLimit + 1,
+  );
+  const hasMore = docs.length > safeLimit;
+  const items = docs.slice(0, safeLimit).map((d) => ({ ...d.data, id: d.id }));
+  const stats = !trimmed ? await getFirestoreCatalogStats().catch(() => null) : null;
+  const total = stats?.total_companies ?? (hasMore ? safePage * safeLimit + safeLimit : (safePage - 1) * safeLimit + items.length);
+  return { items, total, page: safePage, limit: safeLimit, nextCursor: hasMore ? String(safePage + 1) : null };
+}
+
+export async function getFirestoreCompanyById(id: string): Promise<FirestoreCompanyRecord | null> {
+  const hit = companyDocCache.get(id);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const doc = await getFirestoreDoc<FirestoreCompanyRecord>('companies', id);
+  const val = doc ? { ...doc.data, id: doc.id } : null;
+  setBounded(companyDocCache, id, val, DOC_TTL_MS, 400);
+  return val;
+}
+
+// ── Incremental Content-Hash Writes + Durable Queue Recovery ──────────────────
+export interface IncrementalSyncResult {
+  inserted: number;
+  updated: number;
+  skippedUnchanged: number;
+  queuedPending: number;
+  quotaBlocked: boolean;
+  errors: string[];
+}
+
+export interface DiscoveryQueueItem {
+  id: string;
+  kind: 'job' | 'company' | 'source' | 'expiry';
+  source_id: string;
+  content_hash: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'completed' | 'failed';
+  attempts: number;
+  next_try_at: string;
+  last_error: string | null;
+  updated_at: string;
+}
+
+export interface CatalogWriteAdapter {
+  batchGetHashes: (collection: string, ids: string[]) => Promise<Map<string, string>>;
+  commit: (ops: FirestoreWriteOp[]) => Promise<number>;
+  enqueuePending?: (items: DiscoveryQueueItem[]) => Promise<void>;
+}
+
+const SPILL_QUEUE_PATH = () =>
+  resolve(process.env.FIRESTORE_SPILL_QUEUE_PATH?.trim() || resolve(process.cwd(), '../artifacts/firestore-pending-queue.jsonl'));
+
+export function appendExternalSpillQueue(items: DiscoveryQueueItem[], filePath = SPILL_QUEUE_PATH()): void {
+  if (!items.length) return;
+  try {
+    mkdirSync(dirname(filePath), { recursive: true });
+    const lines = items.map((i) => JSON.stringify(i)).join('\n') + '\n';
+    appendFileSync(filePath, lines, 'utf8');
+  } catch {
+    // non-fatal on read-only filesystem
+  }
+}
+
+export function readExternalSpillQueue(filePath = SPILL_QUEUE_PATH()): DiscoveryQueueItem[] {
+  if (!existsSync(filePath)) return [];
+  try {
+    return readFileSync(filePath, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as DiscoveryQueueItem);
+  } catch {
+    return [];
+  }
+}
+
+export function clearExternalSpillQueue(filePath = SPILL_QUEUE_PATH()): void {
+  try {
+    if (existsSync(filePath)) writeFileSync(filePath, '', 'utf8');
+  } catch {
+    // ignore
+  }
+}
+
+const defaultWriteAdapter: CatalogWriteAdapter = {
+  async batchGetHashes(collection, ids) {
+    const docs = await batchGetFirestoreDocs<{ content_hash?: string }>(collection, ids, ['content_hash']);
+    const out = new Map<string, string>();
+    for (const [id, d] of docs) {
+      if (typeof d.data.content_hash === 'string') out.set(id, d.data.content_hash);
+    }
+    return out;
+  },
+  commit: commitFirestoreWrites,
+  async enqueuePending(items) {
+    if (!items.length) return;
+    // Always spill durably OUTSIDE Firestore first so writes are never lost when Firestore quota is exhausted.
+    appendExternalSpillQueue(items);
+    if (firestoreQuota.snapshot().throttled) return;
+    const ops: FirestoreWriteOp[] = items.map((item) => ({
+      type: 'set',
+      collection: 'discovery_queue',
+      id: item.id,
+      data: item as unknown as Record<string, unknown>,
+    }));
+    await commitFirestoreWrites(ops).catch(() => {});
+  },
+};
+
+export async function upsertJobsIncremental(
+  jobs: FirestoreJobRecord[],
+  adapter: CatalogWriteAdapter = defaultWriteAdapter,
+): Promise<IncrementalSyncResult> {
+  const result: IncrementalSyncResult = {
+    inserted: 0,
+    updated: 0,
+    skippedUnchanged: 0,
+    queuedPending: 0,
+    quotaBlocked: false,
+    errors: [],
+  };
+  if (!jobs.length) return result;
+
+  // In-batch deduplication by stable doc ID / fingerprint
+  const deduped = new Map<string, FirestoreJobRecord>();
+  for (const job of jobs) {
+    deduped.set(job.id, job);
+  }
+  const uniqueJobs = Array.from(deduped.values());
+
+  try {
+    const existingHashes = await adapter.batchGetHashes(
+      'jobs',
+      uniqueJobs.map((j) => j.id),
+    );
+    const ops: FirestoreWriteOp[] = [];
+    for (const job of uniqueJobs) {
+      const existingHash = existingHashes.get(job.id);
+      if (existingHash && existingHash === job.content_hash) {
+        result.skippedUnchanged++;
+        continue;
+      }
+      ops.push({
+        type: 'set',
+        collection: 'jobs',
+        id: job.id,
+        data: job as unknown as Record<string, unknown>,
+      });
+      if (existingHash) result.updated++;
+      else result.inserted++;
+    }
+
+    if (ops.length) {
+      await adapter.commit(ops);
+      clearFirestoreCatalogCache();
+    }
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError || (err instanceof FirestoreApiError && err.status === 429)) {
+      result.quotaBlocked = true;
+      result.inserted = 0;
+      result.updated = 0;
+      result.queuedPending = uniqueJobs.length;
+      result.errors.push(err.message);
+      if (adapter.enqueuePending) {
+        const nowIso = new Date().toISOString();
+        const nextTry = new Date(Date.now() + 30 * 60_000).toISOString();
+        await adapter.enqueuePending(
+          uniqueJobs.map((j) => ({
+            id: `job_${j.id}`,
+            kind: 'job',
+            source_id: j.source_id,
+            content_hash: j.content_hash,
+            payload: j as unknown as Record<string, unknown>,
+            status: 'pending',
+            attempts: 0,
+            next_try_at: nextTry,
+            last_error: err.message.slice(0, 300),
+            updated_at: nowIso,
+          })),
+        );
+      }
+      return result;
+    }
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return result;
+}
+
+export async function upsertCompaniesIncremental(
+  companies: FirestoreCompanyRecord[],
+  adapter: CatalogWriteAdapter = defaultWriteAdapter,
+): Promise<IncrementalSyncResult> {
+  const result: IncrementalSyncResult = {
+    inserted: 0,
+    updated: 0,
+    skippedUnchanged: 0,
+    queuedPending: 0,
+    quotaBlocked: false,
+    errors: [],
+  };
+  if (!companies.length) return result;
+  const deduped = new Map<string, FirestoreCompanyRecord>();
+  for (const c of companies) deduped.set(c.id, c);
+  const unique = Array.from(deduped.values());
+
+  try {
+    const existingHashes = await adapter.batchGetHashes(
+      'companies',
+      unique.map((c) => c.id),
+    );
+    const ops: FirestoreWriteOp[] = [];
+    for (const c of unique) {
+      const prev = existingHashes.get(c.id);
+      if (prev && prev === c.content_hash) {
+        result.skippedUnchanged++;
+        continue;
+      }
+      ops.push({
+        type: 'set',
+        collection: 'companies',
+        id: c.id,
+        data: c as unknown as Record<string, unknown>,
+      });
+      if (prev) result.updated++;
+      else result.inserted++;
+    }
+    if (ops.length) await adapter.commit(ops);
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError || (err instanceof FirestoreApiError && err.status === 429)) {
+      result.quotaBlocked = true;
+      result.inserted = 0;
+      result.updated = 0;
+      result.queuedPending = unique.length;
+    }
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return result;
+}
+
+// ── Expiry, Scraping History, Sources & Checkpoints ───────────────────────────
+export async function expireDueFirestoreJobs(nowIso = new Date().toISOString()): Promise<number> {
+  const docs = await runFirestoreQuery<{ id: string }>(
+    {
+      from: [{ collectionId: 'jobs' }],
+      select: { fields: [{ fieldPath: 'status' }] },
+      where: andWhere([
+        eqFilter('status', 'published'),
+        opFilter('expires_at', 'LESS_THAN_OR_EQUAL', nowIso),
+      ]),
+      limit: 200,
+    },
+    200,
+  );
+  if (!docs.length) return 0;
+  const ops: FirestoreWriteOp[] = docs.map((d) => ({
+    type: 'update',
+    collection: 'jobs',
+    id: d.id,
+    data: { status: 'expired', updated_at: nowIso },
+    updateFields: ['status', 'updated_at'],
+  }));
+  await commitFirestoreWrites(ops);
+  clearFirestoreCatalogCache();
+  return ops.length;
+}
+
+export async function recordFirestoreScanRun(run: Record<string, unknown>): Promise<void> {
+  const id = String(run.id ?? `${run.source_id ?? 'scan'}_${Date.now()}`);
+  const payload = { ...run, id, content_hash: computeContentHash(run), updated_at: new Date().toISOString() };
+  await setFirestoreDoc('scan_runs', id, payload);
+}
+
+export async function listFirestoreJobSources(): Promise<Array<Record<string, unknown>>> {
+  const docs = await runFirestoreQuery<Record<string, unknown>>(
+    {
+      from: [{ collectionId: 'job_sources' }],
+      limit: 200,
+    },
+    200,
+  );
+  return docs.map((d) => ({ ...d.data, id: d.id }));
+}
+
+export async function getSyncCheckpoint(name: string): Promise<SyncCheckpointRecord | null> {
+  const doc = await getFirestoreDoc<SyncCheckpointRecord>('sync_checkpoints', name);
+  return doc ? { ...doc.data, name: doc.id } : null;
+}
+
+export async function saveSyncCheckpoint(checkpoint: SyncCheckpointRecord): Promise<void> {
+  await setFirestoreDoc(
+    'sync_checkpoints',
+    checkpoint.name,
+    { ...checkpoint, updated_at: new Date().toISOString() } as unknown as Record<string, unknown>,
+  );
+}
+
+export async function deleteDiscoveryQueueItem(id: string): Promise<void> {
+  await deleteFirestoreDoc('discovery_queue', id);
+}
+
+export async function updateDiscoveryQueueItem(id: string, patch: Record<string, unknown>): Promise<void> {
+  await updateFirestoreDoc('discovery_queue', id, { ...patch, updated_at: new Date().toISOString() });
+}

@@ -43,6 +43,12 @@ import {
   type ExpandedNewAtsType,
 } from './adapters/expandedAts.js';
 import { deduplicateJobs } from './dedup.js';
+import {
+  recordFirestoreScanRun,
+  shouldUseFirestoreForCatalog,
+  upsertJobsIncremental,
+} from '../catalog/catalogProvider.js';
+import { normalizeSupabaseJobToFirestore } from '../catalog/catalogSchema.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
@@ -656,6 +662,20 @@ export async function persistJobs(
       const rows = data ?? [];
       inserted += rows.filter(r => r.status === 'published').length;
       skipped += rows.filter(r => r.status !== 'published').length;
+      if (shouldUseFirestoreForCatalog() && rows.length > 0) {
+        const byFp = new Map(chunk.map((c) => [String(c.fingerprint), c]));
+        const fbJobs = rows
+          .filter(r => r.status === 'published')
+          .map((r) => {
+            const src = byFp.get(String(r.fingerprint));
+            if (!src) return null;
+            return normalizeSupabaseJobToFirestore({ ...src, id: String(r.id) });
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        if (fbJobs.length) {
+          void upsertJobsIncremental(fbJobs).catch(() => {});
+        }
+      }
       const intelRows = rows.map((r) => {
         const meta = intelByFp.get(String(r.fingerprint));
         return {
@@ -951,6 +971,7 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
   }
 
   if (scanRunId) {
+    const finishedAt = new Date().toISOString();
     await admin
       .from('scan_runs')
       .update({
@@ -961,9 +982,23 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
         jobs_expired: jobsExpired,
         meta,
         error_count: errors.length,
-        finished_at: new Date().toISOString(),
+        finished_at: finishedAt,
       })
       .eq('id', scanRunId);
+    if (shouldUseFirestoreForCatalog()) {
+      void recordFirestoreScanRun({
+        id: scanRunId,
+        source_id: sourceId,
+        status,
+        jobs_fetched: jobsFetched,
+        jobs_inserted: jobsInserted,
+        jobs_updated: jobsUpdated,
+        jobs_expired: jobsExpired,
+        error_count: errors.length,
+        meta,
+        finished_at: finishedAt,
+      }).catch(() => {});
+    }
   }
 
   await admin
