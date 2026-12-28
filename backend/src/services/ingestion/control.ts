@@ -7,7 +7,6 @@ import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
   if (!entry) return 'Unregistered source';
-  if (id === 'hiredoor') return null;
   if (entry.integrationStatus === 'restricted_or_partner' || entry.permitsAutomatedFetch === 'no')
     return entry.accessNote || 'Written authorization required from ' + entry.name;
   if (id === 'company_careers_jsonld' && !process.env.APPROVED_EMPLOYER_ORIGINS?.trim())

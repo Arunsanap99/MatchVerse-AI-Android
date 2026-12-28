@@ -662,6 +662,11 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   });
 
   router.post('/hiredoor/start', (req, res) => {
+    const blocker = sourceBlocker('hiredoor');
+    if (blocker) {
+      res.status(403).json({ error: blocker });
+      return;
+    }
     const parsed = hireDoorStartSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid HireDoor scan options.' });
@@ -679,6 +684,11 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   });
 
   router.post('/hiredoor/resume', (_req, res) => {
+    const blocker = sourceBlocker('hiredoor');
+    if (blocker) {
+      res.status(403).json({ error: blocker });
+      return;
+    }
     try {
       res.status(202).json({ state: resumeHireDoorScan() });
     } catch (err) {
