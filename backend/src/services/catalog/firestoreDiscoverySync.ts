@@ -5,6 +5,7 @@ import {
   FirestoreApiError,
   FirestoreQuotaError,
   isFirestoreConfigured,
+  runFirestoreQuery,
   type FirestoreWriteOp,
 } from '../../lib/firestore.js';
 import { appendExternalSpillQueue, upsertCompaniesIncremental, type CatalogWriteAdapter } from './catalogProvider.js';
@@ -65,6 +66,7 @@ function slugifyCompany(name: string): string {
 export async function syncDiscoveredBoardsToFirestore(
   boards: DiscoveredBoardRecord[],
   adapter?: CatalogWriteAdapter,
+  options?: { boardsOnly?: boolean },
 ): Promise<DiscoveryFirestoreSyncResult> {
   const result: DiscoveryFirestoreSyncResult = {
     boardsInserted: 0,
@@ -117,18 +119,57 @@ export async function syncDiscoveredBoardsToFirestore(
   }
 
   const boardList = Array.from(uniqueBoards.values());
+  // Reconcile migrated company UUIDs by slug so we never duplicate an already-migrated company
+  const existingCompanyIdBySlug = new Map<string, string>();
+  if (!adapter && !options?.boardsOnly) {
+    const slugs = Array.from(companiesBySlug.keys());
+    for (let i = 0; i < slugs.length; i += 30) {
+      const batchSlugs = slugs.slice(i, i + 30);
+      try {
+        const docs = await runFirestoreQuery<{ slug?: string }>(
+          {
+            from: [{ collectionId: 'companies' }],
+            select: { fields: [{ fieldPath: 'slug' }] },
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'slug' },
+                op: 'IN',
+                value: { arrayValue: { values: batchSlugs.map((s) => ({ stringValue: s })) } },
+              },
+            },
+            limit: batchSlugs.length,
+          },
+          batchSlugs.length,
+        );
+        for (const d of docs) {
+          if (typeof d.data.slug === 'string') existingCompanyIdBySlug.set(d.data.slug, d.id);
+        }
+      } catch {
+        // Non-fatal: falls back to deterministic UUID-shaped ID
+      }
+    }
+    for (const [cSlug, rec] of companiesBySlug) {
+      const migratedId = existingCompanyIdBySlug.get(cSlug);
+      if (migratedId && migratedId !== rec.id) {
+        rec.id = migratedId;
+      }
+    }
+  }
+
   const companyList = Array.from(companiesBySlug.values());
 
-  // 1. Upsert companies incrementally
-  const compRes = await upsertCompaniesIncremental(companyList, adapter);
-  result.companiesInserted = compRes.inserted;
-  result.companiesUpdated = compRes.updated;
-  result.companiesSkippedUnchanged = compRes.skippedUnchanged;
-  if (compRes.quotaBlocked) {
-    result.quotaBlocked = true;
-    result.queuedPending += compRes.queuedPending;
-    result.errors.push(...compRes.errors);
-    return result;
+  // 1. Upsert companies incrementally (optional: skip when registering static ATS boards to conserve free-tier writes)
+  if (!options?.boardsOnly) {
+    const compRes = await upsertCompaniesIncremental(companyList, adapter);
+    result.companiesInserted = compRes.inserted;
+    result.companiesUpdated = compRes.updated;
+    result.companiesSkippedUnchanged = compRes.skippedUnchanged;
+    if (compRes.quotaBlocked) {
+      result.quotaBlocked = true;
+      result.queuedPending += compRes.queuedPending;
+      result.errors.push(...compRes.errors);
+      return result;
+    }
   }
 
   // 2. Upsert ats_boards incrementally by content_hash

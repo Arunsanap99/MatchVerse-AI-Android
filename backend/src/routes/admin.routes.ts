@@ -39,6 +39,15 @@ import {
 } from '../services/ingestion/cronScheduler.js';
 import { runExpirySweep } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
+import {
+  getCatalogProviderMode,
+  getFirestoreCatalogStats,
+  getSyncCheckpoint,
+  readExternalSpillQueue,
+} from '../services/catalog/catalogProvider.js';
+import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
+import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
+import { sharedDiscoveryQueue } from '../services/ingestion/discoveryQueue.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
 
 const updateSourceSchema = z.object({
@@ -625,6 +634,32 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       counts[key] = (counts[key] || 0) + 1;
     }
     res.json({ counts });
+  });
+
+  router.get('/discovery/firestore-status', async (_req, res) => {
+    try {
+      const configured = isFirestoreConfigured();
+      const [stats, checkpoint] = configured
+        ? await Promise.all([
+            getFirestoreCatalogStats().catch(() => null),
+            getSyncCheckpoint('supabase_catalog_migration').catch(() => null),
+          ])
+        : [null, null];
+      const spillQueue = readExternalSpillQueue();
+      res.json({
+        catalogProvider: getCatalogProviderMode(),
+        ingestionProvider: getIngestionProviderMode(),
+        firestoreConfigured: configured,
+        firestoreQuota: firestoreQuota.snapshot(),
+        catalogStats: stats,
+        migrationCheckpoint: checkpoint,
+        externalSpillQueueCount: spillQueue.length,
+        discoveryQueue: sharedDiscoveryQueue.stats(),
+      });
+    } catch (err) {
+      logError('admin.discovery.firestoreStatus', err);
+      res.status(500).json({ error: 'Unable to read Firestore discovery status.' });
+    }
   });
 
   router.get('/linkedin/status', async (_req, res) => {
