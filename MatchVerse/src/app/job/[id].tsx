@@ -407,7 +407,24 @@ export default function JobDetailScreen() {
           </View>
         )}
 
-        {tab==='Overview'&&canApply&&applyTarget?.url&&<Pressable style={ui.box} onPress={handleOpenApply}><Text style={styles.sectionTitle}>{applyTarget.isDirect ? 'Official direct application' : 'Verified job listing'}</Text><Text style={{color:COLORS.blue}}>{job.companyName} - {applyTarget.host || new URL(applyTarget.url).hostname}</Text>{!applyTarget.isDirect && <Text style={ui.muted}>Opens the verified job-specific listing to complete your application.</Text>}</Pressable>}
+        {tab==='Overview'&&canApply&&applyTarget?.url&&(()=>{
+          const origSrcUrl = job.sources.find((s) => typeof s?.applyUrl === 'string' && s.applyUrl.startsWith('https://') && s.applyUrl !== applyTarget.url)?.applyUrl || (applyTarget.jobDetailsUrl && applyTarget.jobDetailsUrl !== applyTarget.url ? applyTarget.jobDetailsUrl : null);
+          return (
+            <View style={{ gap: 8 }}>
+              <Pressable style={ui.box} onPress={handleOpenApply}>
+                <Text style={styles.sectionTitle}>{applyTarget.isDirect ? 'Official direct application' : 'External job listing'}</Text>
+                <Text style={{color:COLORS.blue}}>{job.companyName} - {applyTarget.host || new URL(applyTarget.url).hostname}</Text>
+                {!applyTarget.isDirect && <Text style={ui.muted}>Opens the original listing to complete your application.</Text>}
+              </Pressable>
+              {origSrcUrl && (
+                <Pressable style={ui.box} onPress={() => void Linking.openURL(origSrcUrl).catch(() => Alert.alert('Unable to open original listing.'))}>
+                  <Text style={styles.sectionTitle}>Original Job Listing</Text>
+                  <Text style={{color:COLORS.blue}}>{new URL(origSrcUrl).hostname.replace(/^www\./, '')}</Text>
+                </Pressable>
+              )}
+            </View>
+          );
+        })()}
         <PrimaryButton
           title={markedApplied ? 'View application' : 'Mark Applied'}
           variant="outline"

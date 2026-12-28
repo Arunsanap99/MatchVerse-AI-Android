@@ -194,13 +194,15 @@ export default function SavedJobsScreen() {
                   {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})&&target.kind!=='unavailable'?(<Pressable
                     onPress={() => router.push(('/apply/' + job.id) as never)}
                     style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 7,
+                      minHeight: 36,
+                      paddingHorizontal: 16,
                       backgroundColor: COLORS.blue,
-                      borderRadius: 6,
+                      borderRadius: 7,
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}
                   >
-                    <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>{target.label}</Text>
+                    <Text style={{ color: 'white', fontSize: 13.5, fontWeight: '600' }}>{target.label}</Text>
                   </Pressable>):<Text>Unavailable</Text>}
                 </View>
               </Pressable>
