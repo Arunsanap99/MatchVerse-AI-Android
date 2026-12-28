@@ -279,3 +279,16 @@ export function deterministicUuidLikeId(fingerprint: string): string {
   const h = createHash('sha256').update(fingerprint).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
+
+const COMPANY_FIELDS = ['website', 'domain', 'careers_url', 'logo_url', 'description', 'headquarters', 'industry', 'founded_year', 'employee_size', 'company_type', 'linkedin_url'] as const;
+
+/** Existing verified fields are authoritative: sparse ingestion must never erase or replace them. */
+export function mergeCompanyIntelligence(existing: FirestoreCompanyRecord | undefined, incoming: FirestoreCompanyRecord): FirestoreCompanyRecord {
+  if (!existing) return incoming;
+  const merged = { ...incoming, ...existing, updated_at: incoming.updated_at };
+  for (const key of [...COMPANY_FIELDS, 'logo_source', 'ats_type', 'ats_identifier', 'location'] as const) {
+    if (!existing[key] && incoming[key]) Object.assign(merged, { [key]: incoming[key] });
+  }
+  merged.verified = existing.verified || incoming.verified;
+  return merged;
+}

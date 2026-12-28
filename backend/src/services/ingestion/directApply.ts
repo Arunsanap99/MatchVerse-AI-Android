@@ -26,6 +26,8 @@ const AGGREGATOR_LISTING_HOSTS = new Set([
   'arbeitnow.ch',
   'www.arbeitnow.ch',
   'devsunite.com',
+  'hiredoor.in',
+  'hiredoor.com',
   'www.devsunite.com',
   'jobicy.com',
   'www.jobicy.com',
@@ -134,7 +136,7 @@ function isKnownAtsJobPath(host: string, pathname: string, search: string): bool
 
 export function isAggregatorListingHost(host: string): boolean {
   const h = host.toLowerCase();
-  return AGGREGATOR_LISTING_HOSTS.has(h) || /(^|\.)arbeitnow\./i.test(h);
+  return [...AGGREGATOR_LISTING_HOSTS].some((blocked) => h === blocked || h.endsWith('.' + blocked)) || /(^|\.)arbeitnow\./i.test(h);
 }
 
 export function classifyJobUrl(raw: string | null | undefined, sourceId?: string | null): RawUrlClass {

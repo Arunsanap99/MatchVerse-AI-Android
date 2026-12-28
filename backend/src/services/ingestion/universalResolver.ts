@@ -55,7 +55,7 @@ export function extractExactLinkedInJob(rawUrl: string | null | undefined): {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {
     const u = new URL(rawUrl.trim());
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password || u.port) return null;
     const host = u.hostname.toLowerCase();
     if (host !== 'linkedin.com' && !host.endsWith('.linkedin.com')) return null;
 
@@ -64,14 +64,6 @@ export function extractExactLinkedInJob(rawUrl: string | null | undefined): {
     if (pathMatch) {
       const jobId = pathMatch[1];
       return { jobId, canonicalUrl: `https://www.linkedin.com/jobs/view/${jobId}` };
-    }
-
-    // Explicit currentJobId query parameter on a job view page (never bare /jobs/search without ID)
-    if (u.pathname.startsWith('/jobs/view/')) {
-      const qId = u.searchParams.get('currentJobId');
-      if (qId && /^\d{7,15}$/.test(qId)) {
-        return { jobId: qId, canonicalUrl: `https://www.linkedin.com/jobs/view/${qId}` };
-      }
     }
 
     return null;

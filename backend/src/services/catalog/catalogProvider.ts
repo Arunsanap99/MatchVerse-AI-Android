@@ -9,6 +9,7 @@ import {
   FirestoreQuotaError,
   getFirestoreDoc,
   isFirestoreConfigured,
+  probeFirestoreConnection,
   runFirestoreQuery,
   setFirestoreDoc,
   updateFirestoreDoc,
@@ -16,6 +17,7 @@ import {
 } from '../../lib/firestore.js';
 import {
   computeContentHash,
+  mergeCompanyIntelligence,
   type CatalogStatsRecord,
   type FirestoreCompanyRecord,
   type FirestoreJobRecord,
@@ -429,6 +431,7 @@ export interface DiscoveryQueueItem {
 export interface CatalogWriteAdapter {
   batchGetHashes: (collection: string, ids: string[]) => Promise<Map<string, string>>;
   batchGetMeta?: (collection: string, ids: string[]) => Promise<Map<string, { content_hash?: string; updated_at?: string }>>;
+  batchGetCompanies?: (ids: string[]) => Promise<Map<string, FirestoreCompanyRecord>>;
   commit: (ops: FirestoreWriteOp[]) => Promise<number>;
   enqueuePending?: (items: DiscoveryQueueItem[]) => Promise<void>;
 }
@@ -442,8 +445,8 @@ export function appendExternalSpillQueue(items: DiscoveryQueueItem[], filePath =
     mkdirSync(dirname(filePath), { recursive: true });
     const lines = items.map((i) => JSON.stringify(i)).join('\n') + '\n';
     appendFileSync(filePath, lines, 'utf8');
-  } catch {
-    // non-fatal on read-only filesystem
+  } catch (err) {
+    throw new Error('Cannot persist pending discovery work: ' + String(err));
   }
 }
 
@@ -454,8 +457,8 @@ export function readExternalSpillQueue(filePath = SPILL_QUEUE_PATH()): Discovery
       .split(/\r?\n/)
       .filter(Boolean)
       .map((line) => JSON.parse(line) as DiscoveryQueueItem);
-  } catch {
-    return [];
+  } catch (err) {
+    throw new Error('Pending discovery file unreadable; preserving it: ' + String(err));
   }
 }
 
@@ -487,6 +490,10 @@ const defaultWriteAdapter: CatalogWriteAdapter = {
       out.set(id, { content_hash: d.data.content_hash, updated_at: d.data.updated_at });
     }
     return out;
+  },
+  async batchGetCompanies(ids) {
+    const docs = await batchGetFirestoreDocs<FirestoreCompanyRecord>('companies', ids);
+    return new Map([...docs].map(([id, doc]) => [id, doc.data]));
   },
   commit: commitFirestoreWrites,
   async enqueuePending(items) {
@@ -593,6 +600,8 @@ export async function upsertJobsIncremental(
       }
       return result;
     }
+    result.inserted = 0;
+    result.updated = 0;
     result.errors.push(err instanceof Error ? err.message : String(err));
   }
   return result;
@@ -616,12 +625,12 @@ export async function upsertCompaniesIncremental(
   const unique = Array.from(deduped.values());
 
   try {
-    const existingHashes = await adapter.batchGetHashes(
-      'companies',
-      unique.map((c) => c.id),
-    );
+    const existingDocs = adapter.batchGetCompanies ? await adapter.batchGetCompanies(unique.map((c) => c.id)) : null;
+    const existingHashes = existingDocs ? new Map([...existingDocs].map(([id, c]) => [id, c.content_hash])) : await adapter.batchGetHashes('companies', unique.map((c) => c.id));
     const ops: FirestoreWriteOp[] = [];
-    for (const c of unique) {
+    for (const incoming of unique) {
+      const c = mergeCompanyIntelligence(existingDocs?.get(incoming.id), incoming);
+      if (existingDocs?.has(incoming.id)) c.content_hash = computeContentHash(c as unknown as Record<string, unknown>);
       const prev = existingHashes.get(c.id);
       if (prev && prev === c.content_hash) {
         result.skippedUnchanged++;
@@ -636,14 +645,24 @@ export async function upsertCompaniesIncremental(
       if (prev) result.updated++;
       else result.inserted++;
     }
-    if (ops.length) await adapter.commit(ops);
+    if (ops.length) { await adapter.commit(ops); clearFirestoreCatalogCache(); }
   } catch (err) {
     if (err instanceof FirestoreQuotaError || (err instanceof FirestoreApiError && err.status === 429)) {
       result.quotaBlocked = true;
       result.inserted = 0;
       result.updated = 0;
       result.queuedPending = unique.length;
+      if (adapter.enqueuePending) {
+        await adapter.enqueuePending(unique.map((c) => ({
+          id: `company_${c.id}`, kind: 'company', source_id: 'company_intelligence',
+          content_hash: c.content_hash, payload: c as unknown as Record<string, unknown>,
+          status: 'pending', attempts: 0, next_try_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+          last_error: err.message.slice(0, 300), updated_at: new Date().toISOString(),
+        })));
+      }
     }
+    result.inserted = 0;
+    result.updated = 0;
     result.errors.push(err instanceof Error ? err.message : String(err));
   }
   return result;
@@ -691,30 +710,28 @@ export async function listEnabledFirestoreAtsBoards(): Promise<
   if (atsBoardsCache && atsBoardsCache.expiresAt > Date.now()) {
     return atsBoardsCache.value;
   }
-  const docs = await runFirestoreQuery<{
-    type: string;
-    slug: string;
-    name: string;
-    evidence: string;
-    enabled?: boolean;
-  }>(
-    {
-      from: [{ collectionId: 'ats_boards' }],
-      select: { fields: [{ fieldPath: 'type' }, { fieldPath: 'slug' }, { fieldPath: 'name' }, { fieldPath: 'evidence' }, { fieldPath: 'enabled' }] },
-      where: eqFilter('enabled', true),
-      limit: 1000,
-    },
-    100,
-  );
-  const items = docs
-    .filter((d) => d.data.type && d.data.slug && d.data.name)
-    .map((d) => ({
-      id: d.id,
-      type: d.data.type,
-      slug: d.data.slug,
-      name: d.data.name,
-      evidence: d.data.evidence ?? `${d.data.type}:${d.data.slug}`,
-    }));
+  const items: Array<{ id: string; type: string; slug: string; name: string; evidence: string }> = [];
+  const probe = await probeFirestoreConnection();
+  if (!probe.ok) throw new Error('ATS registry unavailable');
+  let cursor: string | null = null;
+  while (true) {
+    const docs: Array<{ id: string; data: { type: string; slug: string; name: string; evidence: string; enabled?: boolean } }> = await runFirestoreQuery<{ type: string; slug: string; name: string; evidence: string; enabled?: boolean }>(
+      {
+        from: [{ collectionId: 'ats_boards' }],
+        select: { fields: [{ fieldPath: 'type' }, { fieldPath: 'slug' }, { fieldPath: 'name' }, { fieldPath: 'evidence' }, { fieldPath: 'enabled' }] },
+        ...(cursor ? { where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'GREATER_THAN', value: { referenceValue: `projects/${probe.projectId}/databases/${probe.databaseId}/documents/ats_boards/${cursor}` } } } } : {}),
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+        limit: 200,
+      },
+      200,
+    );
+    for (const d of docs) {
+      if (d.data.enabled !== true || !d.data.type || !d.data.slug || !d.data.name || !d.data.evidence) continue;
+      items.push({ id: d.id, type: d.data.type, slug: d.data.slug, name: d.data.name, evidence: d.data.evidence });
+    }
+    if (docs.length < 200) break;
+    cursor = docs[docs.length - 1].id;
+  }
   atsBoardsCache = { value: items, expiresAt: Date.now() + ATS_BOARDS_TTL_MS };
   return items;
 }

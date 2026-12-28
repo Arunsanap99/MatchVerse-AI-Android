@@ -303,16 +303,16 @@ async function assertPublicHost(hostname: string): Promise<void> {
   }
 }
 
-async function safeFetch(
+export async function safeFetch(
   urlStr: string,
-  options: { method?: 'GET' | 'HEAD'; accept?: string; maxBytes?: number; timeoutMs?: number } = {},
+  options: { method?: 'GET' | 'HEAD'; accept?: string; maxBytes?: number; timeoutMs?: number; rejectHost?: (host: string) => boolean } = {},
   redirectsLeft = MAX_REDIRECTS,
 ): Promise<{ status: number; contentType: string; finalUrl: string; body: string } | null> {
   const valid = isValidHttpsUrl(urlStr);
   if (!valid) return null;
   const parsed = new URL(valid);
-  if (parsed.port) return null;
-  await assertPublicHost(parsed.hostname);
+  if (parsed.port || options.rejectHost?.(parsed.hostname)) return null;
+  try { await assertPublicHost(parsed.hostname); } catch { return null; }
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), options.timeoutMs ?? FETCH_TIMEOUT_MS);
@@ -638,7 +638,7 @@ interface WikidataEnrichment {
   logoUrl: string | null;
 }
 
-async function fetchWikidataByDomain(domain: string): Promise<WikidataEnrichment | null> {
+export async function fetchWikidataByDomain(domain: string): Promise<WikidataEnrichment | null> {
   const cleanDomain = domain.trim().toLowerCase();
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanDomain)) return null;
 
@@ -673,7 +673,7 @@ async function fetchWikidataByDomain(domain: string): Promise<WikidataEnrichment
       results?: { bindings?: Record<string, { value?: string }>[] };
     };
     const bindings = data?.results?.bindings ?? [];
-    if (!bindings.length) return null;
+    if (!bindings.length || new Set(bindings.map((b) => b.item?.value)).size !== 1) return null;
     const row = bindings[0];
     const str = (k: string) => (typeof row[k]?.value === 'string' && row[k].value.trim() ? row[k].value.trim() : null);
 

@@ -10,15 +10,12 @@ import {
   setFirestoreDoc,
   updateFirestoreDoc,
 } from '../lib/firestore.js';
-import {
-  extractVerifiedDomain,
-  isRasterLogoUrl,
-  parseCompanyHtmlMetadata,
-} from '../services/companyBrand.js';
-import { extractEmbeddedAtsLinks } from '../services/catalog/firestoreDiscoverySync.js';
-import { isAggregatorListingHost } from '../services/ingestion/directApply.js';
-import { isSafePublicFetchUrl } from '../services/ingestion/universalResolver.js';
-import type { FirestoreCompanyRecord } from '../services/catalog/catalogSchema.js';
+import { discoverCompanyIntelligence, needsCompanyIntelligence } from '../services/catalog/companyIntelligence.js';
+import { computeContentHash, type FirestoreCompanyRecord } from '../services/catalog/catalogSchema.js';
+import { chooseLatestCheckpoint, advanceDiscoveryCursor, sameEmployer } from '../services/ingestion/discoveryIntegrity.js';
+import { clearFirestoreCatalogCache } from '../services/catalog/catalogProvider.js';
+import { syncDiscoveredBoardsToFirestore } from '../services/catalog/firestoreDiscoverySync.js';
+import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
 
 const LOCAL_CP_PATH = resolve(process.cwd(), '../artifacts/company-enrichment-checkpoint.json');
 interface EnrichmentCheckpoint {
@@ -51,76 +48,6 @@ function getArg(prefix: string): string | undefined {
   return process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
 }
 
-function compactName(v: string): string {
-  return v.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function titleMatchesCompany(companyName: string, html: string): boolean {
-  const target = compactName(companyName);
-  if (target.length < 3) return false;
-  const titleMatch = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html);
-  const ogMatch = /<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']{1,120})["']/i.exec(html);
-  const haystack = `${titleMatch?.[1] ?? ''} ${ogMatch?.[1] ?? ''}`;
-  const normHay = compactName(haystack);
-  return normHay.length >= 3 && (normHay.includes(target.slice(0, Math.min(8, target.length))) || target.includes(normHay));
-}
-
-function deriveAtsCareersUrl(atsType: string | null | undefined, atsId: string | null | undefined): string | null {
-  const t = (atsType ?? '').trim().toLowerCase();
-  const s = (atsId ?? '').trim().toLowerCase();
-  if (!t || !s) return null;
-  if (t === 'greenhouse') return `https://job-boards.greenhouse.io/${s}`;
-  if (t === 'lever') return `https://jobs.lever.co/${s}`;
-  if (t === 'ashby') return `https://jobs.ashbyhq.com/${s}`;
-  if (t === 'workable') return `https://apply.workable.com/${s}`;
-  if (t === 'smartrecruiters') return `https://jobs.smartrecruiters.com/${s}`;
-  return null;
-}
-
-async function fetchWebsiteMeta(website: string) {
-  if (!isSafePublicFetchUrl(website)) return null;
-  try {
-    const res = await fetch(website, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(4_500),
-      headers: {
-        Accept: 'text/html',
-        'User-Agent': 'MatchVerseBot/1.0 (+https://matchverse-ai-android.onrender.com)',
-      },
-    });
-    if (!res.ok) return null;
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (!ct.includes('text/html')) return null;
-    const html = (await res.text()).slice(0, 150_000);
-    const finalUrl = res.url || website;
-    return {
-      meta: parseCompanyHtmlMetadata(html, finalUrl),
-      html,
-      finalUrl,
-      embeddedAts: extractEmbeddedAtsLinks(html),
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function discoverOfficialWebsite(companyName: string, slug: string | null | undefined) {
-  const base = (slug || companyName)
-    .toLowerCase()
-    .replace(/\b(?:inc|llc|ltd|pvt|private|limited|corp|corporation|technologies|technology|solutions|india|gmbh|ag|sa|bv|co|group)\b/gi, '')
-    .replace(/[^a-z0-9]/g, '')
-    .trim();
-  if (base.length < 3 || base.length > 40) return null;
-  const candidates = [`https://www.${base}.com/`, `https://${base}.io/`, `https://${base}.ai/`];
-  for (const url of candidates) {
-    const fetched = await fetchWebsiteMeta(url);
-    if (fetched && titleMatchesCompany(companyName, fetched.html)) {
-      return fetched;
-    }
-  }
-  return null;
-}
-
 async function main() {
   const dryRun = process.argv.includes('--dry-run');
   const limit = Math.min(200, Math.max(1, Number.parseInt(getArg('--limit=') || '40', 10) || 40));
@@ -132,15 +59,32 @@ async function main() {
     return;
   }
 
-  const cp = loadLocalCp();
-  if (!existsSync(LOCAL_CP_PATH) && !dryRun) {
-    const remote = await getFirestoreDoc<EnrichmentCheckpoint>('sync_checkpoints', 'company_enrichment').catch(() => null);
-    if (remote?.data?.lastCursor) {
-      cp.lastCursor = remote.data.lastCursor;
-      cp.checked = remote.data.checked ?? 0;
-      cp.enriched = remote.data.enriched ?? 0;
-      cp.skippedNoDomain = remote.data.skippedNoDomain ?? 0;
+  if (process.argv.includes('--audit')) {
+    const fields = ['website', 'logo_url', 'careers_url', 'description', 'headquarters', 'industry', 'founded_year', 'employee_size', 'linkedin_url', 'ats_identifier'] as const;
+    const coverage: Record<string, number> = Object.fromEntries(fields.map((key) => [key, 0]));
+    let total = 0;
+    let cursor: string | null = null;
+    while (true) {
+      const page: Array<{ id: string; data: FirestoreCompanyRecord }> = await runFirestoreQuery<FirestoreCompanyRecord>({
+        from: [{ collectionId: 'companies' }],
+        ...(cursor ? { where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'GREATER_THAN', value: { referenceValue: `projects/${probe.projectId}/databases/${probe.databaseId}/documents/companies/${cursor}` } } } } : {}),
+        orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }], limit: 200,
+      }, 200);
+      for (const doc of page) {
+        total++;
+        for (const field of fields) if (doc.data[field]) coverage[field]++;
+      }
+      if (page.length < 200) break;
+      cursor = page[page.length - 1].id;
     }
+    console.log(JSON.stringify({ audit: true, total, coverage, quota: firestoreQuota.snapshot(), note: 'Field presence counts; not proof every stored value is verified.' }, null, 2));
+    return;
+  }
+
+  let cp = loadLocalCp();
+  if (!dryRun) {
+    const remote = await getFirestoreDoc<EnrichmentCheckpoint>('sync_checkpoints', 'company_enrichment').catch(() => null);
+    cp = !existsSync(LOCAL_CP_PATH) && remote?.data ? remote.data : chooseLatestCheckpoint(cp, remote?.data);
   }
 
   const queryFilters: Array<Record<string, unknown>> = [];
@@ -170,99 +114,81 @@ async function main() {
   let pausedQuota = false;
   let lastCursor = cp.lastCursor;
 
+  let failed = 0;
+  let timeBound = false;
+  const deadline = Date.now() + 10 * 60_000;
+  let discoveredBoards = 0;
+  const supported = new Set(['greenhouse', 'lever', 'ashby', 'workable', 'smartrecruiters', 'recruitee', 'rippling', 'breezy', 'pinpoint']);
   for (const doc of docs) {
+    if (Date.now() >= deadline) { timeBound = true; break; }
     const c = doc.data;
     checked++;
-    const needsEnrichment = !c.logo_url || !c.description || !c.headquarters || !c.linkedin_url || !c.careers_url;
-    if (!needsEnrichment) {
-      lastCursor = doc.id;
+    // Bound per-run work. Every item is reachable again in the next catalog cycle.
+    if (!needsCompanyIntelligence(c) && c.verified) {
+      lastCursor = advanceDiscoveryCursor(lastCursor, doc.id, 'handled');
       continue;
     }
-
-    const existingDomain =
-      extractVerifiedDomain(c.website) ??
-      extractVerifiedDomain(c.careers_url) ??
-      (c.domain && !c.domain.includes(' ') ? c.domain : null);
-
-    let websiteUrl = existingDomain ? (c.website || `https://${existingDomain}/`) : null;
-    let fetched = websiteUrl ? await fetchWebsiteMeta(websiteUrl) : null;
-
-    if (!fetched && !existingDomain) {
-      const discovered = await discoverOfficialWebsite(c.name, c.slug);
-      if (discovered) {
-        fetched = discovered;
-        websiteUrl = discovered.finalUrl;
-      }
-    }
-
-    const atsCareersFallback = deriveAtsCareersUrl(c.ats_type, c.ats_identifier);
-    if (!fetched && !atsCareersFallback) {
-      skippedNoDomain++;
-      lastCursor = doc.id;
-      continue;
-    }
-
-    const meta = fetched?.meta;
-    const patch: Record<string, unknown> = {};
-    if (!c.logo_url && meta?.logoUrl && isRasterLogoUrl(meta.logoUrl)) {
-      let isAggLogo = false;
-      try {
-        isAggLogo = isAggregatorListingHost(new URL(meta.logoUrl).hostname);
-      } catch {
-        isAggLogo = true;
-      }
-      if (!isAggLogo) {
-        patch.logo_url = meta.logoUrl;
-        patch.logo_source = meta.logoSource ?? 'official_website';
-      }
-    }
-    if (!c.website && websiteUrl) patch.website = websiteUrl;
-    if (!c.domain && websiteUrl) {
-      const dom = extractVerifiedDomain(websiteUrl);
-      if (dom) patch.domain = dom;
-    }
-    if (!c.careers_url && (meta?.careersUrl || fetched?.embeddedAts?.[0]?.boardUrl || atsCareersFallback)) {
-      patch.careers_url = meta?.careersUrl ?? fetched?.embeddedAts?.[0]?.boardUrl ?? atsCareersFallback;
-    }
-    if (!c.ats_type && fetched?.embeddedAts?.[0]) {
-      patch.ats_type = fetched.embeddedAts[0].type;
-      patch.ats_identifier = fetched.embeddedAts[0].slug;
-    }
-    if (!c.linkedin_url && meta?.linkedinUrl) patch.linkedin_url = meta.linkedinUrl;
-    if (!c.description && meta?.description) patch.description = meta.description.slice(0, 800);
-    if (!c.headquarters && meta?.headquarters) patch.headquarters = meta.headquarters;
-    if (!c.industry && meta?.industry) patch.industry = meta.industry;
-    if (!c.founded_year && meta?.foundedYear) patch.founded_year = meta.foundedYear;
-    if (!c.employee_size && meta?.employeeSize) patch.employee_size = meta.employeeSize;
-
-    if (!Object.keys(patch).length) {
-      lastCursor = doc.id;
-      continue;
-    }
-    patch.updated_at = new Date().toISOString();
-
-    if (!dryRun) {
-      try {
-        await updateFirestoreDoc('companies', doc.id, patch);
-      } catch (err) {
-        if (err instanceof FirestoreQuotaError) {
-          pausedQuota = true;
-          // Do NOT advance lastCursor on quota block so this company is retried first next run!
-          break;
+    const result = await discoverCompanyIntelligence(c);
+    const patch = result.patch;
+    if (!result.evidence) skippedNoDomain++;
+    try {
+      if (Object.keys(patch).length) {
+        if (!dryRun) {
+          await updateFirestoreDoc('companies', doc.id, {
+            ...patch, updated_at: new Date().toISOString(),
+            content_hash: computeContentHash({ ...c, ...patch }),
+          });
+          clearFirestoreCatalogCache();
         }
-        // Do NOT advance lastCursor on transient write error so it is revisited!
-        continue;
+        enriched++;
       }
+      // An embedded board on an identity-verified employer website is ownership evidence.
+      // Require a fresh public board with real vacancies before registering it.
+      if (!dryRun && result.evidence) {
+        for (const board of result.boardCandidates.filter((b) => supported.has(b.type))) {
+          if (board.type === c.ats_type && board.slug === c.ats_identifier) continue;
+          const existing = await getFirestoreDoc<{ enabled?: boolean; name?: string; evidence?: string }>('ats_boards', `${board.type}_${board.slug.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`);
+          if (existing) {
+            if (!c.ats_identifier && existing.data.enabled === true && existing.data.evidence && sameEmployer(c.name, existing.data.name)) {
+              const boardPatch = { ats_type: board.type, ats_identifier: board.slug, careers_url: patch.careers_url ?? c.careers_url ?? board.boardUrl };
+              await updateFirestoreDoc('companies', doc.id, { ...boardPatch, content_hash: computeContentHash({ ...c, ...patch, ...boardPatch }), updated_at: new Date().toISOString() });
+              Object.assign(c, boardPatch);
+            }
+            continue; // do not re-enable an intentionally disabled board
+          }
+          const jobs = await fetchAtsBoard({ atsType: board.type as SupportedAtsType, identifier: board.slug, companyName: c.name });
+          if (!jobs.length) continue;
+          const sync = await syncDiscoveredBoardsToFirestore([{
+            type: board.type, slug: board.slug, name: c.name, boardUrl: board.boardUrl,
+            evidence: patch.website ?? c.website ?? board.boardUrl, ownershipEvidence: 'embedded_on_official_site',
+            activeVacancies: jobs.length, companyWebsiteUrl: patch.website ?? c.website,
+            discoveredFrom: 'company_intelligence', verifiedAt: new Date().toISOString(),
+          }], undefined, { boardsOnly: true });
+          if (sync.quotaBlocked || sync.errors.length) throw new Error('Company ATS registration pending: ' + sync.errors.join('; '));
+          discoveredBoards += sync.boardsInserted;
+          if (!c.ats_identifier) {
+            const boardPatch = { ats_type: board.type, ats_identifier: board.slug, careers_url: patch.careers_url ?? c.careers_url ?? board.boardUrl };
+            await updateFirestoreDoc('companies', doc.id, { ...boardPatch, content_hash: computeContentHash({ ...c, ...patch, ...boardPatch }), updated_at: new Date().toISOString() });
+            Object.assign(c, boardPatch);
+          }
+        }
+      }
+      lastCursor = advanceDiscoveryCursor(lastCursor, doc.id, 'handled');
+    } catch (err) {
+      pausedQuota = err instanceof FirestoreQuotaError;
+      failed++;
+      console.error('Company enrichment retry pending:', doc.id, err instanceof Error ? err.message : String(err));
+      // Stop at the first failed record (not continue); no later success can skip it.
+      break;
     }
-    lastCursor = doc.id;
-    enriched++;
   }
 
-  cp.lastCursor = docs.length < limit && !pausedQuota ? null : lastCursor;
+  const complete = docs.length < limit && failed === 0 && !timeBound;
+  cp.lastCursor = complete ? null : lastCursor;
   cp.checked += checked;
   cp.enriched += enriched;
   cp.skippedNoDomain += skippedNoDomain;
-  cp.status = pausedQuota ? 'paused_quota' : docs.length < limit ? 'completed' : 'running';
+  cp.status = pausedQuota ? 'paused_quota' : complete ? 'completed' : 'running';
   if (!dryRun) {
     saveLocalCp(cp);
     await setFirestoreDoc('sync_checkpoints', 'company_enrichment', {
@@ -278,6 +204,8 @@ async function main() {
         dryRun,
         checked,
         enriched,
+        failed,
+        discoveredBoards,
         skippedNoDomain,
         pausedQuota,
         checkpointStatus: cp.status,

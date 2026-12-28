@@ -22,6 +22,7 @@ import {
   type VerifiedCatalogJob,
 } from '../ingestion/leadResolver.js';
 import { boards } from '../ingestion/urlVerifier.js';
+import { discoverCompanyIntelligence, needsCompanyIntelligence } from './companyIntelligence.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../ingestion/adapters/ats.js';
 
 const boardsByNormName = new Map<string, Array<{ type: SupportedAtsType; slug: string; name: string }>>();
@@ -221,6 +222,7 @@ export async function enrichJobsWithFreeUrlDiscovery(
 }
 import {
   recordFirestoreScanRun,
+  getFirestoreCompanyById,
   upsertCompaniesIncremental,
   upsertJobsIncremental,
   type CatalogWriteAdapter,
@@ -458,6 +460,22 @@ export async function persistJobsToFirestorePrimary(
     options?.existingIdByFingerprint,
     options?.existingCompanyIdBySlug,
   );
+  // Fresh companies are eligible immediately; bound network work in the live ingestion
+  // path and leave the remainder for the recurring full-company sweep.
+  if (!options?.adapter && isFirestoreConfigured()) {
+    const maxInline = Math.max(0, Math.min(8, Number(process.env.COMPANY_INLINE_ENRICH_LIMIT ?? 2) || 0));
+    let attempted = 0;
+    for (const company of mapped.companies) {
+      if (attempted >= maxInline || firestoreQuota.snapshot().throttled) break;
+      const stored = await getFirestoreCompanyById(company.id).catch(() => null);
+      const base = stored ?? company;
+      if (!needsCompanyIntelligence(base)) continue;
+      attempted++;
+      const { patch } = await discoverCompanyIntelligence(base);
+      Object.assign(company, patch);
+      company.content_hash = computeContentHash(company as unknown as Record<string, unknown>);
+    }
+  }
   const companies = await upsertCompaniesIncremental(mapped.companies, options?.adapter);
   const jobsRes = await upsertJobsIncremental(mapped.jobs, options?.adapter);
   return {
