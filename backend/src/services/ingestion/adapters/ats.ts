@@ -181,20 +181,55 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
   });
 }
 
+// Tenant-specific cooldown cache and resumable pagination cursors for Workday
+const workdayCooldowns = new Map<string, number>();
+const workdayCursors = new Map<string, number>();
+const WORKDAY_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function getWorkdayTenantCooldownUntil(identifier: string): number | null {
+  const until = workdayCooldowns.get(identifier);
+  if (!until) return null;
+  if (Date.now() >= until) {
+    workdayCooldowns.delete(identifier);
+    return null;
+  }
+  return until;
+}
+
+export function getWorkdayTenantCursor(identifier: string): number {
+  return workdayCursors.get(identifier) ?? 0;
+}
+
+export interface WorkdayScanResult {
+  jobs: RawJobCandidate[];
+  nextPage: number;
+  complete: boolean;
+  rateLimited: boolean;
+}
+
 // identifier format: "company:wd1:site" e.g. "nvidia:wd5:NVIDIAExternalCareerSite"
-export async function fetchWorkdayBoard(
+export async function fetchWorkdayBoardResumable(
   identifier: string,
   companyName?: string,
-  opts?: { maxPages?: number; maxDurationMs?: number },
-): Promise<RawJobCandidate[]> {
+  opts?: { maxPages?: number; maxDurationMs?: number; startPage?: number },
+): Promise<WorkdayScanResult> {
   const [company, wd, site] = identifier.split(':');
-  if (!company || !wd || !site) return [];
+  if (!company || !wd || !site) return { jobs: [], nextPage: 0, complete: true, rateLimited: false };
+
+  if (getWorkdayTenantCooldownUntil(identifier)) {
+    return { jobs: [], nextPage: getWorkdayTenantCursor(identifier), complete: false, rateLimited: true };
+  }
+
   const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
   const collected: RawJobCandidate[] = [];
   const pageSize = 20;
-  const maxPages = opts?.maxPages ?? 50; // bounded per-board cap (up to 1,000 postings/run)
+  const maxPages = opts?.maxPages ?? 50; // bounded per-run chunk (resumes via cursor on next cycle)
   const maxDurationMs = opts?.maxDurationMs ?? 45_000; // hard wall-clock budget per tenant
+  const startPage = opts?.startPage ?? getWorkdayTenantCursor(identifier);
   const startedAt = Date.now();
+  let nextPage = startPage;
+  let complete = false;
+  let rateLimited = false;
 
   async function postWorkdayPage(offset: number): Promise<{ total?: number; jobPostings?: Array<Record<string, unknown>> } | null> {
     const maxRetries = 2;
@@ -218,7 +253,12 @@ export async function fetchWorkdayBoard(
           await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
-        // Exhausted retries on a rate-limited tenant: preserve already collected rows instead of failing the board
+        rateLimited = true;
+        const retryAfter = Number(res.headers.get('retry-after'));
+        const cooldownMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(60 * 60 * 1000, retryAfter * 1000)
+          : WORKDAY_COOLDOWN_MS;
+        workdayCooldowns.set(identifier, Date.now() + cooldownMs);
         if (collected.length > 0) return null;
       }
       throw new Error(`HTTP ${res.status} fetching ${endpoint}`);
@@ -226,14 +266,18 @@ export async function fetchWorkdayBoard(
     return null;
   }
 
-  for (let page = 0; page < maxPages; page++) {
+  for (let i = 0; i < maxPages; i++) {
     if (Date.now() - startedAt >= maxDurationMs) break;
-    if (page > 0) await new Promise((r) => setTimeout(r, 150));
+    if (i > 0) await new Promise((r) => setTimeout(r, 150));
+    const page = startPage + i;
     const offset = page * pageSize;
     const data = await postWorkdayPage(offset);
     if (!data) break;
     const batch = data.jobPostings ?? [];
-    if (!batch.length) break;
+    if (!batch.length) {
+      complete = true;
+      break;
+    }
     for (const j of batch) {
       const externalPath = typeof j.externalPath === 'string' ? j.externalPath : '';
       collected.push({
@@ -247,10 +291,30 @@ export async function fetchWorkdayBoard(
         companyCareersUrl: `https://${company}.${wd}.myworkdayjobs.com/${site}`,
       });
     }
-    if (batch.length < pageSize) break;
-    if (typeof data.total === 'number' && collected.length >= data.total) break;
+    nextPage = page + 1;
+    if (batch.length < pageSize) {
+      complete = true;
+      break;
+    }
+    if (typeof data.total === 'number' && offset + batch.length >= data.total) {
+      complete = true;
+      break;
+    }
   }
-  return collected;
+
+  if (complete) workdayCursors.delete(identifier);
+  else workdayCursors.set(identifier, nextPage);
+
+  return { jobs: collected, nextPage: complete ? 0 : nextPage, complete, rateLimited };
+}
+
+export async function fetchWorkdayBoard(
+  identifier: string,
+  companyName?: string,
+  opts?: { maxPages?: number; maxDurationMs?: number },
+): Promise<RawJobCandidate[]> {
+  const res = await fetchWorkdayBoardResumable(identifier, companyName, opts);
+  return res.jobs;
 }
 
 export async function fetchRecruiteeBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
