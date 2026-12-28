@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
 import {
@@ -16,8 +18,41 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
 }
 
 const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-const BATCH_LIMIT = Math.min(300, Math.max(10, Number(process.env.BATCH_LIMIT || 150)));
-const CONCURRENCY = 4;
+const CHECKPOINT_PATH = path.resolve(process.env.CHECKPOINT_PATH || '.enrich-checkpoint.json');
+const PAGE_SIZE = 500;
+const CONCURRENCY = Math.min(6, Math.max(1, Number(process.env.CONCURRENCY || 4)));
+const MAX_COMPANIES = Number(process.env.BATCH_LIMIT || 0); // 0 = process ALL remaining companies
+
+interface Checkpoint {
+  processedIds: string[];
+  updatedAt: string;
+  stats: {
+    checked: number;
+    websitesDiscovered: number;
+    authenticLogos: number;
+    verifiedFavicons: number;
+  };
+}
+
+function loadCheckpoint(): Checkpoint {
+  try {
+    if (existsSync(CHECKPOINT_PATH)) {
+      return JSON.parse(readFileSync(CHECKPOINT_PATH, 'utf8')) as Checkpoint;
+    }
+  } catch {
+    // Ignore corrupt checkpoint and start fresh
+  }
+  return {
+    processedIds: [],
+    updatedAt: new Date().toISOString(),
+    stats: { checked: 0, websitesDiscovered: 0, authenticLogos: 0, verifiedFavicons: 0 },
+  };
+}
+
+function saveCheckpoint(cp: Checkpoint): void {
+  cp.updatedAt = new Date().toISOString();
+  writeFileSync(CHECKPOINT_PATH, JSON.stringify(cp, null, 2));
+}
 
 async function verifyRasterImage(url: string): Promise<boolean> {
   try {
@@ -35,134 +70,142 @@ async function verifyRasterImage(url: string): Promise<boolean> {
   }
 }
 
-async function resolveLogoFromVerifiedWebsite(websiteUrl: string): Promise<string | null> {
+async function resolveVerifiedLogo(
+  websiteUrl: string,
+): Promise<{ url: string; kind: 'authentic' | 'favicon' } | null> {
   const domain = extractVerifiedDomain(websiteUrl);
   if (!domain || isSharedNonEmployerHost(domain)) return null;
+
+  // Prefer official favicon only after confirming HTTP 200 image/* non-SVG
   const fav = `https://www.google.com/s2/favicons?sz=128&domain=${encodeURIComponent(domain)}`;
   if (isRasterLogoUrl(fav) && (await verifyRasterImage(fav))) {
-    return fav;
+    return { url: fav, kind: 'favicon' };
   }
   return null;
 }
 
-async function lookupWikidataOfficialWebsite(companyName: string): Promise<string | null> {
-  const clean = companyName.replace(/['"\\]/g, ' ').replace(/\s+/g, ' ').trim();
-  if (clean.length < 3 || clean.length > 60) return null;
-  const sparql = `SELECT ?website WHERE { ?org rdfs:label "${clean}"@en ; wdt:P31/wdt:P279* wd:Q4830453 ; wdt:P856 ?website . } LIMIT 1`;
-  try {
-    const res = await fetch(
-      `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
-      {
-        headers: {
-          'User-Agent': 'MatchVerse/1.0 (+https://matchverse-ai-android.onrender.com)',
-          Accept: 'application/sparql-results+json',
-        },
-        signal: AbortSignal.timeout(6000),
-      },
-    );
-    if (!res.ok) return null;
-    const json = (await res.json()) as { results?: { bindings?: { website?: { value?: string } }[] } };
-    const uri = json?.results?.bindings?.[0]?.website?.value;
-    if (!uri || !/^https:\/\//i.test(uri)) return null;
-    const domain = extractVerifiedDomain(uri);
-    if (!domain || isSharedNonEmployerHost(domain)) return null;
-    return uri;
-  } catch {
-    return null;
+/**
+ * Derive verified employer website strictly from company's own non-aggregator job apply_urls.
+ * Never guesses domains from company names or slugs.
+ */
+async function discoverDomainFromJobs(companyId: string): Promise<string | null> {
+  const { data } = await sb
+    .from('jobs')
+    .select('apply_url')
+    .eq('company_id', companyId)
+    .eq('status', 'published')
+    .limit(5);
+  for (const row of data ?? []) {
+    const domain = extractVerifiedDomain(typeof row.apply_url === 'string' ? row.apply_url : null);
+    if (domain && !isSharedNonEmployerHost(domain)) {
+      return `https://${domain}`;
+    }
   }
+  return null;
 }
 
 async function main() {
-  const { count: totalCompanies } = await sb.from('companies').select('id', { count: 'exact', head: true });
-  const { count: beforeLogos } = await sb
-    .from('companies')
-    .select('id', { count: 'exact', head: true })
-    .not('logo_url', 'is', null);
-  const { count: beforeWebsites } = await sb
-    .from('companies')
-    .select('id', { count: 'exact', head: true })
-    .not('website', 'is', null);
+  const cp = loadCheckpoint();
+  const seen = new Set(cp.processedIds);
 
-  console.log('BASELINE:', { totalCompanies, beforeLogos, beforeWebsites });
+  const [{ count: totalCompanies }, { count: beforeLogos }, { count: beforeWebsites }] = await Promise.all([
+    sb.from('companies').select('id', { count: 'exact', head: true }),
+    sb.from('companies').select('id', { count: 'exact', head: true }).not('logo_url', 'is', null),
+    sb.from('companies').select('id', { count: 'exact', head: true }).not('website', 'is', null),
+  ]);
 
-  const { data: missing } = await sb
-    .from('companies')
-    .select('id, name, slug, website, logo_url')
-    .is('logo_url', null)
-    .limit(500);
-
-  const { data: devJobs } = await sb
-    .from('jobs')
-    .select('company_id')
-    .eq('status', 'published')
-    .eq('source_id', 'devsunite')
-    .limit(600);
-  const devCompanyIds = new Set((devJobs ?? []).map((j) => j.company_id).filter(Boolean));
-
-  const candidates = (missing ?? [])
-    .sort(
-      (a, b) =>
-        Number(Boolean(b.website)) - Number(Boolean(a.website)) ||
-        Number(devCompanyIds.has(b.id)) - Number(devCompanyIds.has(a.id)),
-    )
-    .slice(0, BATCH_LIMIT);
-
-  console.log(
-    `Processing ${candidates.length} companies (with website: ${candidates.filter((c) => Boolean(c.website)).length}, DevsUnite overlap: ${candidates.filter((c) => devCompanyIds.has(c.id)).length})`,
-  );
+  console.log('BASELINE:', {
+    totalCompanies,
+    beforeLogos,
+    beforeWebsites,
+    alreadyCheckpointed: seen.size,
+  });
 
   const t0 = Date.now();
-  let enrichedWebsites = 0;
-  let enrichedLogos = 0;
-  const samples: Array<{ name: string; website?: string; logo_url?: string }> = [];
+  let runChecked = 0;
+  let runWebsites = 0;
+  let runFavicons = 0;
+  let runAuthentic = 0;
+  let stop = false;
 
-  for (let i = 0; i < candidates.length; i += CONCURRENCY) {
-    const batch = candidates.slice(i, i + CONCURRENCY);
-    await Promise.all(
-      batch.map(async (c) => {
-        let website = c.website && extractVerifiedDomain(c.website) ? String(c.website) : null;
-        let websiteDiscovered = false;
+  for (let offset = 0; !stop; offset += PAGE_SIZE) {
+    const { data, error } = await sb
+      .from('companies')
+      .select('id, name, website, logo_url')
+      .order('id', { ascending: true })
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) throw error;
+    if (!data?.length) break;
 
-        if (!website) {
-          const found = await lookupWikidataOfficialWebsite(String(c.name));
-          if (found) {
-            website = found;
-            websiteDiscovered = true;
+    const pending = data.filter((c) => !seen.has(String(c.id)) && (!c.logo_url || !c.website));
+    for (let i = 0; i < pending.length; i += CONCURRENCY) {
+      if (MAX_COMPANIES > 0 && runChecked >= MAX_COMPANIES) {
+        stop = true;
+        break;
+      }
+      const batch = pending.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        batch.map(async (c) => {
+          const id = String(c.id);
+          let website = c.website && extractVerifiedDomain(String(c.website)) ? String(c.website) : null;
+          const patch: { website?: string; logo_url?: string } = {};
+
+          if (!website) {
+            const fromJobs = await discoverDomainFromJobs(id);
+            if (fromJobs) {
+              website = fromJobs;
+              patch.website = fromJobs;
+            }
           }
-        }
 
-        const patch: { website?: string; logo_url?: string } = {};
-        if (websiteDiscovered && website) patch.website = website;
-        if (website) {
-          const logoUrl = await resolveLogoFromVerifiedWebsite(website);
-          if (logoUrl) patch.logo_url = logoUrl;
-        }
-
-        if (Object.keys(patch).length > 0) {
-          const { error } = await sb.from('companies').update(patch).eq('id', c.id);
-          if (!error) {
-            if (patch.website) enrichedWebsites++;
-            if (patch.logo_url) enrichedLogos++;
-            if (samples.length < 15) samples.push({ name: String(c.name), ...patch });
+          if (!c.logo_url && website) {
+            const logo = await resolveVerifiedLogo(website);
+            if (logo) {
+              patch.logo_url = logo.url;
+              if (logo.kind === 'authentic') runAuthentic++;
+              else runFavicons++;
+            }
           }
-        }
-      }),
-    );
-    await new Promise((r) => setTimeout(r, 200));
+
+          if (Object.keys(patch).length > 0) {
+            const { error: uErr } = await sb.from('companies').update(patch).eq('id', id);
+            if (!uErr && patch.website) runWebsites++;
+          }
+
+          seen.add(id);
+          cp.processedIds.push(id);
+          runChecked++;
+        }),
+      );
+      if (runChecked % 50 === 0) saveCheckpoint(cp);
+    }
+
+    if (data.length < PAGE_SIZE) break;
   }
 
-  const { count: afterLogos } = await sb
-    .from('companies')
-    .select('id', { count: 'exact', head: true })
-    .not('logo_url', 'is', null);
-  const { count: afterWebsites } = await sb
-    .from('companies')
-    .select('id', { count: 'exact', head: true })
-    .not('website', 'is', null);
+  cp.stats.checked += runChecked;
+  cp.stats.websitesDiscovered += runWebsites;
+  cp.stats.authenticLogos += runAuthentic;
+  cp.stats.verifiedFavicons += runFavicons;
+  saveCheckpoint(cp);
+
+  const [{ count: afterLogos }, { count: afterWebsites }] = await Promise.all([
+    sb.from('companies').select('id', { count: 'exact', head: true }).not('logo_url', 'is', null),
+    sb.from('companies').select('id', { count: 'exact', head: true }).not('website', 'is', null),
+  ]);
 
   console.log(`DONE in ${Math.round((Date.now() - t0) / 1000)}s`);
-  console.log('AFTER:', { enrichedWebsites, enrichedLogos, afterLogos, afterWebsites });
-  console.log('SAMPLES:', JSON.stringify(samples, null, 2));
+  console.log('SUMMARY:', {
+    totalCompanies,
+    runChecked,
+    runWebsites,
+    runAuthentic,
+    runFavicons,
+    beforeLogos,
+    afterLogos,
+    beforeWebsites,
+    afterWebsites,
+  });
 }
 
 main().catch((err) => {
