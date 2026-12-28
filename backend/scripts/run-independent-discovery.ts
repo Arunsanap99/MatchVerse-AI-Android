@@ -5,7 +5,7 @@
  * domains/careers pages, active vacancies, and logos strictly from permitted
  * public APIs and saves durable checkpointed artifacts for incremental sync.
  */
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { boards } from '../src/services/ingestion/urlVerifier.js';
 import {
@@ -312,7 +312,27 @@ async function main() {
 
   queue.flush();
 
-  const totalVacanciesDiscovered = discovered.reduce((sum, d) => sum + d.activeVacancies, 0);
+  // Merge cumulatively with prior persisted discovery report (durable beyond 30-day CI artifacts)
+  const mergedMap = new Map<string, DiscoveredEmployer>();
+  if (existsSync(OUTPUT_PATH)) {
+    try {
+      const prev = JSON.parse(readFileSync(OUTPUT_PATH, 'utf8')) as { discoveredBoards?: DiscoveredEmployer[] };
+      for (const b of prev.discoveredBoards ?? []) {
+        const k = `${b.atsType}:${b.slug.toLowerCase()}`;
+        if (!existingBoards.has(k)) mergedMap.set(k, b);
+      }
+    } catch {
+      // Ignore corrupt prior file
+    }
+  }
+  const previousCount = mergedMap.size;
+  for (const b of discovered) {
+    const k = `${b.atsType}:${b.slug.toLowerCase()}`;
+    if (!existingBoards.has(k)) mergedMap.set(k, b);
+  }
+  const cumulativeBoards = Array.from(mergedMap.values());
+  const totalVacanciesDiscovered = cumulativeBoards.reduce((sum, d) => sum + d.activeVacancies, 0);
+  const runNewVacancies = discovered.reduce((sum, d) => sum + d.activeVacancies, 0);
   const report = {
     generatedAt: new Date().toISOString(),
     existingRegistryBoards: boards.length,
@@ -321,10 +341,13 @@ async function main() {
     candidatesProbed: list.length,
     cacheHits,
     totalAtsProbeRequests: totalRequests,
-    newlyDiscoveredBoardsCount: discovered.length,
+    previousCumulativeBoards: previousCount,
+    newlyDiscoveredThisRun: discovered.length,
+    newlyDiscoveredVacanciesThisRun: runNewVacancies,
+    newlyDiscoveredBoardsCount: cumulativeBoards.length,
     newlyDiscoveredActiveVacancies: totalVacanciesDiscovered,
     elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
-    discoveredBoards: discovered,
+    discoveredBoards: cumulativeBoards,
     queueStats: queue.stats(),
   };
 
