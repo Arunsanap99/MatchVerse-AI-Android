@@ -401,6 +401,7 @@ async function main() {
         await updateFirestoreDoc('jobs', doc.id, {
           apply_url: dest.selectedUrl,
           apply_url_kind: 'direct',
+          status: 'published',
           job_details_url: j.job_details_url ?? j.apply_url,
           updated_at: new Date().toISOString(),
         });

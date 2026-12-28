@@ -541,6 +541,7 @@ test('mapNormalizedJobsToFirestore upgrades embedded direct URLs and disables Ap
 
   const unresolved = mapped.jobs.find((j) => j.fingerprint === 'fp-unresolved-1')!;
   assert.equal(unresolved.apply_url_kind, 'unavailable');
+  assert.equal(unresolved.status, 'draft');
   assert.equal(unresolved.job_details_url, 'https://himalayas.app/companies/acme/jobs/swe-unresolved');
 });
 

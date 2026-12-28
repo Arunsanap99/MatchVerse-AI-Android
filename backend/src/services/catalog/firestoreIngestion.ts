@@ -386,6 +386,11 @@ export function mapNormalizedJobsToFirestore(
       }
     }
 
+    // Keep unresolved jobs (no official, ATS, vacancy page, or exact LinkedIn URL) as 'draft'
+    // so they are excluded from public 'published' listings while staying queued for automatic resolution
+    // and preserving any existing user references.
+    const resolvedStatus: 'published' | 'draft' = resolvedKind === 'unavailable' ? 'draft' : 'published';
+
     const jobId = existingIdByFingerprint?.get(job.fingerprint) ?? deterministicUuidLikeId(`job:${job.fingerprint}`);
     const fsJob = normalizeSupabaseJobToFirestore({
       id: jobId,
@@ -409,7 +414,7 @@ export function mapNormalizedJobsToFirestore(
       source_id: job.sourceId,
       sources: job.sources,
       skills: job.skills,
-      status: 'published',
+      status: resolvedStatus,
       posted_at: job.postedAt,
       expires_at: job.expiresAt,
       last_seen_at: job.lastSeenAt,
