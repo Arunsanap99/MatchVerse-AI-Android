@@ -300,6 +300,7 @@ function AIJobMatchesScreen() {
                       accessibilityRole="button"
                       accessibilityLabel={`${target.label} to ${job.title}`}
                       style={styles.applyBtn}
+                      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                       onPress={() => {
                         router.push(('/apply/' + job.id) as import('expo-router').Href);
                       }}

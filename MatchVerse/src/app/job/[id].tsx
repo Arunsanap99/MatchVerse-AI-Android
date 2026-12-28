@@ -408,7 +408,7 @@ export default function JobDetailScreen() {
         )}
 
         {tab==='Overview'&&canApply&&applyTarget?.url&&(()=>{
-          const origSrcUrl = job.sources.find((s) => typeof s?.applyUrl === 'string' && s.applyUrl.startsWith('https://') && s.applyUrl !== applyTarget.url)?.applyUrl || (applyTarget.jobDetailsUrl && applyTarget.jobDetailsUrl !== applyTarget.url ? applyTarget.jobDetailsUrl : null);
+          const origSrcUrl = job.sources.find((s) => typeof s?.applyUrl === 'string' && /^https:\/\//i.test(s.applyUrl) && s.applyUrl !== applyTarget.url)?.applyUrl || null;
           return (
             <View style={{ gap: 8 }}>
               <Pressable style={ui.box} onPress={handleOpenApply}>

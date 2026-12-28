@@ -196,6 +196,7 @@ export default function Jobs() {
                     void openDirectApply(j);
                   }}
                   style={cardStyles.applyBtn}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 >
                   <Text style={cardStyles.applyText}>{target.label}</Text>
                 </Pressable>

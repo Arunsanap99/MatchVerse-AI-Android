@@ -193,6 +193,7 @@ export default function SavedJobsScreen() {
                   <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>
                   {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})&&target.kind!=='unavailable'?(<Pressable
                     onPress={() => router.push(('/apply/' + job.id) as never)}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                     style={{
                       minHeight: 36,
                       paddingHorizontal: 16,

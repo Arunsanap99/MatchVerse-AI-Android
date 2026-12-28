@@ -112,14 +112,32 @@ export default function Home() {
         {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
         {target.kind !== 'unavailable' && (
-          <Text style={{ fontSize: 11, color: '#2563EB', fontWeight: '600' }}>
-            {target.label}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+            <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${target.label} to ${j.title}`}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              onPress={(e) => {
+                e.stopPropagation?.();
+                go('/apply/' + j.id);
+              }}
+              style={{
+                backgroundColor: '#2563EB',
+                minHeight: 36,
+                paddingHorizontal: 16,
+                borderRadius: 7,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ fontSize: 13.5, color: '#FFFFFF', fontWeight: '600', letterSpacing: -0.1 }}>
+                {target.label}
+              </Text>
+            </Pressable>
+          </View>
         )}
       </View>
-      <Text style={ui.link}>
-        {j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
-      </Text>
     </Pressable>
     );
   };
