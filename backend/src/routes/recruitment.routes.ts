@@ -108,13 +108,15 @@ recruitmentRouter.get('/overview', async (_req, res) => {
   if (!overviewInflight) {
     const supabase = getSupabasePublicClient();
     const countsClient = getSupabaseAdminClient() ?? supabase;
-    const nowIso = new Date().toISOString();
     overviewInflight = Promise.all([
       supabase
         .from('jobs')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'published')
-        .or(`expires_at.is.null,expires_at.gt.${nowIso}`),
+        .select('id', { count: 'estimated', head: true })
+        .eq('status', 'published'),
+      supabase
+        .from('jobs')
+        .select('id', { count: 'estimated', head: true })
+        .eq('status', 'expired'),
       supabase.from('companies').select('id', { count: 'exact', head: true }),
       countsClient.from('job_sources').select('id', { count: 'exact', head: true }).eq('enabled', true),
       countsClient
@@ -125,12 +127,19 @@ recruitmentRouter.get('/overview', async (_req, res) => {
         .limit(1)
         .maybeSingle(),
     ])
-      .then(([jobsRes, companiesRes, sourcesRes, lastScanRes]) => {
+      .then(([jobsRes, expiredRes, companiesRes, sourcesRes, lastScanRes]) => {
+        if (jobsRes.error) throw jobsRes.error;
+        if (companiesRes.error) throw companiesRes.error;
+        const activeJobs = jobsRes.count ?? overviewCache?.value.totalJobs ?? null;
+        if (activeJobs === null) throw new Error('JOBS_COUNT_UNAVAILABLE');
         const payload = {
-          totalJobs: jobsRes.count ?? 0,
-          totalCompanies: companiesRes.count ?? 0,
-          totalSources: sourcesRes.count ?? 0,
-          lastScanAt: lastScanRes.data?.finished_at ?? null,
+          totalJobs: activeJobs,
+          activeJobs,
+          expiredJobs: expiredRes.error ? (overviewCache?.value.expiredJobs ?? null) : (expiredRes.count ?? 0),
+          totalCompanies: companiesRes.count ?? (overviewCache?.value.totalCompanies ?? 0),
+          totalSources: sourcesRes.count ?? (overviewCache?.value.totalSources ?? 0),
+          countBasis: 'estimated',
+          lastScanAt: lastScanRes.data?.finished_at ?? (overviewCache?.value.lastScanAt ?? null),
         };
         overviewCache = { value: payload, expiresAt: Date.now() + OVERVIEW_TTL_MS };
         return payload;
