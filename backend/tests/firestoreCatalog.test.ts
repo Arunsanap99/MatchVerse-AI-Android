@@ -19,6 +19,11 @@ import {
   MAX_DESCRIPTION_CHARS,
   normalizeSupabaseJobToFirestore,
 } from '../src/services/catalog/catalogSchema.js';
+import {
+  getIngestionProviderMode,
+  persistJobsToFirestorePrimary,
+} from '../src/services/catalog/firestoreIngestion.js';
+import type { NormalizedJob } from '../src/services/ingestion/types.js';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
   return normalizeSupabaseJobToFirestore({
@@ -198,4 +203,98 @@ test('Simulated quota restriction queues pending jobs durably and recovers on re
   assert.equal(recovered.quotaBlocked, false);
   assert.equal(recovered.inserted, 2);
   assert.equal(store.size, 2);
+});
+
+test('Migration skipIfNewer never overwrites newer live-scraped Firestore records', async () => {
+  const store = new Map<string, { content_hash: string; updated_at: string }>();
+  const writes: string[] = [];
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes() {
+      return new Map();
+    },
+    async batchGetMeta(_col, ids) {
+      const m = new Map<string, { content_hash?: string; updated_at?: string }>();
+      for (const id of ids) {
+        const entry = store.get(id);
+        if (entry) m.set(id, entry);
+      }
+      return m;
+    },
+    async commit(ops) {
+      for (const op of ops) {
+        writes.push(op.id);
+        store.set(op.id, {
+          content_hash: String(op.data?.content_hash ?? ''),
+          updated_at: String(op.data?.updated_at ?? ''),
+        });
+      }
+      return ops.length;
+    },
+  };
+
+  // Seed a newer Firestore doc (Dec 29)
+  const newerJob = makeJob({
+    salary_text: '₹90,000/month',
+    updated_at: '2026-12-29T10:00:00.000Z',
+  });
+  store.set(newerJob.id, { content_hash: newerJob.content_hash, updated_at: newerJob.updated_at });
+
+  // Attempt migration with older Supabase doc (Dec 20)
+  const olderJob = makeJob({
+    salary_text: '₹40,000/month',
+    updated_at: '2026-12-20T10:00:00.000Z',
+  });
+  const res = await upsertJobsIncremental([olderJob], adapter, { skipIfNewer: true });
+  assert.equal(res.inserted, 0);
+  assert.equal(res.updated, 0);
+  assert.equal(res.skippedUnchanged, 1);
+  assert.equal(writes.length, 0);
+});
+
+test('Firebase-primary ingestion works independently when Supabase is unavailable', async () => {
+  const prevProvider = process.env.JOB_INGESTION_PROVIDER;
+  process.env.JOB_INGESTION_PROVIDER = 'firebase';
+  assert.equal(getIngestionProviderMode(), 'firebase');
+
+  const writtenDocs = new Map<string, Record<string, unknown>>();
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes() {
+      return new Map();
+    },
+    async commit(ops) {
+      for (const op of ops) writtenDocs.set(`${op.collection}/${op.id}`, op.data ?? {});
+      return ops.length;
+    },
+  };
+
+  const sample: NormalizedJob = {
+    sourceId: 'ashby',
+    externalId: 'supabase:abc-123',
+    companyName: 'Supabase',
+    title: 'Backend Engineer',
+    location: 'Remote',
+    country: null,
+    remote: true,
+    employmentType: 'Full-time',
+    experienceLevel: null,
+    salaryText: '$160,000',
+    descriptionText: 'Build postgres & realtime tools.',
+    applyUrl: 'https://jobs.ashbyhq.com/supabase/12345678-1234-1234-1234-1234567890ab',
+    skills: ['TypeScript', 'PostgreSQL'],
+    postedAt: '2026-12-29T00:00:00.000Z',
+    expiresAt: null,
+    lastSeenAt: '2026-12-29T01:00:00.000Z',
+    fingerprint: 'fp-supabase-eng-1',
+    canonicalKey: 'ck-supabase-eng-1',
+    sources: [{ sourceId: 'ashby', externalId: 'supabase:abc-123', applyUrl: 'https://jobs.ashbyhq.com/supabase/12345678-1234-1234-1234-1234567890ab' }],
+  };
+
+  // Persist with ZERO Supabase client calls
+  const result = await persistJobsToFirestorePrimary([sample], { adapter });
+  assert.equal(result.companies.inserted, 1);
+  assert.equal(result.jobs.inserted, 1);
+  assert.equal(writtenDocs.size, 2);
+
+  if (prevProvider === undefined) delete process.env.JOB_INGESTION_PROVIDER;
+  else process.env.JOB_INGESTION_PROVIDER = prevProvider;
 });

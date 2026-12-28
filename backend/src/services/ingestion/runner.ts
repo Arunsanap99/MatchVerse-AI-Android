@@ -44,11 +44,13 @@ import {
 } from './adapters/expandedAts.js';
 import { deduplicateJobs } from './dedup.js';
 import {
+  persistJobsToFirestorePrimary,
+  shouldWriteToFirestoreIngestion,
+} from '../catalog/firestoreIngestion.js';
+import {
   recordFirestoreScanRun,
   shouldUseFirestoreForCatalog,
-  upsertJobsIncremental,
 } from '../catalog/catalogProvider.js';
-import { normalizeSupabaseJobToFirestore } from '../catalog/catalogSchema.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
@@ -662,18 +664,37 @@ export async function persistJobs(
       const rows = data ?? [];
       inserted += rows.filter(r => r.status === 'published').length;
       skipped += rows.filter(r => r.status !== 'published').length;
-      if (shouldUseFirestoreForCatalog() && rows.length > 0) {
+      if ((shouldUseFirestoreForCatalog() || shouldWriteToFirestoreIngestion()) && rows.length > 0) {
         const byFp = new Map(chunk.map((c) => [String(c.fingerprint), c]));
-        const fbJobs = rows
-          .filter(r => r.status === 'published')
-          .map((r) => {
-            const src = byFp.get(String(r.fingerprint));
-            if (!src) return null;
-            return normalizeSupabaseJobToFirestore({ ...src, id: String(r.id) });
-          })
-          .filter((x): x is NonNullable<typeof x> => x !== null);
-        if (fbJobs.length) {
-          void upsertJobsIncremental(fbJobs).catch(() => {});
+        const idByFp = new Map<string, string>();
+        for (const r of rows) {
+          if (r.status === 'published') idByFp.set(String(r.fingerprint), String(r.id));
+        }
+        const rawJobs = Array.from(idByFp.keys())
+          .map((fp) => byFp.get(fp))
+          .filter((x): x is Record<string, unknown> => Boolean(x))
+          .map((src) => ({
+            sourceId: String(src.source_id ?? 'unknown'),
+            companyName: String(src.company_name ?? ''),
+            title: String(src.title ?? ''),
+            location: typeof src.location === 'string' ? src.location : null,
+            country: typeof src.country === 'string' ? src.country : null,
+            remote: Boolean(src.remote),
+            employmentType: typeof src.employment_type === 'string' ? src.employment_type : null,
+            experienceLevel: typeof src.experience_level === 'string' ? src.experience_level : null,
+            salaryText: typeof src.salary_text === 'string' ? src.salary_text : null,
+            descriptionText: typeof src.description_text === 'string' ? src.description_text : null,
+            applyUrl: String(src.apply_url ?? ''),
+            skills: Array.isArray(src.skills) ? src.skills.map(String) : [],
+            postedAt: typeof src.posted_at === 'string' ? src.posted_at : null,
+            expiresAt: typeof src.expires_at === 'string' ? src.expires_at : null,
+            lastSeenAt: String(src.last_seen_at ?? new Date().toISOString()),
+            fingerprint: String(src.fingerprint),
+            canonicalKey: String(src.canonical_key ?? src.fingerprint),
+            sources: Array.isArray(src.sources) ? (src.sources as NormalizedJob['sources']) : [],
+          })) as NormalizedJob[];
+        if (rawJobs.length) {
+          void persistJobsToFirestorePrimary(rawJobs, { existingIdByFingerprint: idByFp }).catch(() => {});
         }
       }
       const intelRows = rows.map((r) => {

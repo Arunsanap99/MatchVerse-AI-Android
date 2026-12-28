@@ -55,6 +55,12 @@ services:
         sync: false
       - key: JOB_CATALOG_PROVIDER
         value: supabase
+      - key: JOB_INGESTION_PROVIDER
+        value: firebase
+      - key: SUPABASE_TRANSITION_SYNC
+        value: "true"
+      - key: FIRESTORE_INGESTION_RESERVED_WRITES
+        value: "1500"
       - key: FIREBASE_PROJECT_ID
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON

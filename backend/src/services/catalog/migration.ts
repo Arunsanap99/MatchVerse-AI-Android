@@ -83,7 +83,13 @@ export async function runSupabaseToFirestoreMigration(options: MigrationOptions 
 
   const dryRun = Boolean(options.dryRun);
   const pageSize = Math.min(400, Math.max(25, options.pageSize ?? 200));
-  const maxWrites = Math.max(0, options.maxWrites ?? firestoreQuota.snapshot().writeLimit);
+  // Reserve headroom for fresh live ingestion within the shared Spark daily write budget.
+  const reservedForIngestion = Math.max(
+    0,
+    Number.parseInt((process.env.FIRESTORE_INGESTION_RESERVED_WRITES ?? '1500').trim(), 10) || 0,
+  );
+  const effectiveDefaultBudget = Math.max(0, firestoreQuota.snapshot().writeLimit - reservedForIngestion);
+  const maxWrites = Math.max(0, options.maxWrites ?? effectiveDefaultBudget);
   const target = options.target ?? 'all';
   const checkpointPath = options.checkpointPath ?? DEFAULT_CHECKPOINT_PATH;
   const cp = loadLocalCheckpoint(checkpointPath);
@@ -228,7 +234,7 @@ export async function runSupabaseToFirestoreMigration(options: MigrationOptions 
         cp.jobs.migrated += normalized.length;
         writesUsed += normalized.length;
       } else {
-        const res = await upsertJobsIncremental(normalized);
+        const res = await upsertJobsIncremental(normalized, undefined, { skipIfNewer: true });
         cp.jobs.migrated += res.inserted + res.updated;
         cp.jobs.skipped += res.skippedUnchanged;
         writesUsed += res.inserted + res.updated;

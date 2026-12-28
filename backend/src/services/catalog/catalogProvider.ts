@@ -428,6 +428,7 @@ export interface DiscoveryQueueItem {
 
 export interface CatalogWriteAdapter {
   batchGetHashes: (collection: string, ids: string[]) => Promise<Map<string, string>>;
+  batchGetMeta?: (collection: string, ids: string[]) => Promise<Map<string, { content_hash?: string; updated_at?: string }>>;
   commit: (ops: FirestoreWriteOp[]) => Promise<number>;
   enqueuePending?: (items: DiscoveryQueueItem[]) => Promise<void>;
 }
@@ -475,6 +476,18 @@ const defaultWriteAdapter: CatalogWriteAdapter = {
     }
     return out;
   },
+  async batchGetMeta(collection, ids) {
+    const docs = await batchGetFirestoreDocs<{ content_hash?: string; updated_at?: string }>(
+      collection,
+      ids,
+      ['content_hash', 'updated_at'],
+    );
+    const out = new Map<string, { content_hash?: string; updated_at?: string }>();
+    for (const [id, d] of docs) {
+      out.set(id, { content_hash: d.data.content_hash, updated_at: d.data.updated_at });
+    }
+    return out;
+  },
   commit: commitFirestoreWrites,
   async enqueuePending(items) {
     if (!items.length) return;
@@ -494,6 +507,7 @@ const defaultWriteAdapter: CatalogWriteAdapter = {
 export async function upsertJobsIncremental(
   jobs: FirestoreJobRecord[],
   adapter: CatalogWriteAdapter = defaultWriteAdapter,
+  options?: { skipIfNewer?: boolean },
 ): Promise<IncrementalSyncResult> {
   const result: IncrementalSyncResult = {
     inserted: 0,
@@ -513,16 +527,30 @@ export async function upsertJobsIncremental(
   const uniqueJobs = Array.from(deduped.values());
 
   try {
-    const existingHashes = await adapter.batchGetHashes(
-      'jobs',
-      uniqueJobs.map((j) => j.id),
-    );
+    const ids = uniqueJobs.map((j) => j.id);
+    const existingMeta =
+      options?.skipIfNewer && adapter.batchGetMeta
+        ? await adapter.batchGetMeta('jobs', ids)
+        : null;
+    const existingHashes = existingMeta
+      ? null
+      : await adapter.batchGetHashes('jobs', ids);
     const ops: FirestoreWriteOp[] = [];
     for (const job of uniqueJobs) {
-      const existingHash = existingHashes.get(job.id);
+      const meta = existingMeta?.get(job.id);
+      const existingHash = meta ? meta.content_hash : existingHashes?.get(job.id);
       if (existingHash && existingHash === job.content_hash) {
         result.skippedUnchanged++;
         continue;
+      }
+      // Prevent historical migration from overwriting newer live-scraped Firestore records
+      if (options?.skipIfNewer && meta?.updated_at && job.updated_at) {
+        const existingMs = Date.parse(meta.updated_at);
+        const incomingMs = Date.parse(job.updated_at);
+        if (!Number.isNaN(existingMs) && !Number.isNaN(incomingMs) && existingMs > incomingMs) {
+          result.skippedUnchanged++;
+          continue;
+        }
       }
       ops.push({
         type: 'set',

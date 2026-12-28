@@ -7,6 +7,7 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
 import { getCatalogProviderMode } from '../services/catalog/catalogProvider.js';
+import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
 import { isReleaseTokenConfigured } from './admin.routes.js';
 
 export const healthRouter = Router();
@@ -28,6 +29,7 @@ healthRouter.get('/', (_req, res) => {
     expandedAtsCount: EXPANDED_NEW_ATS_IDS.size,
     expiryWorker: getExpiryWorkerStatus(),
     catalogProvider: getCatalogProviderMode(),
+    ingestionProvider: getIngestionProviderMode(),
     firestoreConfigured: isFirestoreConfigured(),
     firestoreQuota: firestoreQuota.snapshot(),
     supabasePublicConfigured: env.hasSupabasePublic,
