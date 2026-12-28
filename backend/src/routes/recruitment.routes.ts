@@ -141,6 +141,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const workMode = typeof req.query.workMode === 'string' ? req.query.workMode.trim().toLowerCase() : '';
   const experience = typeof req.query.experience === 'string' ? req.query.experience.trim().toLowerCase() : '';
   const employmentType = typeof req.query.employmentType === 'string' ? req.query.employmentType.trim().slice(0, 40) : '';
+  const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
   const driveType = typeof req.query.driveType === 'string' ? req.query.driveType.trim().toLowerCase() : '';
   const skill = typeof req.query.skill === 'string' ? req.query.skill.trim().slice(0, 60) : '';
   const postedWithinDays = Number.parseInt(String(req.query.postedWithinDays ?? ''), 10);
@@ -161,7 +162,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
 
   const canCache = page <= 3 && !companyId;
   const cacheKey = canCache
-    ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, remote, page, limit })
+    ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, category, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, remote, page, limit })
     : '';
   if (canCache) {
     const hit = jobsListCache.get(cacheKey);
@@ -196,6 +197,15 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     if (remote !== undefined) query = query.eq('remote', remote);
     if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
     if (employmentType) query = query.ilike('employment_type', `%${escapeLike(employmentType)}%`);
+    if (category === 'non-tech' || category === 'nontech') {
+      query = query.or(
+        'skills.cs.{Non-Tech},title.ilike.%sales%,title.ilike.%marketing%,title.ilike.%human resource%,title.ilike.%recruiter%,title.ilike.%talent acquisition%,title.ilike.%finance%,title.ilike.%accountant%,title.ilike.%business development%,title.ilike.%operations%,title.ilike.%customer support%,title.ilike.%customer success%,title.ilike.%content writer%,title.ilike.%copywriter%,title.ilike.%supply chain%,title.ilike.%logistics%,title.ilike.%procurement%,title.ilike.%legal%,title.ilike.%compliance%,title.ilike.%hr %',
+      );
+    } else if (category === 'tech') {
+      query = query.or(
+        'skills.cs.{Tech},title.ilike.%software%,title.ilike.%developer%,title.ilike.%engineer%,title.ilike.%data %,title.ilike.%devops%,title.ilike.%cloud%,title.ilike.%security%,title.ilike.%frontend%,title.ilike.%backend%,title.ilike.%full stack%,title.ilike.%ai/ml%,title.ilike.%machine learning%,title.ilike.%qa %',
+      );
+    }
     if (experience === 'fresher') {
       query = query.or('title.ilike.%fresher%,title.ilike.%graduate%,title.ilike.%entry%,title.ilike.%junior%,experience_level.ilike.%entry%');
     } else if (experience === 'intern' || experience === 'internship') {

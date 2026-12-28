@@ -497,9 +497,11 @@ function DashboardView() {
                 </div>
               </div>
 
-              {hireDoor && (hireDoor.unavailable || hireDoor.authorized !== true) && (
+              {hireDoor && (hireDoor.unavailable || !hireDoor.credentialsConfigured) && (
                 <div className="banner banner-warn">
-                  HireDoor integration temporarily unavailable. Existing published jobs remain preserved.
+                  {hireDoor.unavailable
+                    ? 'HireDoor integration temporarily unavailable. Existing published jobs remain preserved.'
+                    : 'Configure HIREDOOR_EMAIL and HIREDOOR_PASSWORD in backend .env to enable authenticated HireDoor scanning.'}
                 </div>
               )}
 
@@ -512,7 +514,7 @@ function DashboardView() {
                         ? `HireDoor integration temporarily unavailable · Published: ${hireDoor.publishedJobs}`
                         : hireDoor?.credentialsConfigured
                           ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
-                          : 'HireDoor integration temporarily unavailable'}
+                          : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1350,9 +1352,11 @@ function DashboardView() {
                 </div>
               </div>
 
-              {hireDoor && (hireDoor.unavailable || hireDoor.authorized !== true) && (
+              {hireDoor && (hireDoor.unavailable || !hireDoor.credentialsConfigured) && (
                 <div className="banner banner-warn">
-                  HireDoor integration temporarily unavailable. Existing published jobs remain preserved.
+                  {hireDoor.unavailable
+                    ? 'HireDoor integration temporarily unavailable. Existing published jobs remain preserved.'
+                    : 'Configure HIREDOOR_EMAIL and HIREDOOR_PASSWORD in backend .env to enable authenticated HireDoor scanning.'}
                 </div>
               )}
 
@@ -1365,7 +1369,7 @@ function DashboardView() {
                         ? `HireDoor integration temporarily unavailable · Published: ${hireDoor.publishedJobs}`
                         : hireDoor?.credentialsConfigured
                           ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
-                          : 'HireDoor integration temporarily unavailable'}
+                          : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

@@ -183,6 +183,16 @@ export async function fetchPublishedJobs(params?: {
     case 'Off-Campus':
       query = query.ilike('title', '%off%campus%');
       break;
+    case 'Tech':
+      query = query.or(
+        'skills.cs.{Tech},title.ilike.*software*,title.ilike.*developer*,title.ilike.*engineer*,title.ilike.*data *,title.ilike.*devops*,title.ilike.*cloud*,title.ilike.*security*,title.ilike.*frontend*,title.ilike.*backend*,title.ilike.*full stack*,title.ilike.*ai/ml*,title.ilike.*machine learning*,title.ilike.*qa *',
+      );
+      break;
+    case 'Non-Tech':
+      query = query.or(
+        'skills.cs.{Non-Tech},title.ilike.*sales*,title.ilike.*marketing*,title.ilike.*human resource*,title.ilike.*recruiter*,title.ilike.*talent acquisition*,title.ilike.*finance*,title.ilike.*accountant*,title.ilike.*business development*,title.ilike.*operations*,title.ilike.*customer support*,title.ilike.*customer success*,title.ilike.*content writer*,title.ilike.*copywriter*,title.ilike.*supply chain*,title.ilike.*logistics*,title.ilike.*procurement*,title.ilike.*legal*,title.ilike.*compliance*,title.ilike.*hr *',
+      );
+      break;
     case 'Latest Hiring':
       query = query.gte('posted_at', new Date(Date.now() - 14 * 86400000).toISOString());
       break;

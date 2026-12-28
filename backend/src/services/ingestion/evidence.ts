@@ -5,13 +5,12 @@ import {supportedSource} from './runner.js';
 
 export type Evidence = { source_id:string; status:string; finished_at:string|null; jobs_fetched:number; jobs_inserted:number; jobs_updated:number; error_count:number; meta?: {invalidRows?:number; rejectedUrls?:number; excludedExpired?:number} };
 export function classify(s:CatalogSource, stored:Set<string>, run?:Evidence, now=Date.now()) {
-  if (s.id === 'hiredoor') return 'temporarily unavailable';
   if(s.integrationStatus==='restricted_or_partner'||s.permitsAutomatedFetch==='no'||s.permitsAutomatedFetch==='verify'||
     (s.permitsAutomatedFetch==='conditional'&&!s.requiresKey)||
     (s.id==='company_careers_jsonld'&&credentialBlocker(s.id,stored))||
     (s.id==='jsearch'&&!supportedSource(s.id)))return 'authorization required';
   if(s.requiresKey&&!stored.has(s.id)&&(!s.envKeys?.length||!s.envKeys.every(k=>process.env[k]?.trim())))return 'missing API credentials';
-  if(!supportedSource(s.id))return 'missing adapter';
+  if(s.id!=='hiredoor'&&!supportedSource(s.id))return 'missing adapter';
   if(run?.source_id===s.id && run.status==='completed' && run.error_count===0 && run.finished_at &&
     Date.parse(run.finished_at)<=now && Date.parse(run.finished_at)>now-7*86400000 &&
     run.jobs_fetched > (run.meta?.invalidRows??0)+(run.meta?.rejectedUrls??0)+(run.meta?.excludedExpired??0))

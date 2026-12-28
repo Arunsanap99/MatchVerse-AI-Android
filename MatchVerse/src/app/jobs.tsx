@@ -15,6 +15,8 @@ import { useAuth } from '@/providers/AuthProvider';
 const categories = [
   'All Jobs',
   'Latest Hiring',
+  'Tech',
+  'Non-Tech',
   'Freshers',
   'Internships',
   'Experienced',
