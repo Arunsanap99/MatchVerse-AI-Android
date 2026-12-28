@@ -118,19 +118,36 @@ export default function Jobs() {
     ({ item: j }: { item: LiveJob }) => {
       const available = verifiedJobUrl(j);
       return (
-        <Pressable style={[ui.box, { gap: 8 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
-          <View style={[ui.row, { alignItems: 'flex-start' }]}>
-            <Mark name={j.companyName} />
+        <Pressable
+          style={[
+            ui.box,
+            {
+              borderRadius: 12,
+              borderColor: '#E5E7EB',
+              paddingHorizontal: 16,
+              paddingVertical: 14,
+              gap: 10,
+              shadowColor: '#0F172A',
+              shadowOpacity: 0.04,
+              shadowRadius: 6,
+              shadowOffset: { width: 0, height: 2 },
+              elevation: 1,
+            },
+          ]}
+          onPress={() => router.push(('/job/' + j.id) as never)}
+        >
+          <View style={[ui.row, { alignItems: 'flex-start', gap: 11 }]}>
+            <Mark name={j.companyName} size={40} />
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={ui.title} numberOfLines={2}>{j.title}</Text>
-              <Text style={[ui.muted, { fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
+              <Text style={{ fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 }} numberOfLines={2}>{j.title}</Text>
+              <Text style={{ fontSize: 12.5, fontWeight: '400', color: '#64748B' }} numberOfLines={1}>{j.companyName}</Text>
             </View>
           </View>
-          <Text style={ui.muted} numberOfLines={2}>{formatMeta(j)}</Text>
+          <Text style={{ fontSize: 12, fontWeight: '400', color: '#64748B', lineHeight: 16 }} numberOfLines={2}>{formatMeta(j)}</Text>
           <SalaryLabel value={j.salaryText} />
           {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
           <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
-            <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+            <Text style={{ fontSize: 12, color: '#64748B' }}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
             {available ? (
               <Pressable
                 accessibilityRole="button"
@@ -149,7 +166,7 @@ export default function Jobs() {
                   opacity: pressed ? 0.88 : 1,
                 })}
               >
-                <Text style={{ color: 'white', fontWeight: '600', fontSize: 12.5, letterSpacing: -0.1 }}>Apply Now</Text>
+                <Text style={{ color: 'white', fontWeight: '600', fontSize: 13, letterSpacing: -0.1 }}>Apply Now</Text>
               </Pressable>
             ) : (
               <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
