@@ -1,0 +1,55 @@
+name: Company Intelligence Enrichment (Quota-Aware)
+
+on:
+  schedule:
+    # Runs daily at 08:45 UTC (after Firestore Spark quota reset & migration batch)
+    - cron: '45 8 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Max companies to inspect per run (Spark free-tier safe)'
+        required: false
+        default: '120'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: company-enrichment
+  cancel-in-progress: false
+
+jobs:
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      FIRESTORE_DAILY_WRITE_LIMIT: '18000'
+      FIRESTORE_DAILY_READ_LIMIT: '45000'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Restore enrichment checkpoint
+        uses: actions/cache@v4
+        with:
+          path: artifacts/company-enrichment-checkpoint.json
+          key: company-enrichment-${{ github.run_id }}
+          restore-keys: |
+            company-enrichment-
+
+      - name: Run checkpointed company enrichment batch
+        working-directory: backend
+        run: |
+          LIMIT="${{ github.event.inputs.limit || '120' }}"
+          npx tsx src/scripts/enrichCompaniesFirestore.ts --limit="$LIMIT"

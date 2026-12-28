@@ -324,7 +324,7 @@ export interface CatalogParityReport {
  * full-collection scans on the Spark free tier (reads only 2 metadata docs
  * from Firestore + head counts from Supabase).
  */
-export async function verifyCatalogParity(): Promise<CatalogParityReport> {
+export async function verifyCatalogParity(options?: { verifySampleDocs?: boolean }): Promise<CatalogParityReport> {
   const checkedAt = new Date().toISOString();
   const reasons: string[] = [];
   const admin = getSupabaseAdminClient();
@@ -390,13 +390,19 @@ export async function verifyCatalogParity(): Promise<CatalogParityReport> {
       firestoreStats.total_companies === supabaseCounts.total_companies &&
       firestoreStats.total_sources === supabaseCounts.total_sources,
   );
+  let sampleDocsOk = true;
+  if (options?.verifySampleDocs && parityVerified) {
+    const sample = await verifyFirestoreSampleDocuments(20).catch(() => null);
+    sampleDocsOk = Boolean(sample?.allChecksPassed);
+    if (!sampleDocsOk) reasons.push('sample_document_verification_failed');
+  }
   const quotaOk = !firestoreQuota.snapshot().throttled;
   if (!quotaOk) reasons.push('firestore_quota_throttled');
 
   return {
     checkedAt,
     parityVerified,
-    readyForAutoCutover: parityVerified && quotaOk,
+    readyForAutoCutover: parityVerified && sampleDocsOk && quotaOk,
     reasons,
     migrationStatus: checkpoint?.status ?? null,
     pendingJobs: checkpoint?.pending_count ?? -1,

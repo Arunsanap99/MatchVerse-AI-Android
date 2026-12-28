@@ -96,6 +96,7 @@ async function main() {
     verifiedAt?: string | null;
   }> = [];
 
+  const allowLegacy = process.argv.includes('--allow-legacy-verified');
   for (const b of report.discoveredBoards ?? []) {
     const slug = (b.slug || '').trim().toLowerCase();
     const name = (b.companyName || '').trim();
@@ -112,7 +113,7 @@ async function main() {
       !/^[a-z0-9-]+$/.test(slug) ||
       !(b.activeVacancies >= 1) ||
       !b.boardUrl.startsWith('https://') ||
-      (b.ownershipEvidence !== undefined && b.ownershipEvidence === null)
+      (!allowLegacy && !b.ownershipEvidence)
     ) {
       skippedInvalid++;
       continue;
