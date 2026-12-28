@@ -15,6 +15,8 @@ import {
   isRasterLogoUrl,
   parseCompanyHtmlMetadata,
 } from '../services/companyBrand.js';
+import { extractEmbeddedAtsLinks } from '../services/catalog/firestoreDiscoverySync.js';
+import { isSafePublicFetchUrl } from '../services/ingestion/universalResolver.js';
 import type { FirestoreCompanyRecord } from '../services/catalog/catalogSchema.js';
 
 const LOCAL_CP_PATH = resolve(process.cwd(), '../artifacts/company-enrichment-checkpoint.json');
@@ -48,11 +50,38 @@ function getArg(prefix: string): string | undefined {
   return process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
 }
 
+function compactName(v: string): string {
+  return v.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function titleMatchesCompany(companyName: string, html: string): boolean {
+  const target = compactName(companyName);
+  if (target.length < 3) return false;
+  const titleMatch = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(html);
+  const ogMatch = /<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']{1,120})["']/i.exec(html);
+  const haystack = `${titleMatch?.[1] ?? ''} ${ogMatch?.[1] ?? ''}`;
+  const normHay = compactName(haystack);
+  return normHay.length >= 3 && (normHay.includes(target.slice(0, Math.min(8, target.length))) || target.includes(normHay));
+}
+
+function deriveAtsCareersUrl(atsType: string | null | undefined, atsId: string | null | undefined): string | null {
+  const t = (atsType ?? '').trim().toLowerCase();
+  const s = (atsId ?? '').trim().toLowerCase();
+  if (!t || !s) return null;
+  if (t === 'greenhouse') return `https://job-boards.greenhouse.io/${s}`;
+  if (t === 'lever') return `https://jobs.lever.co/${s}`;
+  if (t === 'ashby') return `https://jobs.ashbyhq.com/${s}`;
+  if (t === 'workable') return `https://apply.workable.com/${s}`;
+  if (t === 'smartrecruiters') return `https://jobs.smartrecruiters.com/${s}`;
+  return null;
+}
+
 async function fetchWebsiteMeta(website: string) {
+  if (!isSafePublicFetchUrl(website)) return null;
   try {
     const res = await fetch(website, {
       redirect: 'follow',
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(4_500),
       headers: {
         Accept: 'text/html',
         'User-Agent': 'MatchVerseBot/1.0 (+https://matchverse-ai-android.onrender.com)',
@@ -61,11 +90,34 @@ async function fetchWebsiteMeta(website: string) {
     if (!res.ok) return null;
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (!ct.includes('text/html')) return null;
-    const html = (await res.text()).slice(0, 200_000);
-    return parseCompanyHtmlMetadata(html, res.url || website);
+    const html = (await res.text()).slice(0, 150_000);
+    const finalUrl = res.url || website;
+    return {
+      meta: parseCompanyHtmlMetadata(html, finalUrl),
+      html,
+      finalUrl,
+      embeddedAts: extractEmbeddedAtsLinks(html),
+    };
   } catch {
     return null;
   }
+}
+
+async function discoverOfficialWebsite(companyName: string, slug: string | null | undefined) {
+  const base = (slug || companyName)
+    .toLowerCase()
+    .replace(/\b(?:inc|llc|ltd|pvt|private|limited|corp|corporation|technologies|technology|solutions|india|gmbh|ag|sa|bv|co|group)\b/gi, '')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+  if (base.length < 3 || base.length > 40) return null;
+  const candidates = [`https://www.${base}.com/`, `https://${base}.io/`, `https://${base}.ai/`];
+  for (const url of candidates) {
+    const fetched = await fetchWebsiteMeta(url);
+    if (fetched && titleMatchesCompany(companyName, fetched.html)) {
+      return fetched;
+    }
+  }
+  return null;
 }
 
 async function main() {
@@ -124,32 +176,52 @@ async function main() {
     const needsEnrichment = !c.logo_url || !c.description || !c.headquarters || !c.linkedin_url || !c.careers_url;
     if (!needsEnrichment) continue;
 
-    const domain =
+    const existingDomain =
       extractVerifiedDomain(c.website) ??
       extractVerifiedDomain(c.careers_url) ??
       (c.domain && !c.domain.includes(' ') ? c.domain : null);
-    if (!domain) {
+
+    let websiteUrl = existingDomain ? (c.website || `https://${existingDomain}/`) : null;
+    let fetched = websiteUrl ? await fetchWebsiteMeta(websiteUrl) : null;
+
+    if (!fetched && !existingDomain) {
+      const discovered = await discoverOfficialWebsite(c.name, c.slug);
+      if (discovered) {
+        fetched = discovered;
+        websiteUrl = discovered.finalUrl;
+      }
+    }
+
+    const atsCareersFallback = deriveAtsCareersUrl(c.ats_type, c.ats_identifier);
+    if (!fetched && !atsCareersFallback) {
       skippedNoDomain++;
       continue;
     }
 
-    const websiteUrl = c.website || `https://${domain}/`;
-    const meta = await fetchWebsiteMeta(websiteUrl);
-    if (!meta) continue;
-
+    const meta = fetched?.meta;
     const patch: Record<string, unknown> = {};
-    if (!c.logo_url && meta.logoUrl && isRasterLogoUrl(meta.logoUrl)) {
+    if (!c.logo_url && meta?.logoUrl && isRasterLogoUrl(meta.logoUrl)) {
       patch.logo_url = meta.logoUrl;
       patch.logo_source = meta.logoSource ?? 'official_website';
     }
-    if (!c.website) patch.website = websiteUrl;
-    if (!c.careers_url && meta.careersUrl) patch.careers_url = meta.careersUrl;
-    if (!c.linkedin_url && meta.linkedinUrl) patch.linkedin_url = meta.linkedinUrl;
-    if (!c.description && meta.description) patch.description = meta.description.slice(0, 800);
-    if (!c.headquarters && meta.headquarters) patch.headquarters = meta.headquarters;
-    if (!c.industry && meta.industry) patch.industry = meta.industry;
-    if (!c.founded_year && meta.foundedYear) patch.founded_year = meta.foundedYear;
-    if (!c.employee_size && meta.employeeSize) patch.employee_size = meta.employeeSize;
+    if (!c.website && websiteUrl) patch.website = websiteUrl;
+    if (!c.domain && websiteUrl) {
+      const dom = extractVerifiedDomain(websiteUrl);
+      if (dom) patch.domain = dom;
+    }
+    if (!c.careers_url && (meta?.careersUrl || fetched?.embeddedAts?.[0]?.boardUrl || atsCareersFallback)) {
+      patch.careers_url = meta?.careersUrl ?? fetched?.embeddedAts?.[0]?.boardUrl ?? atsCareersFallback;
+    }
+    if (!c.ats_type && fetched?.embeddedAts?.[0]) {
+      patch.ats_type = fetched.embeddedAts[0].type;
+      patch.ats_identifier = fetched.embeddedAts[0].slug;
+    }
+    if (!c.linkedin_url && meta?.linkedinUrl) patch.linkedin_url = meta.linkedinUrl;
+    if (!c.description && meta?.description) patch.description = meta.description.slice(0, 800);
+    if (!c.headquarters && meta?.headquarters) patch.headquarters = meta.headquarters;
+    if (!c.industry && meta?.industry) patch.industry = meta.industry;
+    if (!c.founded_year && meta?.foundedYear) patch.founded_year = meta.foundedYear;
+    if (!c.employee_size && meta?.employeeSize) patch.employee_size = meta.employeeSize;
 
     if (!Object.keys(patch).length) continue;
     patch.updated_at = new Date().toISOString();
