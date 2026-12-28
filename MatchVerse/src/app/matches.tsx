@@ -303,7 +303,7 @@ function AIJobMatchesScreen() {
                     {verifiedJobUrl(job)?(<Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Apply Now to ${job.title}`}
-                      style={({ pressed }) => [styles.applyBtn, pressed && { opacity: 0.88 }]}
+                      style={styles.applyBtn}
                       onPress={() => {
                         router.push(('/apply/' + job.id) as import('expo-router').Href);
                       }}
@@ -313,7 +313,7 @@ function AIJobMatchesScreen() {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={saved ? 'Remove saved job' : 'Save job'}
-                      style={({ pressed }) => [styles.bookmarkBtn, pressed && { opacity: 0.75 }]}
+                      style={styles.bookmarkBtn}
                       onPress={() => toggleSave(job.id)}
                       hitSlop={6}
                     >
