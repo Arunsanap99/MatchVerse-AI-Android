@@ -81,6 +81,45 @@ async function getLatestCommonCrawlIndex(): Promise<string | null> {
   }
 }
 
+export function extractChildSitemaps(xml: string, domain: string): string[] {
+  if (!xml || !/<sitemapindex/i.test(xml)) return [];
+  const matches = xml.match(/<loc>\s*(https?:\/\/[^<\s]+)\s*<\/loc>/gi) ?? [];
+  const dom = domain.toLowerCase();
+  const out: string[] = [];
+  for (const raw of matches) {
+    const url = raw.replace(/^<loc>\s*/i, '').replace(/\s*<\/loc>$/i, '').trim();
+    const clean = sanitizeHttpUrl(url);
+    if (!clean) continue;
+    try {
+      const host = new URL(clean).hostname.toLowerCase();
+      if (host !== dom && !host.endsWith('.' + dom)) continue;
+      if (/(job|career|position|opening|role|vacancy)/i.test(clean)) out.push(clean);
+    } catch {
+      continue;
+    }
+  }
+  return Array.from(new Set(out)).slice(0, 4);
+}
+
+export function extractRobotsSitemaps(robotsTxt: string, domain: string): string[] {
+  if (!robotsTxt) return [];
+  const dom = domain.toLowerCase();
+  const out: string[] = [];
+  for (const line of robotsTxt.split(/\r?\n/)) {
+    const m = /^sitemap:\s*(https?:\/\/\S+)/i.exec(line.trim());
+    if (!m) continue;
+    const clean = sanitizeHttpUrl(m[1]);
+    if (!clean) continue;
+    try {
+      const host = new URL(clean).hostname.toLowerCase();
+      if (host === dom || host.endsWith('.' + dom)) out.push(clean);
+    } catch {
+      continue;
+    }
+  }
+  return Array.from(new Set(out)).slice(0, 4);
+}
+
 export async function discoverUrlsViaSitemapAndCommonCrawl(
   domain: string,
   title: string,
@@ -95,19 +134,45 @@ export async function discoverUrlsViaSitemapAndCommonCrawl(
   }
 
   const discovered: string[] = [];
+  const sitemapsToFetch = new Set<string>([`https://${dom}/sitemap.xml`]);
 
-  // 1. Official employer sitemap.xml
-  const sitemapUrl = `https://${dom}/sitemap.xml`;
-  if (isSafePublicFetchUrl(sitemapUrl)) {
+  // 1a. Discover additional sitemap URLs from robots.txt
+  const robotsUrl = `https://${dom}/robots.txt`;
+  if (isSafePublicFetchUrl(robotsUrl)) {
     try {
-      const r = await fetch(sitemapUrl, {
+      const r = await fetch(robotsUrl, {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(3_000),
+        headers: { 'User-Agent': 'MatchVerse-Discovery/1.0' },
+      });
+      if (r.ok) {
+        for (const sm of extractRobotsSitemaps((await r.text()).slice(0, 50_000), dom)) {
+          sitemapsToFetch.add(sm);
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // 1b. Fetch official sitemap.xml + nested <sitemapindex> child job/career sitemaps
+  const fetchedSitemaps = new Set<string>();
+  const queue = Array.from(sitemapsToFetch).slice(0, 4);
+  while (queue.length > 0 && fetchedSitemaps.size < 6) {
+    const smUrl = queue.shift()!;
+    if (fetchedSitemaps.has(smUrl) || !isSafePublicFetchUrl(smUrl)) continue;
+    fetchedSitemaps.add(smUrl);
+    try {
+      const r = await fetch(smUrl, {
         redirect: 'follow',
         signal: AbortSignal.timeout(4_000),
         headers: { 'User-Agent': 'MatchVerse-Discovery/1.0' },
       });
-      if (r.ok) {
-        const xml = (await r.text()).slice(0, 400_000);
-        discovered.push(...extractJobUrlsFromSitemapXml(xml, dom));
+      if (!r.ok) continue;
+      const xml = (await r.text()).slice(0, 400_000);
+      discovered.push(...extractJobUrlsFromSitemapXml(xml, dom));
+      for (const child of extractChildSitemaps(xml, dom)) {
+        if (!fetchedSitemaps.has(child)) queue.push(child);
       }
     } catch {
       // non-fatal
@@ -120,19 +185,20 @@ export async function discoverUrlsViaSitemapAndCommonCrawl(
     return { url: sitemapMatch.url, source: 'sitemap', similarity: sitemapMatch.similarity };
   }
 
-  // 2. Free public Common Crawl CDX index (zero API key, zero billing)
+  // 2. Free public Common Crawl CDX index (broadened across job, career, position paths)
   const ccUrls: string[] = [];
   const ccIndex = await getLatestCommonCrawlIndex();
   if (ccIndex) {
-    const cdxUrl = `https://index.commoncrawl.org/${ccIndex}-index?url=*.${encodeURIComponent(dom)}/*job*&output=json&limit=25`;
-    try {
-      const r = await fetch(cdxUrl, {
-        signal: AbortSignal.timeout(4_500),
-        headers: { 'User-Agent': 'MatchVerse-Discovery/1.0' },
-      });
-      if (r.ok) {
+    for (const pattern of ['*job*', '*career*', '*position*']) {
+      const cdxUrl = `https://index.commoncrawl.org/${ccIndex}-index?url=*.${encodeURIComponent(dom)}/${pattern}&output=json&limit=20`;
+      try {
+        const r = await fetch(cdxUrl, {
+          signal: AbortSignal.timeout(4_000),
+          headers: { 'User-Agent': 'MatchVerse-Discovery/1.0' },
+        });
+        if (!r.ok) continue;
         const text = await r.text();
-        for (const line of text.split('\n').slice(0, 25)) {
+        for (const line of text.split('\n').slice(0, 20)) {
           if (!line.trim()) continue;
           try {
             const row = JSON.parse(line) as { url?: string };
@@ -141,9 +207,9 @@ export async function discoverUrlsViaSitemapAndCommonCrawl(
             continue;
           }
         }
+      } catch {
+        // non-fatal
       }
-    } catch {
-      // non-fatal
     }
   }
 
