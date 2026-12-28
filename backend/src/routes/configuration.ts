@@ -18,10 +18,11 @@ const offer=z.object({name:short,description:z.string().max(400),badge:z.string(
   coupon:slug.or(z.literal('')),placement:z.enum(['home','profile','plans','matches']),priority:z.number().int().min(0).max(999)}).strict();
 const feature=z.object({access:z.enum(['free','disabled']),dailyLimit:z.number().int().min(0).max(10000)}).strict();
 const schemas={feature,plan,coupon,offer};
+const isoDatetime = z.string().datetime({ offset: true }).transform((v) => new Date(v).toISOString());
 const command=z.object({key:z.string().regex(/^(feature|plan|coupon|offer):[a-z0-9_-]{1,64}$/),
   version:z.number().int().nonnegative(),state:z.enum(['draft','published','paused','archived']),
   audience:z.enum(['public','test','selected']),targets:z.array(z.string().uuid()).max(100),
-  payload:z.record(z.string(),z.unknown()),starts_at:z.string().datetime(),ends_at:z.string().datetime().nullable()}).strict();
+  payload:z.record(z.string(),z.unknown()),starts_at:isoDatetime,ends_at:isoDatetime.nullable()}).strict();
 export function validateConfig(input:unknown){
   const row=command.parse(input);
   const [kind,key]=row.key.split(':') as [keyof typeof schemas,string];
@@ -57,7 +58,12 @@ configAdmin.get('/',async(_req,res)=>{
 });
 configAdmin.post('/',async(req,res)=>{
   let row:Row;
-  try{row=validateConfig(req.body)}catch{return void res.status(400).json({error:'Check fields, dates and permitted audience.'})}
+  try{row=validateConfig(req.body)}catch(err){
+    const msg = err instanceof z.ZodError
+      ? err.issues.map((i) => `${i.path.join('.') || 'field'}: ${i.message}`).slice(0, 3).join('; ')
+      : err instanceof Error ? err.message : 'Check fields, dates and permitted audience.';
+    return void res.status(400).json({error: msg || 'Check fields, dates and permitted audience.'});
+  }
   const db=getSupabaseAdminClient()!;
   const current=await db.from('mv_config_versions').select('version').eq('key',row.key).order('version',{ascending:false}).limit(1).maybeSingle();
   if(current.error)return void res.sendStatus(503);

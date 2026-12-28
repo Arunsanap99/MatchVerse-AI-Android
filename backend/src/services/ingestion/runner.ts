@@ -258,20 +258,24 @@ export async function fetchRawFromSource(
       validTargets.push({ identifier, companyName: verifiedBoard[2] });
     }
 
-    // Controlled parallel ATS board fetching (concurrency = 4) for fast scanning
-    const BOARD_CONCURRENCY = process.env.RENDER_GIT_COMMIT || sourceId==='jazzhr' ? 1 : 4;
+    // Controlled parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
+    const BOARD_CONCURRENCY = sourceId === 'jazzhr' || sourceId === 'workday' ? 1 : process.env.RENDER_GIT_COMMIT ? 2 : 4;
+    const BATCH_GAP_MS = sourceId === 'workday' ? 800 : 150;
     for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
-      if(i)await new Promise(resolve=>setTimeout(resolve,400));
+      if (i) await new Promise((resolve) => setTimeout(resolve, BATCH_GAP_MS));
       const batch = validTargets.slice(i, i + BOARD_CONCURRENCY);
       await Promise.all(
         batch.map(async ({ identifier, companyName }) => {
           try {
-            const boardJobs = await withRetry(() =>
-              fetchAtsBoard({
-                atsType: sourceId as SupportedAtsType,
-                identifier,
-                companyName,
-              }),
+            const boardJobs = await withRetry(
+              () =>
+                fetchAtsBoard({
+                  atsType: sourceId as SupportedAtsType,
+                  identifier,
+                  companyName,
+                }),
+              sourceId === 'workday' ? 3 : 2,
+              sourceId === 'workday' ? 1500 : 500,
             );
             let invalid = 0;
             const accepted = boardJobs.filter((j) => {
@@ -417,11 +421,11 @@ export async function persistJobs(
   const fps = jobs.map((j) => j.fingerprint);
   const cks = Array.from(new Set(jobs.map((j) => j.canonicalKey)));
 
-  for (let i = 0; i < fps.length; i += 100) {
+  for (let i = 0; i < fps.length; i += 200) {
     const { data, error } = await admin
       .from('jobs')
       .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at,status,expires_at')
-      .in('fingerprint', fps.slice(i, i + 100));
+      .in('fingerprint', fps.slice(i, i + 200));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
       const entry: ExistingEntry = {
@@ -438,11 +442,11 @@ export async function persistJobs(
     }
   }
 
-  for (let i = 0; i < cks.length; i += 100) {
+  for (let i = 0; i < cks.length; i += 200) {
     const { data, error } = await admin
       .from('jobs')
       .select('id, fingerprint, canonical_key, sources, skills,salary_text,last_seen_at,status,expires_at')
-      .in('canonical_key', cks.slice(i, i + 100));
+      .in('canonical_key', cks.slice(i, i + 200));
     if (error) throw Error('Posting lookup failed. Retry before inserting.');
     for (const r of data ?? []) {
       const entry: ExistingEntry = {
@@ -485,8 +489,11 @@ export async function persistJobs(
         continue;
       }
       const pay=existing.salary ? {salary_text:null} : payColumns(job);
+      // Skip redundant last_seen_at churn for unchanged published rows seen within 24h
+      // (cuts ashby/smartrecruiters write volume by ~10x without dropping new fields or expiry updates).
       if (!pay.salary_text &&
-        Date.parse(existing.seen) > Date.now() - 6 * 3600000 &&
+        !job.expiresAt &&
+        Date.parse(existing.seen) > Date.now() - 24 * 3600000 &&
         existing.sources.some((x) => (x as { applyUrl: string }).applyUrl === job.applyUrl)
       ) {
         skipped++;
@@ -601,8 +608,8 @@ export async function persistJobs(
   }
   const onlyTouch=[...touches].filter(id=>!unique.has(id));
   const seenAt=new Date().toISOString();
-  for(let i=0;i<onlyTouch.length;i+=10){
-    const result=await refreshInBatches(onlyTouch.slice(i,i+10),async ids=>{
+  for(let i=0;i<onlyTouch.length;i+=50){
+    const result=await refreshInBatches(onlyTouch.slice(i,i+50),async ids=>{
       const {data,error}=await admin.from('jobs').update({last_seen_at:seenAt}).in('id',ids).select('id');
       return {error,count:data?.length||0};
     });

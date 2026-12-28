@@ -117,7 +117,9 @@ async function performRequest(
                   : res.status === 503 && ['releases', 'transactions'].includes(path)
                     ? 'Backend storage unavailable. Check migration 0012.'
                     : res.status === 400
-                      ? 'Check all fields, dates and allowed values.'
+                      ? (typeof result?.error === 'string' && result.error.trim()
+                          ? result.error.trim()
+                          : 'Check all fields, dates and allowed values.')
                       : 'Admin service unavailable (' + res.status + ').',
       );
     return result as Data;
@@ -708,10 +710,15 @@ export async function loadSection(key: Section, page: number, q: string, days: n
         const history=versions.filter(row=>row.key===k),latest=history[0],id=k.split(':')[1];
         const title=({matching:'AI job matching',matchy:'Matchy AI',resume:'Resume analysis',tracker:'Job tracker',maintenance:'App maintenance'} as Record<string,string>)[id]||latest?.payload?.name||id;
         if(!latest){add(title,id==='maintenance'?'Off':'Free access',create('Configure',id));continue}
+        const toIso = (v: unknown) => {
+          if (typeof v !== 'string' || !v) return null;
+          const t = Date.parse(v);
+          return Number.isNaN(t) ? v : new Date(t).toISOString();
+        };
         const copy=(row:Data,state:string,label:string)=>btn(label,'configuration','POST',{
           key:k,version:latest.version,state,audience:row.audience,targets:row.targets,payload:row.payload,
-          starts_at:state==='published'&&row===latest?row.starts_at:now,
-          ends_at:state==='published'||(state==='paused'&&row.ends_at&&Date.parse(row.ends_at)>Date.now())?row.ends_at:null,
+          starts_at:state==='published'&&row===latest?(toIso(row.starts_at)||now):now,
+          ends_at:state==='published'||(state==='paused'&&row.ends_at&&Date.parse(row.ends_at)>Date.now())?toIso(row.ends_at):null,
         });
         const active=history.find(r=>r.state!=='draft'&&Date.parse(r.starts_at)<=Date.now());
         const expired=latest.ends_at&&Date.parse(latest.ends_at)<=Date.now();

@@ -66,8 +66,8 @@ export const flag = z.object({ monetization_enabled: z.boolean(), revision }).st
 const common = {
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
-  starts_at: z.string().datetime(),
-  ends_at: z.string().datetime().nullable(),
+  starts_at: z.string().datetime({ offset: true }),
+  ends_at: z.string().datetime({ offset: true }).nullable(),
 };
 const discount = z.number().int().min(1).max(100);
 const plan_id = z.string().uuid().nullable();
@@ -99,7 +99,7 @@ export const item = z
         ...common,
         kind: z.literal('grant'),
         user_id: z.string().uuid(),
-        ends_at: z.string().datetime(),
+        ends_at: z.string().datetime({ offset: true }),
       })
       .strict(),
   ])

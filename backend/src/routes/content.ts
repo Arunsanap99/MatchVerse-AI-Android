@@ -24,8 +24,8 @@ const promotion = z
       .regex(/^[0-9a-f-]{36}[.](jpg|png|webp)$/)
       .nullable(),
     enabled: z.boolean(),
-    starts_at: z.string().datetime(),
-    ends_at: z.string().datetime().nullable(),
+    starts_at: z.string().datetime({ offset: true }),
+    ends_at: z.string().datetime({ offset: true }).nullable(),
   })
   .strict()
   .refine((x) => x.creative !== 'skillverse' || x.destination === 'https://skillverse.web.app')
