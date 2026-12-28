@@ -450,6 +450,15 @@ const BLOCKED_APPLY_HOSTS = new Set([
   'forms.gle',
 ]);
 
+const AGGREGATOR_APPLY_HOST_RE =
+  /(^|\.)(devsunite\.com|hiredoor\.in|jobgether\.com|arbeitnow\.|himalayas\.app|jobicy\.com|remotive\.com|remoteok\.com|weworkremotely\.com|workingnomads\.com|jobspresso\.co|nodesk\.co|cryptojobslist\.com|indeed\.com|naukri\.com|internshala\.com|unstop\.com|wellfound\.com|glassdoor\.com|glassdoor\.co\.in|foundit\.in)/i;
+
+function isExactLinkedInVacancy(u: URL): boolean {
+  const host = u.hostname.toLowerCase();
+  if (host !== 'linkedin.com' && host !== 'www.linkedin.com') return false;
+  return /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i.test(u.pathname);
+}
+
 export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'applyUrl' | 'expiresAt'>) {
   if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) return false;
   if (!j.applyUrl || !j.applyUrl.trim()) return false;
@@ -459,14 +468,13 @@ export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'ap
     const host = u.hostname.toLowerCase();
     if (!host.includes('.') || BLOCKED_APPLY_HOSTS.has(host)) return false;
     if (host === 'docs.google.com' && u.pathname.startsWith('/forms')) return false;
+    if (AGGREGATOR_APPLY_HOST_RE.test(host) && !isExactLinkedInVacancy(u)) return false;
     const hasPathOrJid = u.pathname.length > 1 || /^\?gh_jid=\d+/.test(u.search);
     return hasPathOrJid;
   } catch {
     return false;
   }
 }
-const AGGREGATOR_APPLY_HOST_RE =
-  /(^|\.)(devsunite\.com|arbeitnow\.|himalayas\.app|jobicy\.com|remotive\.com|remoteok\.com|weworkremotely\.com|workingnomads\.com|jobspresso\.co|nodesk\.co|cryptojobslist\.com)/i;
 
 export function isDirectApplyUrl(applyUrl: string | null | undefined): boolean {
   if (!applyUrl) return false;
