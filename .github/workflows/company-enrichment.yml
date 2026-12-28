@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
       FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
       FIRESTORE_DAILY_WRITE_LIMIT: '18000'
@@ -43,13 +45,21 @@ jobs:
       - name: Restore enrichment checkpoint
         uses: actions/cache@v4
         with:
-          path: artifacts/company-enrichment-checkpoint.json
+          path: |
+            artifacts/company-enrichment-checkpoint.json
+            artifacts/research-company-profiles-checkpoint.json
           key: company-enrichment-${{ github.run_id }}
           restore-keys: |
             company-enrichment-
 
-      - name: Run checkpointed company enrichment batch
+      - name: Run checkpointed company enrichment batch (Firestore)
         working-directory: backend
         run: |
           LIMIT="${{ github.event.inputs.limit || '120' }}"
           npx tsx src/scripts/enrichCompaniesFirestore.ts --limit="$LIMIT"
+
+      - name: Research verified company profiles and backfill missing logos (Supabase active catalog)
+        working-directory: backend
+        run: |
+          npx tsx src/scripts/researchCompanyProfiles.ts --batch-size=50 --max-batches=4
+          npx tsx src/scripts/backfillCompanyLogos.ts --limit=2000

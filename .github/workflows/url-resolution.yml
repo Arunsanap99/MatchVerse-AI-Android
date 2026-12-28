@@ -23,6 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
       FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
       FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
       FIRESTORE_DAILY_WRITE_LIMIT: '18000'
@@ -45,6 +47,7 @@ jobs:
         with:
           path: |
             artifacts/url-resolution-checkpoint.json
+            artifacts/supabase-url-resolution-checkpoint.json
             artifacts/firestore-pending-queue.jsonl
           key: url-resolution-${{ github.run_id }}
           restore-keys: |
@@ -54,8 +57,13 @@ jobs:
         working-directory: backend
         run: npx tsx src/scripts/drainFirestoreSpillQueue.ts
 
-      - name: Resolve aggregator jobs to verified direct employer/ATS URLs
+      - name: Resolve aggregator jobs to verified direct employer/ATS URLs (Firestore)
         working-directory: backend
         run: |
           LIMIT="${{ github.event.inputs.limit || '100' }}"
           npx tsx src/scripts/resolveUnresolvedAggregatorUrls.ts --limit="$LIMIT"
+
+      - name: Resolve aggregator jobs to verified direct employer/ATS URLs (Supabase active catalog)
+        working-directory: backend
+        run: |
+          npx tsx src/scripts/resolveSupabaseAggregatorUrls.ts --batch-size=100 --max-companies=250
