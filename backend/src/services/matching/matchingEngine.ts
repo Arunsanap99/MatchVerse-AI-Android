@@ -310,10 +310,11 @@ export function scoreJobMatch(candidate: CandidateMatchInput, job: JobMatchTarge
   const reasons: string[] = [];
   const improvementTips: string[] = [];
 
-  // 1. Skills weight (0–65)
+  // 1. Skills weight (0–65). Guard against inflating single-skill postings to 100%.
   if (jobSkillsSet.size > 0) {
     const ratio = matchedSkills.length / jobSkillsSet.size;
-    score += Math.round(ratio * 65);
+    const confidenceCap = jobSkillsSet.size === 1 ? 0.6 : jobSkillsSet.size === 2 ? 0.85 : 1;
+    score += Math.round(ratio * 65 * confidenceCap);
     if (matchedSkills.length > 0) {
       reasons.push(
         `Matched ${matchedSkills.length}/${jobSkillsSet.size} skills (${matchedSkills.slice(0, 4).join(', ')})`,
@@ -324,7 +325,7 @@ export function scoreJobMatch(candidate: CandidateMatchInput, job: JobMatchTarge
     }
   } else {
     improvementTips.push('No explicit skills listed. Compare the job description with your projects.');
-    reasons.push('No structured skill requirements available');
+    reasons.push('Insufficient skill data in job posting for a high-confidence score');
   }
 
   // 2. Role alignment (0–15)
@@ -378,7 +379,7 @@ export function scoreJobMatch(candidate: CandidateMatchInput, job: JobMatchTarge
     score += 5;
   }
 
-  score = Math.max(0, Math.min(100, score));
+  score = Math.max(0, Math.min(jobSkillsSet.size === 0 ? 35 : jobSkillsSet.size < 3 ? 85 : 100, score));
   if (improvementTips.length === 0 && score < 85) {
     improvementTips.push('Upload an updated resume with more specific project skills to sharpen scores');
   }

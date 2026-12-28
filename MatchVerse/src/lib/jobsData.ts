@@ -234,7 +234,8 @@ export async function fetchPublishedJobs(params?: {
       break;
   }
   if (params?.q?.trim()) {
-    query = query.textSearch('fts', params.q.trim(), { type: 'websearch' });
+    const cleanQ = escapeLike(params.q.trim());
+    query = query.or(`company_name.ilike.%${cleanQ}%,title.ilike.%${cleanQ}%`);
   }
   if (params?.remote !== undefined) {
     query = query.eq('remote', params.remote);
@@ -464,6 +465,19 @@ export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'ap
     return false;
   }
 }
+const AGGREGATOR_APPLY_HOST_RE =
+  /(^|\.)(devsunite\.com|arbeitnow\.|himalayas\.app|jobicy\.com|remotive\.com|remoteok\.com|weworkremotely\.com|workingnomads\.com|jobspresso\.co|nodesk\.co|cryptojobslist\.com)/i;
+
+export function isDirectApplyUrl(applyUrl: string | null | undefined): boolean {
+  if (!applyUrl) return false;
+  try {
+    const host = new URL(applyUrl.trim()).hostname.toLowerCase();
+    return !AGGREGATOR_APPLY_HOST_RE.test(host);
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveApplication(id: string) {
   const j = await fetchPublishedJobById(id);
   if (!j || !verifiedJobUrl(j)) return null;
