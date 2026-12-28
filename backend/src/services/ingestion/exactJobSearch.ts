@@ -1,0 +1,269 @@
+import { isAggregatorListingHost, sanitizeHttpUrl } from './directApply.js';
+import { computeTitleSimilarity, normalizeCompanyName } from './leadResolver.js';
+import { sharedDiscoveryQueue } from './discoveryQueue.js';
+import { extractExactLinkedInJob, resolveUniversalDestination } from './universalResolver.js';
+
+export type AuthorizedSearchProvider = 'brave' | 'google_cse' | 'serper';
+
+export interface ExactJobSearchInput {
+  companyName: string;
+  title: string;
+  location?: string | null;
+  requisitionId?: string | null;
+  sourceId?: string | null;
+}
+
+export interface ExactJobSearchCandidate {
+  url: string;
+  title: string;
+  snippet?: string;
+}
+
+export interface ExactJobSearchResult {
+  status: 'matched' | 'not_found' | 'no_authorized_search_provider' | 'cached_miss' | 'error';
+  provider: AuthorizedSearchProvider | null;
+  destinationType: 'official_direct_apply' | 'official_ats_apply' | 'linkedin_exact_job' | null;
+  url: string | null;
+  linkedinJobId: string | null;
+  query: string;
+  confidence: number;
+  cached: boolean;
+  reason: string;
+}
+
+export function getConfiguredSearchProvider(): AuthorizedSearchProvider | null {
+  if (process.env.BRAVE_SEARCH_API_KEY?.trim()) return 'brave';
+  if (process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim()) return 'google_cse';
+  if (process.env.SERPER_API_KEY?.trim()) return 'serper';
+  return null;
+}
+
+export function buildExactJobSearchQuery(input: ExactJobSearchInput): string {
+  const parts = [`"${input.companyName.trim()}"`, `"${input.title.trim()}"`];
+  if (input.requisitionId?.trim()) parts.push(`"${input.requisitionId.trim()}"`);
+  if (input.location?.trim()) parts.push(input.location.trim().split(',')[0].trim());
+  return parts.join(' ');
+}
+
+function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCandidate): number {
+  const targetComp = normalizeCompanyName(input.companyName);
+  const hay = normalizeCompanyName(`${cand.title} ${cand.snippet ?? ''}`);
+  const companyHit = targetComp.length >= 3 && hay.includes(targetComp);
+  const titleSim = computeTitleSimilarity(input.title, cand.title);
+  if (!companyHit && titleSim < 0.6) return 0;
+  return (companyHit ? 40 : 0) + Math.round(titleSim * 50) + (input.requisitionId && cand.snippet?.includes(input.requisitionId) ? 10 : 0);
+}
+
+export function selectVerifiedSearchDestination(
+  input: ExactJobSearchInput,
+  candidates: ExactJobSearchCandidate[],
+  provider: AuthorizedSearchProvider,
+  query: string,
+): ExactJobSearchResult {
+  let bestOfficial: { url: string; type: 'official_direct_apply' | 'official_ats_apply'; confidence: number } | null = null;
+  let bestLinkedIn: { url: string; jobId: string; confidence: number } | null = null;
+
+  for (const cand of candidates) {
+    const clean = sanitizeHttpUrl(cand.url);
+    if (!clean) continue;
+    const score = scoreSearchCandidate(input, cand);
+    if (score < 60) continue;
+
+    // 1. Exact canonical LinkedIn job URL (never generic search/collections/feed)
+    const li = extractExactLinkedInJob(clean);
+    if (li) {
+      if (!bestLinkedIn || score > bestLinkedIn.confidence) {
+        bestLinkedIn = { url: li.canonicalUrl, jobId: li.jobId, confidence: score };
+      }
+      continue;
+    }
+
+    // 2. Official employer / ATS direct application URL (strictly reject aggregators)
+    try {
+      const host = new URL(clean).hostname.toLowerCase();
+      if (isAggregatorListingHost(host)) continue;
+      const dest = resolveUniversalDestination({ atsUrl: clean, sourceId: input.sourceId });
+      if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+        if (!bestOfficial || score > bestOfficial.confidence) {
+          bestOfficial = { url: dest.selectedUrl, type: dest.destinationType, confidence: score };
+        }
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  if (bestOfficial) {
+    return {
+      status: 'matched',
+      provider,
+      destinationType: bestOfficial.type,
+      url: bestOfficial.url,
+      linkedinJobId: bestLinkedIn?.jobId ?? null,
+      query,
+      confidence: bestOfficial.confidence,
+      cached: false,
+      reason: 'Verified official employer or ATS application URL via authorized search API',
+    };
+  }
+  if (bestLinkedIn) {
+    return {
+      status: 'matched',
+      provider,
+      destinationType: 'linkedin_exact_job',
+      url: bestLinkedIn.url,
+      linkedinJobId: bestLinkedIn.jobId,
+      query,
+      confidence: bestLinkedIn.confidence,
+      cached: false,
+      reason: 'Verified exact LinkedIn job posting via authorized search API',
+    };
+  }
+  return {
+    status: 'not_found',
+    provider,
+    destinationType: null,
+    url: null,
+    linkedinJobId: null,
+    query,
+    confidence: 0,
+    cached: false,
+    reason: 'No verified official direct or exact LinkedIn job URL found in authorized search results',
+  };
+}
+
+async function queryAuthorizedSearchApi(
+  provider: AuthorizedSearchProvider,
+  query: string,
+): Promise<ExactJobSearchCandidate[]> {
+  if (provider === 'brave') {
+    const key = process.env.BRAVE_SEARCH_API_KEY?.trim();
+    if (!key) return [];
+    const u = new URL('https://api.search.brave.com/res/v1/web/search');
+    u.searchParams.set('q', query);
+    u.searchParams.set('count', '8');
+    const r = await fetch(u.toString(), {
+      headers: { Accept: 'application/json', 'X-Subscription-Token': key },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!r.ok) throw new Error(`Brave Search HTTP ${r.status}`);
+    const data = (await r.json()) as { web?: { results?: Array<{ url?: string; title?: string; description?: string }> } };
+    return (data.web?.results ?? [])
+      .filter((x) => x.url && x.title)
+      .map((x) => ({ url: x.url!, title: x.title!, snippet: x.description }));
+  }
+
+  if (provider === 'google_cse') {
+    const key = process.env.GOOGLE_CSE_API_KEY?.trim();
+    const cx = process.env.GOOGLE_CSE_CX?.trim();
+    if (!key || !cx) return [];
+    const u = new URL('https://www.googleapis.com/customsearch/v1');
+    u.searchParams.set('key', key);
+    u.searchParams.set('cx', cx);
+    u.searchParams.set('q', query);
+    u.searchParams.set('num', '8');
+    const r = await fetch(u.toString(), { signal: AbortSignal.timeout(6000) });
+    if (!r.ok) throw new Error(`Google CSE HTTP ${r.status}`);
+    const data = (await r.json()) as { items?: Array<{ link?: string; title?: string; snippet?: string }> };
+    return (data.items ?? [])
+      .filter((x) => x.link && x.title)
+      .map((x) => ({ url: x.link!, title: x.title!, snippet: x.snippet }));
+  }
+
+  const key = process.env.SERPER_API_KEY?.trim();
+  if (!key) return [];
+  const r = await fetch('https://google.serper.dev/search', {
+    method: 'POST',
+    headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ q: query, num: 8 }),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!r.ok) throw new Error(`Serper HTTP ${r.status}`);
+  const data = (await r.json()) as { organic?: Array<{ link?: string; title?: string; snippet?: string }> };
+  return (data.organic ?? [])
+    .filter((x) => x.link && x.title)
+    .map((x) => ({ url: x.link!, title: x.title!, snippet: x.snippet }));
+}
+
+export async function discoverExactJobUrl(
+  input: ExactJobSearchInput,
+  options?: {
+    provider?: AuthorizedSearchProvider | null;
+    fetchCandidates?: (provider: AuthorizedSearchProvider, query: string) => Promise<ExactJobSearchCandidate[]>;
+    skipCache?: boolean;
+  },
+): Promise<ExactJobSearchResult> {
+  const query = buildExactJobSearchQuery(input);
+  const provider = options?.provider !== undefined ? options.provider : getConfiguredSearchProvider();
+  if (!provider) {
+    return {
+      status: 'no_authorized_search_provider',
+      provider: null,
+      destinationType: null,
+      url: null,
+      linkedinJobId: null,
+      query,
+      confidence: 0,
+      cached: false,
+      reason: 'Configure BRAVE_SEARCH_API_KEY, GOOGLE_CSE_API_KEY+GOOGLE_CSE_CX, or SERPER_API_KEY to enable independent search discovery.',
+    };
+  }
+
+  const cacheKey = `exact_job_search:${provider}:${query.toLowerCase()}`;
+  if (!options?.skipCache) {
+    const cached = sharedDiscoveryQueue.getCached(cacheKey);
+    if (cached.hit) {
+      if (cached.value && !cached.negative) {
+        const li = extractExactLinkedInJob(cached.value);
+        return {
+          status: 'matched',
+          provider,
+          destinationType: li ? 'linkedin_exact_job' : 'official_ats_apply',
+          url: li ? li.canonicalUrl : cached.value,
+          linkedinJobId: li?.jobId ?? null,
+          query,
+          confidence: 90,
+          cached: true,
+          reason: 'Returned from persistent discovery cache',
+        };
+      }
+      return {
+        status: 'cached_miss',
+        provider,
+        destinationType: null,
+        url: null,
+        linkedinJobId: null,
+        query,
+        confidence: 0,
+        cached: true,
+        reason: 'Recent negative cache entry',
+      };
+    }
+  }
+
+  try {
+    const fetcher = options?.fetchCandidates ?? queryAuthorizedSearchApi;
+    const candidates = await fetcher(provider, query);
+    const result = selectVerifiedSearchDestination(input, candidates, provider, query);
+    if (!options?.skipCache) {
+      if (result.status === 'matched' && result.url) {
+        sharedDiscoveryQueue.markResolved(cacheKey, result.url);
+      } else {
+        sharedDiscoveryQueue.setNegativeCache(cacheKey, 24 * 60 * 60 * 1000);
+      }
+    }
+    return result;
+  } catch (err) {
+    return {
+      status: 'error',
+      provider,
+      destinationType: null,
+      url: null,
+      linkedinJobId: null,
+      query,
+      confidence: 0,
+      cached: false,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}

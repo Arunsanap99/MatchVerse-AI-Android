@@ -14,6 +14,7 @@ import type { FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
 import { isAggregatorListingHost, resolvePermittedRedirect, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
 import { resolveLeadWithEvidence, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+import { discoverExactJobUrl, getConfiguredSearchProvider } from '../services/ingestion/exactJobSearch.js';
 
 function extractCandidatesFromDescription(
   desc: string | null | undefined,
@@ -199,7 +200,7 @@ async function main() {
     if (descCandidates.linkedinUrl) exactLinkedinMatches++;
 
     // Stage 2: Independent employer ATS vacancy match via verified catalog pool
-    const match = descCandidates.directUrl
+    let match: { matched: boolean; applyUrl: string; matchedSourceId?: string | null } = descCandidates.directUrl
       ? { matched: true, applyUrl: descCandidates.directUrl, matchedSourceId: j.source_id }
       : resolveLeadWithEvidence(
           {
@@ -211,7 +212,33 @@ async function main() {
           verifiedPool,
         );
 
+    // Stage 2.5: Authorized independent exact-job search API (Brave / Google CSE / Serper)
+    let searchLinkedinUrl: string | null = null;
+    if (!match.matched && getConfiguredSearchProvider()) {
+      const searched = await discoverExactJobUrl({
+        companyName: j.company_name,
+        title: j.title,
+        location: j.location,
+        sourceId: j.source_id,
+      });
+      if (searched.status === 'matched' && searched.url) {
+        if (searched.destinationType === 'linkedin_exact_job') {
+          searchLinkedinUrl = searched.url;
+          exactLinkedinMatches++;
+        } else {
+          match = { matched: true, applyUrl: searched.url, matchedSourceId: j.source_id };
+        }
+      }
+    }
+
     if (!match.matched || !match.applyUrl) {
+      if (searchLinkedinUrl && !dryRun) {
+        // Store exact canonical LinkedIn reference on job_details_url without enabling aggregator Apply Now
+        await updateFirestoreDoc('jobs', doc.id, {
+          linkedin_job_url: searchLinkedinUrl,
+          updated_at: new Date().toISOString(),
+        }).catch(() => {});
+      }
       unchanged++;
       continue;
     }
@@ -277,6 +304,7 @@ async function main() {
     JSON.stringify(
       {
         dryRun,
+        searchProvider: getConfiguredSearchProvider(),
         verifiedPoolSize: verifiedPool.length,
         scanned,
         aggregatorSeen,
