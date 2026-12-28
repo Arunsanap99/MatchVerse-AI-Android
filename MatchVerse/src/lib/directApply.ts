@@ -3,7 +3,7 @@ export type ApplyUrlKind = 'direct' | 'listing' | 'unavailable';
 export interface ApplyTarget {
   url: string | null;
   kind: ApplyUrlKind;
-  label: 'Apply Now' | 'View Original Listing' | 'Unavailable';
+  label: 'Apply Now' | 'Unavailable';
   isDirect: boolean;
   host: string | null;
   jobDetailsUrl: string | null;
@@ -247,7 +247,7 @@ export function resolveApplyTarget(job: {
   return {
     url: upgraded.applyUrl,
     kind,
-    label: kind === 'direct' ? 'Apply Now' : 'View Original Listing',
+    label: 'Apply Now',
     isDirect: kind === 'direct',
     host,
     jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,

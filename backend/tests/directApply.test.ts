@@ -69,7 +69,7 @@ test('normalizeJobApplicationUrls separates all four fields and labels fallback 
     sourceId: 'himalayas',
   });
   assert.equal(listing.applyUrlKind, 'listing');
-  assert.equal(listing.applyLabel, 'View Original Listing');
+  assert.equal(listing.applyLabel, 'Apply Now');
   assert.equal(listing.jobDetailsUrl, 'https://himalayas.app/companies/acme/jobs/backend-dev');
   assert.equal(listing.companyCareersUrl, null);
 });

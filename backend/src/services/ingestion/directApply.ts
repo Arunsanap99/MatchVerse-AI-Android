@@ -9,7 +9,7 @@ export interface NormalizedApplicationUrls {
   jobDetailsUrl: string | null;
   applyUrl: string;
   applyUrlKind: ApplyUrlKind;
-  applyLabel: 'Apply Now' | 'View Original Listing' | 'Unavailable';
+  applyLabel: 'Apply Now' | 'Unavailable';
 }
 
 const AGGREGATOR_LISTING_HOSTS = new Set([
@@ -333,7 +333,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl: jobDetailsUrl || upgraded.applyUrl,
       applyUrl: upgraded.applyUrl,
       applyUrlKind: 'listing',
-      applyLabel: 'View Original Listing',
+      applyLabel: 'Apply Now',
     };
   }
   if (jobDetailsUrl) {
@@ -343,7 +343,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl,
       applyUrl: jobDetailsUrl,
       applyUrlKind: detailsClass === 'direct' ? 'direct' : 'listing',
-      applyLabel: detailsClass === 'direct' ? 'Apply Now' : 'View Original Listing',
+      applyLabel: 'Apply Now',
     };
   }
   return {
