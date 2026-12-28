@@ -119,29 +119,23 @@ export default function Jobs() {
     ({ item: j }: { item: LiveJob }) => {
       const available = verifiedJobUrl(j);
       return (
-        <Pressable style={[ui.box, { padding: 12, gap: 5 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
-          <View style={[ui.row, { alignItems: 'flex-start', gap: 9 }]}>
-            <Mark name={j.companyName} size={34} />
-            <View style={{ flex: 1, gap: 1 }}>
-              <Text style={[ui.title, { fontSize: 14, lineHeight: 19 }]} numberOfLines={2}>{j.title}</Text>
-              <Text style={[ui.muted, { fontSize: 12, fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
+        <Pressable style={[ui.box, { gap: 8 }]} onPress={() => router.push(('/job/' + j.id) as never)}>
+          <View style={[ui.row, { alignItems: 'flex-start' }]}>
+            <Mark name={j.companyName} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={ui.title} numberOfLines={2}>{j.title}</Text>
+              <Text style={[ui.muted, { fontWeight: '600', color: '#334155' }]} numberOfLines={1}>{j.companyName}</Text>
             </View>
           </View>
-          <Text style={[ui.muted, { fontSize: 11.5 }]} numberOfLines={1}>{formatMeta(j)}</Text>
-          <View style={[ui.row, { flexWrap: 'wrap', gap: 6 }]}>
-            <SalaryLabel value={j.salaryText} />
-            {!!j.skills.length && (
-              <Text style={[ui.muted, { fontSize: 11.5, flexShrink: 1 }]} numberOfLines={1}>
-                {j.skills.slice(0, 3).join(' · ')}
-              </Text>
-            )}
-          </View>
-          <View style={[ui.row, { justifyContent: 'space-between', marginTop: 1 }]}>
-            <Text style={[ui.muted, { fontSize: 11 }]}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+          <Text style={ui.muted} numberOfLines={2}>{formatMeta(j)}</Text>
+          <SalaryLabel value={j.salaryText} />
+          {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
+          <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
+            <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
             {available ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Apply to ${j.title}`}
+                accessibilityLabel={`Apply Now to ${j.title}`}
                 onPress={(e) => {
                   e.stopPropagation?.();
                   void openDirectApply(j);
@@ -149,18 +143,18 @@ export default function Jobs() {
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
-                  gap: 4,
+                  gap: 5,
                   backgroundColor: C.blue,
-                  paddingHorizontal: 11,
-                  paddingVertical: 6,
-                  borderRadius: 7,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  borderRadius: 10,
                 }}
               >
-                <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply</Text>
-                <ExternalLink size={11} color="white" />
+                <Text style={{ color: 'white', fontWeight: '700', fontSize: 12 }}>Apply Now</Text>
+                <ExternalLink size={12} color="white" />
               </Pressable>
             ) : (
-              <Text style={[ui.muted, { fontSize: 11 }]}>Unavailable</Text>
+              <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
             )}
           </View>
         </Pressable>
