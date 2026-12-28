@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  FirestoreQuotaGuard,
+  FirestoreQuotaError,
+  fromFirestoreFields,
+  toFirestoreFields,
+} from '../src/lib/firestore.js';
+import {
+  upsertJobsIncremental,
+  type CatalogWriteAdapter,
+  type DiscoveryQueueItem,
+} from '../src/services/catalog/catalogProvider.js';
+import {
+  classifyCategory,
+  classifyExperienceBucket,
+  computeContentHash,
+  deterministicUuidLikeId,
+  MAX_DESCRIPTION_CHARS,
+  normalizeSupabaseJobToFirestore,
+} from '../src/services/catalog/catalogSchema.js';
+
+function makeJob(overrides: Record<string, unknown> = {}) {
+  return normalizeSupabaseJobToFirestore({
+    id: '11111111-2222-4333-a444-555555555555',
+    fingerprint: 'fp-test-1',
+    canonical_key: 'ck-test-1',
+    company_id: 'aaaaaaaa-bbbb-4ccc-addd-eeeeeeeeeeee',
+    company_name: 'Acme Corp',
+    title: 'Software Engineer Intern',
+    location: 'Bengaluru, India',
+    country: 'India',
+    remote: true,
+    employment_type: 'Internship',
+    salary_text: '₹50,000/month',
+    description_text: 'Build awesome software.',
+    apply_url: 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab',
+    source_id: 'lever',
+    sources: [{ sourceId: 'lever', applyUrl: 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab' }],
+    skills: ['TypeScript', 'Node.js'],
+    status: 'published',
+    posted_at: '2026-12-28T00:00:00.000Z',
+    ...overrides,
+  });
+}
+
+test('Firestore value encode/decode roundtrip preserves types', () => {
+  const input = {
+    str: 'hello',
+    int: 42,
+    dbl: 3.14,
+    bool: true,
+    nil: null,
+    arr: ['a', 1, { nested: true }],
+    map: { x: 10, y: 'ok' },
+  };
+  const encoded = toFirestoreFields(input);
+  const decoded = fromFirestoreFields(encoded);
+  assert.deepEqual(decoded, input);
+});
+
+test('Job normalization caps description, upgrades direct apply URL, and precomputes buckets', () => {
+  const hugeDesc = 'x'.repeat(MAX_DESCRIPTION_CHARS + 5000);
+  const job = makeJob({ description_text: hugeDesc });
+  assert.equal(job.description_text?.length, MAX_DESCRIPTION_CHARS);
+  assert.equal(job.category, 'tech');
+  assert.equal(job.experience_bucket, 'intern');
+  assert.equal(job.apply_url_kind, 'direct');
+  assert.ok(job.apply_url.endsWith('/apply'));
+  assert.equal(classifyCategory('Account Executive', ['Sales']), 'non-tech');
+  assert.equal(classifyExperienceBucket('Senior Staff Engineer'), 'experienced');
+});
+
+test('Content hash is deterministic and ignores updated_at/last_seen_at churn', () => {
+  const h1 = computeContentHash({ title: 'SDE', updated_at: '2026-01-01', last_seen_at: '2026-01-01' });
+  const h2 = computeContentHash({ title: 'SDE', updated_at: '2026-12-29', last_seen_at: '2026-12-29' });
+  const h3 = computeContentHash({ title: 'Senior SDE', updated_at: '2026-12-29' });
+  assert.equal(h1, h2);
+  assert.notEqual(h1, h3);
+});
+
+test('Deterministic ID generation is stable and UUID-shaped', () => {
+  const id1 = deterministicUuidLikeId('greenhouse:stripe:12345');
+  const id2 = deterministicUuidLikeId('greenhouse:stripe:12345');
+  assert.equal(id1, id2);
+  assert.match(id1, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('Incremental upsert skips unchanged docs (0 writes) and updates changed docs', async () => {
+  const store = new Map<string, string>();
+  let commits = 0;
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes(_col, ids) {
+      const m = new Map<string, string>();
+      for (const id of ids) {
+        const h = store.get(id);
+        if (h) m.set(id, h);
+      }
+      return m;
+    },
+    async commit(ops) {
+      commits += ops.length;
+      for (const op of ops) {
+        store.set(op.id, String(op.data?.content_hash ?? ''));
+      }
+      return ops.length;
+    },
+  };
+
+  const j1 = makeJob();
+  const r1 = await upsertJobsIncremental([j1, j1], adapter); // duplicate in same batch
+  assert.equal(r1.inserted, 1);
+  assert.equal(r1.skippedUnchanged, 0);
+  assert.equal(commits, 1);
+
+  // Re-sync identical job -> 0 writes!
+  const r2 = await upsertJobsIncremental([j1], adapter);
+  assert.equal(r2.inserted, 0);
+  assert.equal(r2.updated, 0);
+  assert.equal(r2.skippedUnchanged, 1);
+  assert.equal(commits, 1);
+
+  // Change salary -> 1 update write!
+  const j1Updated = makeJob({ salary_text: '₹75,000/month' });
+  const r3 = await upsertJobsIncremental([j1Updated], adapter);
+  assert.equal(r3.updated, 1);
+  assert.equal(commits, 2);
+});
+
+test('Quota guard enforces free-tier caps and recovers cleanly on UTC day rollover', () => {
+  const guard = new FirestoreQuotaGuard({ readLimit: 10, writeLimit: 5, deleteLimit: 5 });
+  const day1 = new Date('2026-12-28T23:55:00.000Z');
+  const day2 = new Date('2026-12-29T00:05:00.000Z');
+
+  guard.record('write', 5, day1);
+  assert.equal(guard.snapshot(day1).throttled, true);
+  assert.throws(() => guard.assertCan('write', 1, day1), FirestoreQuotaError);
+
+  // Next UTC day resets quota automatically
+  assert.doesNotThrow(() => guard.assertCan('write', 1, day2));
+  assert.equal(guard.snapshot(day2).writes, 0);
+  assert.equal(guard.snapshot(day2).throttled, false);
+});
+
+test('Simulated quota restriction queues pending jobs durably and recovers on retry', async () => {
+  const pendingQueue: DiscoveryQueueItem[] = [];
+  const store = new Map<string, string>();
+  let quotaExceeded = true;
+
+  const guard = new FirestoreQuotaGuard({ readLimit: 100, writeLimit: 0, deleteLimit: 100 });
+
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes(_col, ids) {
+      const m = new Map<string, string>();
+      for (const id of ids) {
+        const h = store.get(id);
+        if (h) m.set(id, h);
+      }
+      return m;
+    },
+    async commit(ops) {
+      if (quotaExceeded) {
+        throw new FirestoreQuotaError('write', 'Simulated free-tier quota exceeded', guard.snapshot());
+      }
+      for (const op of ops) store.set(op.id, String(op.data?.content_hash ?? ''));
+      return ops.length;
+    },
+    async enqueuePending(items) {
+      pendingQueue.push(...items);
+    },
+  };
+
+  const batch = [
+    makeJob({ id: '11111111-2222-4333-a444-555555555551', fingerprint: 'fp-1' }),
+    makeJob({ id: '11111111-2222-4333-a444-555555555552', fingerprint: 'fp-2' }),
+  ];
+
+  // Attempt 1 under simulated quota restriction -> durably queued, 0 lost!
+  const blocked = await upsertJobsIncremental(batch, adapter);
+  assert.equal(blocked.quotaBlocked, true);
+  assert.equal(blocked.queuedPending, 2);
+  assert.equal(pendingQueue.length, 2);
+  assert.equal(store.size, 0);
+
+  // Simulate quota reset -> replay queued items -> 2 inserted!
+  quotaExceeded = false;
+  const recoveredJobs = pendingQueue.map((q) => q.payload as unknown as ReturnType<typeof makeJob>);
+  const recovered = await upsertJobsIncremental(recoveredJobs, adapter);
+  assert.equal(recovered.quotaBlocked, false);
+  assert.equal(recovered.inserted, 2);
+  assert.equal(store.size, 2);
+});

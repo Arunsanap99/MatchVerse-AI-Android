@@ -3,6 +3,7 @@ import { clearPublicJobsCache } from '../../routes/recruitment.routes.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { emitScanLog } from './logStream.js';
 import { queue, state as getScanControlState } from './control.js';
+import { expireDueFirestoreJobs, shouldUseFirestoreForCatalog } from '../catalog/catalogProvider.js';
 import { runExpirySweep } from './runner.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
 import {
@@ -96,7 +97,10 @@ export async function runExpiryWorkerTick(): Promise<{ expired: number; skipped:
   expiryRunning = true;
   expiryState.running = true;
   try {
-    const expired = await runExpirySweep();
+    let expired = await runExpirySweep();
+    if (shouldUseFirestoreForCatalog()) {
+      expired += await expireDueFirestoreJobs().catch(() => 0);
+    }
     expiryState.lastRunAt = new Date().toISOString();
     expiryState.lastExpiredCount = expired;
     expiryState.totalExpiredCount += expired;

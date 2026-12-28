@@ -1,0 +1,51 @@
+name: Firestore Daily Catalog Migration (Free Tier)
+
+on:
+  schedule:
+    # Runs daily at 00:15 UTC (05:45 IST), right after Spark daily write quota resets
+    - cron: '15 0 * * *'
+  workflow_dispatch:
+    inputs:
+      max_writes:
+        description: 'Max Firestore writes for this run (Spark free tier is 20,000/day)'
+        required: false
+        default: '18000'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firestore-catalog-migration
+  cancel-in-progress: false
+
+jobs:
+  migrate-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      FIRESTORE_DAILY_WRITE_LIMIT: '18000'
+      FIRESTORE_DAILY_READ_LIMIT: '45000'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Run quota-bounded Firestore migration batch
+        working-directory: backend
+        run: |
+          MAX_WRITES="${{ github.event.inputs.max_writes || '18000' }}"
+          npx tsx src/scripts/migrateToFirestore.ts --max-writes="$MAX_WRITES" --page-size=250

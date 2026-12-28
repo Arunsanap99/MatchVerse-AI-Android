@@ -6,6 +6,16 @@ import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
 import { loadFxRates } from '../services/fxRates.js';
+import {
+  clearFirestoreCatalogCache,
+  getFirestoreCatalogStats,
+  getFirestoreCompanyById,
+  getFirestoreJobById,
+  getFirestoreSuggestions,
+  listFirestoreCompanies,
+  listFirestoreJobs,
+  shouldUseFirestoreForCatalog,
+} from '../services/catalog/catalogProvider.js';
 import { normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();
@@ -79,6 +89,7 @@ export function clearPublicJobsCache(): void {
   overviewCache = null;
   jobsListCache.clear();
   suggestionsCache.clear();
+  clearFirestoreCatalogCache();
 }
 
 function hasExpiredItem(payload: Record<string, unknown>, nowMs: number): boolean {
@@ -95,6 +106,24 @@ function escapeLike(input: string): string {
 }
 
 recruitmentRouter.get('/overview', async (_req, res) => {
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const stats = await getFirestoreCatalogStats();
+      if (stats) {
+        res.setHeader('X-Catalog-Provider', 'firebase');
+        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
+        res.json({
+          totalJobs: stats.published_jobs,
+          totalCompanies: stats.total_companies,
+          totalSources: stats.total_sources,
+          lastScanAt: stats.last_scan_at,
+        });
+        return;
+      }
+    } catch (err) {
+      logError('recruitment.overview.firestore', err);
+    }
+  }
   if (!env.hasSupabasePublic) {
     res.json({ totalJobs: 0, totalCompanies: 0, totalSources: 0, lastScanAt: null, configured: false });
     return;
@@ -182,6 +211,44 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
   const from = (page - 1) * limit;
   const to = from + limit - 1;
+
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const fb = await listFirestoreJobs({
+        q,
+        location,
+        company,
+        source,
+        companyId,
+        workMode,
+        experience,
+        employmentType,
+        category,
+        driveType,
+        skill,
+        postedWithinDays: Number.isNaN(postedWithinDays) ? undefined : postedWithinDays,
+        hasSalary,
+        salaryMin: Number.isFinite(salaryMin) ? salaryMin : undefined,
+        salaryMax: Number.isFinite(salaryMax) ? salaryMax : undefined,
+        sort,
+        remote,
+        page,
+        limit,
+      });
+      res.setHeader('X-Catalog-Provider', 'firebase');
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
+      res.json({
+        items: fb.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>)),
+        total: fb.total,
+        page: fb.page,
+        limit: fb.limit,
+        nextCursor: fb.nextCursor,
+      });
+      return;
+    } catch (err) {
+      logError('recruitment.jobs.list.firestore', err);
+    }
+  }
 
   const canCache = page <= 3 && !companyId;
   const cacheKey = canCache
@@ -292,6 +359,28 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
     res.status(404).json({ error: 'Job not found.' });
     return;
   }
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const doc = await getFirestoreJobById(req.params.jobId);
+      if (doc && doc.status === 'published') {
+        const expMs = doc.expires_at ? Date.parse(doc.expires_at) : NaN;
+        if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+          res.status(404).json({ error: 'Job not found.' });
+          return;
+        }
+        res.setHeader('X-Catalog-Provider', 'firebase');
+        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+        res.json(mapJobCard(doc as unknown as Record<string, unknown>));
+        return;
+      }
+      if (doc && doc.status !== 'published') {
+        res.status(404).json({ error: 'Job not found.' });
+        return;
+      }
+    } catch (err) {
+      logError('recruitment.jobs.detail.firestore', err);
+    }
+  }
   if (!env.hasSupabasePublic) {
     res.status(503).json({ error: 'Supabase is not configured.' });
     return;
@@ -318,14 +407,39 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
 });
 
 recruitmentRouter.get('/companies', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
+  const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const fb = await listFirestoreCompanies(q, page, limit);
+      res.setHeader('X-Catalog-Provider', 'firebase');
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
+      res.json({
+        items: fb.items.map((c) => ({
+          id: c.id,
+          name: c.name,
+          website: c.website ?? undefined,
+          careersUrl: c.careers_url ?? undefined,
+          logoUrl: c.logo_url ?? undefined,
+          industry: c.industry ?? undefined,
+          location: c.location ?? undefined,
+        })),
+        total: fb.total,
+        page: fb.page,
+        limit: fb.limit,
+        nextCursor: fb.nextCursor,
+      });
+      return;
+    } catch (err) {
+      logError('recruitment.companies.list.firestore', err);
+    }
+  }
   if (!env.hasSupabasePublic) {
     res.json({ items: [], total: 0, page: 1, limit: 20, nextCursor: null });
     return;
   }
   const supabase = getSupabasePublicClient();
-  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
-  const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
-  const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
@@ -484,6 +598,27 @@ recruitmentRouter.get('/companies/:companyId', async (req, res) => {
     res.status(404).json({ error: 'Company not found.' });
     return;
   }
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const c = await getFirestoreCompanyById(req.params.companyId);
+      if (c) {
+        res.setHeader('X-Catalog-Provider', 'firebase');
+        res.json({
+          id: c.id,
+          slug: c.slug,
+          name: c.name,
+          website: c.website,
+          careers_url: c.careers_url,
+          logo_url: c.logo_url,
+          industry: c.industry,
+          location: c.location,
+        });
+        return;
+      }
+    } catch (err) {
+      logError('recruitment.companies.detail.firestore', err);
+    }
+  }
   if (!env.hasSupabasePublic) {
     res.status(503).json({ error: 'Supabase is not configured.' });
     return;
@@ -507,12 +642,22 @@ recruitmentRouter.get('/companies/:companyId', async (req, res) => {
 });
 
 recruitmentRouter.get('/suggestions', async (req, res) => {
-  if (!env.hasSupabasePublic) {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+  if (!q) {
     res.json([]);
     return;
   }
-  const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
-  if (!q) {
+  if (shouldUseFirestoreForCatalog()) {
+    try {
+      const items = await getFirestoreSuggestions(q);
+      res.setHeader('X-Catalog-Provider', 'firebase');
+      res.json(items);
+      return;
+    } catch (err) {
+      logError('recruitment.suggestions.firestore', err);
+    }
+  }
+  if (!env.hasSupabasePublic) {
     res.json([]);
     return;
   }
