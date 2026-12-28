@@ -59,7 +59,9 @@ if (!supabaseUrl || !supabaseKey) {
 
 const sb = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
 const PAGE_SIZE = 500;
-const CONCURRENCY = 6;
+const CHECKPOINT_FILE = '.universal-backfill-checkpoint.json';
+let concurrency = 4;
+let cleanStreak = 0;
 
 interface JobRow {
   id: string;
@@ -151,42 +153,61 @@ async function main() {
       });
     }
 
-    // Bounded concurrent updates with retry & exact error logging (does NOT touch identity columns)
-    for (let i = 0; i < updates.length; i += CONCURRENCY) {
-      const slice = updates.slice(i, i + CONCURRENCY);
+    // Adaptive bounded concurrent updates with retry & exact error logging (does NOT touch identity columns)
+    for (let i = 0; i < updates.length; ) {
+      const step = concurrency;
+      const slice = updates.slice(i, i + step);
+      i += slice.length;
+      let sawTimeout = false;
       const results = await Promise.all(
         slice.map(async (u) => {
           for (let attempt = 0; attempt <= 2; attempt++) {
             const res = await sb.from('jobs').update(u.patch).eq('id', u.id);
             if (!res.error) return { ok: true as const };
+            if (res.error.code === '57014') sawTimeout = true;
             if (attempt === 2) {
               return { ok: false as const, id: u.id, message: res.error.message, code: res.error.code };
             }
-            await new Promise((r) => setTimeout(r, 250 * 2 ** attempt));
+            await new Promise((r) => setTimeout(r, 350 * 2 ** attempt));
           }
           return { ok: false as const, id: u.id, message: 'exhausted retries' };
         }),
       );
       for (const r of results) {
-        if (r.ok) updated++;
-        else {
+        if (r.ok) {
+          updated++;
+          cleanStreak++;
+        } else {
           errors++;
+          cleanStreak = 0;
           if (errors <= 20) console.error('UPDATE_ERROR', JSON.stringify(r));
         }
       }
+      if (sawTimeout) {
+        concurrency = Math.max(2, concurrency - 2);
+        cleanStreak = 0;
+        await new Promise((r) => setTimeout(r, 1500));
+      } else if (cleanStreak >= 200 && concurrency < 6) {
+        concurrency = Math.min(6, concurrency + 1);
+        cleanStreak = 0;
+      }
     }
 
-    if (scanned % 2500 === 0 || rows.length < PAGE_SIZE) {
-      console.log(
-        JSON.stringify({
-          scanned,
-          updated,
-          errors,
-          elapsedSec: Math.round((Date.now() - started) / 1000),
-          kindCounts,
-          stateCounts,
-        }),
-      );
+    const snap = {
+      lastId,
+      scanned,
+      updated,
+      errors,
+      concurrency,
+      elapsedSec: Math.round((Date.now() - started) / 1000),
+      updatedAt: new Date().toISOString(),
+      kindCounts,
+      stateCounts,
+    };
+    fs.writeFileSync(CHECKPOINT_FILE, JSON.stringify(snap, null, 2));
+
+    if (scanned % 2000 === 0 || rows.length < PAGE_SIZE) {
+      console.log(JSON.stringify(snap));
     }
   }
 
