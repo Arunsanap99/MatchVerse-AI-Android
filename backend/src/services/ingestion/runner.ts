@@ -48,6 +48,7 @@ import {
   shouldWriteToFirestoreIngestion,
 } from '../catalog/firestoreIngestion.js';
 import {
+  listEnabledFirestoreAtsBoards,
   recordFirestoreScanRun,
   shouldUseFirestoreForCatalog,
 } from '../catalog/catalogProvider.js';
@@ -1061,6 +1062,18 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
     errorCount: errors.length,
     errors: errors.slice(0, 10),
   };
+}
+
+export async function loadDynamicAtsBoards(sourceId: string): Promise<Array<{ identifier: string; companyName: string }>> {
+  if (!shouldWriteToFirestoreIngestion() && !shouldUseFirestoreForCatalog()) return [];
+  try {
+    const dynamic = await listEnabledFirestoreAtsBoards();
+    return dynamic
+      .filter((b) => b.type === sourceId)
+      .map((b) => ({ identifier: b.slug, companyName: b.name }));
+  } catch {
+    return [];
+  }
 }
 
 const active = new Map<string, Promise<ScanSummary>>();

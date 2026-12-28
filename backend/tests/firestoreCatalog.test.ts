@@ -23,6 +23,7 @@ import {
   getIngestionProviderMode,
   persistJobsToFirestorePrimary,
 } from '../src/services/catalog/firestoreIngestion.js';
+import { isAggregatorBoardSlug } from '../src/services/catalog/firestoreDiscoverySync.js';
 import type { NormalizedJob } from '../src/services/ingestion/types.js';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
@@ -297,4 +298,12 @@ test('Firebase-primary ingestion works independently when Supabase is unavailabl
 
   if (prevProvider === undefined) delete process.env.JOB_INGESTION_PROVIDER;
   else process.env.JOB_INGESTION_PROVIDER = prevProvider;
+});
+
+test('Aggregator board denylist excludes Jobgether and known job boards', () => {
+  assert.equal(isAggregatorBoardSlug('jobgether', 'Jobgether'), true);
+  assert.equal(isAggregatorBoardSlug('remoteok', 'RemoteOK'), true);
+  assert.equal(isAggregatorBoardSlug('hiredoor', 'HireDoor'), true);
+  assert.equal(isAggregatorBoardSlug('linear', 'Linear'), false);
+  assert.equal(isAggregatorBoardSlug('coder', 'Coder'), false);
 });
