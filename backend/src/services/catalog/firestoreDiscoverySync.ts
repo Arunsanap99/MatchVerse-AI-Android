@@ -70,7 +70,24 @@ export const AGGREGATOR_BOARD_SLUGS = new Set([
 ]);
 
 export interface EmbeddedAtsMatch {
-  type: 'greenhouse' | 'lever' | 'ashby' | 'workable' | 'smartrecruiters' | 'recruitee' | 'rippling' | 'breezy' | 'pinpoint';
+  type:
+    | 'greenhouse'
+    | 'lever'
+    | 'ashby'
+    | 'workable'
+    | 'smartrecruiters'
+    | 'recruitee'
+    | 'rippling'
+    | 'breezy'
+    | 'pinpoint'
+    | 'workday'
+    | 'successfactors'
+    | 'oraclecloud'
+    | 'eightfold'
+    | 'phenom'
+    | 'icims'
+    | 'darwinbox'
+    | 'zohorecruit';
   slug: string;
   boardUrl: string;
 }
@@ -85,6 +102,14 @@ const EMBEDDED_ATS_PATTERNS: Array<{ type: EmbeddedAtsMatch['type']; re: RegExp;
   { type: 'rippling', re: /https?:\/\/ats\.rippling\.com\/([a-z0-9_-]{2,64})\/jobs/gi, toUrl: (s) => `https://ats.rippling.com/${s}/jobs` },
   { type: 'breezy', re: /https?:\/\/([a-z0-9-]{2,64})\.breezy\.hr/gi, toUrl: (s) => `https://${s}.breezy.hr` },
   { type: 'pinpoint', re: /https?:\/\/([a-z0-9-]{2,64})\.pinpointhq\.com/gi, toUrl: (s) => `https://${s}.pinpointhq.com` },
+  { type: 'workday', re: /https?:\/\/([a-z0-9-]{2,64}\.wd\d+\.myworkdayjobs\.com)/gi, toUrl: (s) => `https://${s}` },
+  { type: 'successfactors', re: /https?:\/\/([a-z0-9.-]{3,64}\.successfactors\.(?:com|eu))/gi, toUrl: (s) => `https://${s}` },
+  { type: 'oraclecloud', re: /https?:\/\/([a-z0-9-]{2,64}\.fa\.[a-z0-9-]+\.oraclecloud\.com)/gi, toUrl: (s) => `https://${s}/hcmUI/CandidateExperience` },
+  { type: 'eightfold', re: /https?:\/\/([a-z0-9-]{2,64})\.eightfold\.ai/gi, toUrl: (s) => `https://${s}.eightfold.ai` },
+  { type: 'phenom', re: /https?:\/\/([a-z0-9-]{2,64})\.phenompeople\.com/gi, toUrl: (s) => `https://${s}.phenompeople.com` },
+  { type: 'icims', re: /https?:\/\/([a-z0-9-]{2,64})\.icims\.com/gi, toUrl: (s) => `https://${s}.icims.com` },
+  { type: 'darwinbox', re: /https?:\/\/([a-z0-9-]{2,64})\.darwinbox\.(?:in|com)/gi, toUrl: (s) => `https://${s}.darwinbox.in` },
+  { type: 'zohorecruit', re: /https?:\/\/([a-z0-9-]{2,64})\.zohorecruit\.(?:in|com)/gi, toUrl: (s) => `https://${s}.zohorecruit.in` },
 ];
 
 const IGNORED_ATS_SLUGS = new Set(['embed', 'api', 'v1', 'v0', 'j', 'jobs', 'careers', 'www', 'app', 'help', 'docs', 'blog']);

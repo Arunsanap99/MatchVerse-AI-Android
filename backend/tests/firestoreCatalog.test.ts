@@ -326,11 +326,26 @@ test('extractEmbeddedAtsLinks discovers embedded ATS boards and ignores generic/
     <iframe src="https://apply.workable.com/globex"></iframe>
     <a href="https://ats.rippling.com/initech/jobs">Rippling</a>
     <a href="https://acme-labs.pinpointhq.com">Pinpoint</a>
+    <a href="https://genpact.wd108.myworkdayjobs.com/External_Careers">Workday</a>
+    <a href="https://acme.darwinbox.in/ms/candidate/careers">Darwinbox</a>
+    <a href="https://arrise.zohorecruit.in/jobs/Careers">Zoho</a>
+    <a href="https://careers-acme.icims.com/jobs">iCIMS</a>
+    <a href="https://acme.eightfold.ai/careers">Eightfold</a>
   `;
   const found = extractEmbeddedAtsLinks(html);
   assert.deepEqual(
     found.map((f) => `${f.type}:${f.slug}`).sort(),
-    ['ashby:acme-ai', 'pinpoint:acme-labs', 'rippling:initech', 'workable:globex'],
+    [
+      'ashby:acme-ai',
+      'darwinbox:acme',
+      'eightfold:acme',
+      'icims:careers-acme',
+      'pinpoint:acme-labs',
+      'rippling:initech',
+      'workable:globex',
+      'workday:genpact.wd108.myworkdayjobs.com',
+      'zohorecruit:arrise',
+    ],
   );
 });
 
