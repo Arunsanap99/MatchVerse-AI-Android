@@ -82,6 +82,25 @@ const SHARED_NON_EMPLOYER_HOSTS = [
   'remoteok.com',
   'weworkremotely.com',
   'jobicy.com',
+  'devsunite.com',
+  'himalayas.app',
+  'hiredoor.in',
+  'workingnomads.com',
+  'jobspresso.co',
+  'nodesk.co',
+  'cryptojobslist.com',
+  'jobtechdev.se',
+  'jobbank.gc.ca',
+  'cutshort.io',
+  'foundit.in',
+  'shine.com',
+  'instahyre.com',
+  'hirist.tech',
+  'apna.co',
+  'hasjob.co',
+  'ycombinator.com',
+  'workatastartup.com',
+  'freshteam.com',
   'arbetsformedlingen.se',
   'adzuna.com',
   'adzuna.in',
@@ -170,6 +189,7 @@ export function isSharedNonEmployerHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/\.$/, '');
   if (!host || !host.includes('.')) return true;
   if (net.isIP(host) !== 0) return true;
+  if (/(^|\.)arbeitnow\./i.test(host)) return true;
   return SHARED_NON_EMPLOYER_HOSTS.some((shared) => host === shared || host.endsWith('.' + shared));
 }
 
@@ -230,8 +250,16 @@ export function isRasterLogoUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(valid);
     const p = u.pathname.toLowerCase();
+    const h = u.hostname.toLowerCase();
     // React Native Android <Image> does not reliably decode remote .svg files.
     if (p.endsWith('.svg') || p.endsWith('.svgz')) return false;
+    // Reject logos hosted directly on shared job-board/aggregator domains.
+    if (isSharedNonEmployerHost(h)) return false;
+    // Reject Google favicon proxy URLs pointing to shared job-board/aggregator domains.
+    if ((h === 'www.google.com' || h === 'google.com') && p.startsWith('/s2/favicons')) {
+      const targetDomain = u.searchParams.get('domain');
+      if (!targetDomain || isSharedNonEmployerHost(targetDomain)) return false;
+    }
     return true;
   } catch {
     return false;
@@ -795,33 +823,58 @@ async function persistCompanyMetadata(companyId: string, overview: CompanyOvervi
   void res;
 }
 
+function isNonHqLocation(value: string | null | undefined): boolean {
+  if (!value) return true;
+  return /^(remote|worldwide|global|anywhere|unspecified|hybrid|onsite|on[- ]site|work from home|wfh|n\/a|none|tbd|various|multiple)$/i.test(
+    value.trim(),
+  );
+}
+
+function isEmployerHttpsUrl(rawUrl?: string | null): string | null {
+  const valid = isValidHttpsUrl(rawUrl);
+  if (!valid) return null;
+  try {
+    const h = new URL(valid).hostname;
+    return isSharedNonEmployerHost(h) ? null : valid;
+  } catch {
+    return null;
+  }
+}
+
 function rowToOverview(row: Record<string, unknown> | null, fallbackName: string, fallbackId: string | null): CompanyOverview {
-  const website = isValidHttpsUrl(typeof row?.website === 'string' ? row.website : null);
-  const careersUrl = isValidHttpsUrl(typeof row?.careers_url === 'string' ? row.careers_url : null);
+  const website = isEmployerHttpsUrl(typeof row?.website === 'string' ? row.website : null);
+  const careersUrl = isEmployerHttpsUrl(typeof row?.careers_url === 'string' ? row.careers_url : null);
+  const rawDomain = typeof row?.domain === 'string' && row.domain.trim() ? row.domain.trim().toLowerCase() : null;
   const domain =
-    (typeof row?.domain === 'string' && row.domain.trim() ? row.domain.trim().toLowerCase() : null) ??
+    (rawDomain && !isSharedNonEmployerHost(rawDomain) ? rawDomain : null) ??
     extractVerifiedDomain(website) ??
     extractVerifiedDomain(careersUrl);
   const rawLogo = typeof row?.logo_url === 'string' ? row.logo_url : null;
   const logoUrl = rawLogo && isRasterLogoUrl(rawLogo) ? rawLogo : null;
+  const explicitHq = typeof row?.headquarters === 'string' && row.headquarters.trim() ? row.headquarters.trim() : null;
+  const fallbackLoc = typeof row?.location === 'string' && row.location.trim() ? row.location.trim() : null;
+  const headquarters =
+    explicitHq && !isNonHqLocation(explicitHq)
+      ? explicitHq
+      : fallbackLoc && !isNonHqLocation(fallbackLoc)
+        ? fallbackLoc
+        : null;
   return {
     id: typeof row?.id === 'string' ? row.id : fallbackId,
     name: typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : fallbackName,
     domain,
     logoUrl,
-    logoSource: typeof row?.logo_source === 'string' ? row.logo_source : logoUrl ? 'database' : null,
+    logoSource: logoUrl ? (typeof row?.logo_source === 'string' ? row.logo_source : 'database') : null,
     website,
     careersUrl,
-    verified: Boolean(row?.verified || domain),
+    verified: Boolean(domain),
     updatedAt:
       (typeof row?.metadata_updated_at === 'string' && row.metadata_updated_at) ||
       (typeof row?.updated_at === 'string' && row.updated_at) ||
       new Date().toISOString(),
     description: typeof row?.description === 'string' && row.description.trim() ? row.description.trim() : null,
     industry: typeof row?.industry === 'string' && row.industry.trim() ? row.industry.trim() : null,
-    headquarters:
-      (typeof row?.headquarters === 'string' && row.headquarters.trim() ? row.headquarters.trim() : null) ??
-      (typeof row?.location === 'string' && row.location.trim() ? row.location.trim() : null),
+    headquarters,
     foundedYear: typeof row?.founded_year === 'number' ? row.founded_year : null,
     employeeSize: typeof row?.employee_size === 'string' && row.employee_size.trim() ? row.employee_size.trim() : null,
     companyType: typeof row?.company_type === 'string' && row.company_type.trim() ? row.company_type.trim() : null,

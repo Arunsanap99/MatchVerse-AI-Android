@@ -58,12 +58,22 @@ test('never treats shared ATS hosts or aggregators as official employer domains'
     'https://jobs.smartrecruiters.com/Freshworks/744000168700409',
     'https://company.wd5.myworkdayjobs.com/en-US/careers',
     'https://www.linkedin.com/jobs/view/123',
+    'https://devsunite.com/jobs/bildx-ai-full-stack-ai-developer-intern-india-dec2026-4b05dd',
+    'https://www.arbeitnow.nl/jobs/companies/example/role-123',
+    'https://www.arbeitnow.co.uk/jobs/companies/openai/software-engineer-guardian-london-453619',
+    'https://himalayas.app/companies/acme/jobs/engineer',
+    'https://hiredoor.in/jobs/123',
     'http://stripe.com/jobs/search?gh_jid=1',
     'https://127.0.0.1/careers',
   ]) {
     assert.equal(extractVerifiedDomain(url), null, `Expected null domain for ${url}`);
   }
   assert.equal(isSharedNonEmployerHost('jobs.lever.co'), true);
+  assert.equal(isSharedNonEmployerHost('devsunite.com'), true);
+  assert.equal(isSharedNonEmployerHost('arbeitnow.fr'), true);
+  assert.equal(isRasterLogoUrl('https://devsunite.com/devsunite-logo-icon-dark-theme.png'), false);
+  assert.equal(isRasterLogoUrl('https://www.google.com/s2/favicons?sz=128&domain=arbeitnow.nl'), false);
+  assert.equal(isRasterLogoUrl('https://www.google.com/s2/favicons?sz=128&domain=stripe.com'), true);
   assert.equal(extractVerifiedDomain('https://stripe.com/jobs/search?gh_jid=8358823'), 'stripe.com');
   assert.equal(extractVerifiedDomain('https://careers.datadoghq.com/detail/12345/'), 'datadoghq.com');
   assert.equal(extractVerifiedDomain('https://www.druva.com/why-druva/explore/careers/jobs/7727374002/'), 'druva.com');
