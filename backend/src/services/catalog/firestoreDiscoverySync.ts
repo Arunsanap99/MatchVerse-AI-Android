@@ -63,6 +63,49 @@ export const AGGREGATOR_BOARD_SLUGS = new Set([
   'cutshort',
 ]);
 
+export interface EmbeddedAtsMatch {
+  type: 'greenhouse' | 'lever' | 'ashby' | 'workable' | 'smartrecruiters' | 'recruitee' | 'rippling' | 'breezy' | 'pinpoint';
+  slug: string;
+  boardUrl: string;
+}
+
+const EMBEDDED_ATS_PATTERNS: Array<{ type: EmbeddedAtsMatch['type']; re: RegExp; toUrl: (slug: string) => string }> = [
+  { type: 'greenhouse', re: /https?:\/\/(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io\/([a-z0-9_-]{2,64})/gi, toUrl: (s) => `https://job-boards.greenhouse.io/${s}` },
+  { type: 'lever', re: /https?:\/\/jobs\.lever\.co\/([a-z0-9_-]{2,64})/gi, toUrl: (s) => `https://jobs.lever.co/${s}` },
+  { type: 'ashby', re: /https?:\/\/jobs\.ashbyhq\.com\/([a-z0-9_-]{2,64})/gi, toUrl: (s) => `https://jobs.ashbyhq.com/${s}` },
+  { type: 'workable', re: /https?:\/\/apply\.workable\.com\/([a-z0-9_-]{2,64})/gi, toUrl: (s) => `https://apply.workable.com/${s}` },
+  { type: 'smartrecruiters', re: /https?:\/\/jobs\.smartrecruiters\.com\/([a-z0-9_-]{2,64})/gi, toUrl: (s) => `https://jobs.smartrecruiters.com/${s}` },
+  { type: 'recruitee', re: /https?:\/\/([a-z0-9-]{2,64})\.recruitee\.com/gi, toUrl: (s) => `https://${s}.recruitee.com` },
+  { type: 'rippling', re: /https?:\/\/ats\.rippling\.com\/([a-z0-9_-]{2,64})\/jobs/gi, toUrl: (s) => `https://ats.rippling.com/${s}/jobs` },
+  { type: 'breezy', re: /https?:\/\/([a-z0-9-]{2,64})\.breezy\.hr/gi, toUrl: (s) => `https://${s}.breezy.hr` },
+  { type: 'pinpoint', re: /https?:\/\/([a-z0-9-]{2,64})\.pinpointhq\.com/gi, toUrl: (s) => `https://${s}.pinpointhq.com` },
+];
+
+const IGNORED_ATS_SLUGS = new Set(['embed', 'api', 'v1', 'v0', 'j', 'jobs', 'careers', 'www', 'app', 'help', 'docs', 'blog']);
+
+/**
+ * Extracts verified embedded ATS board links from official company websites or careers HTML,
+ * moving discovery beyond guessed company slugs.
+ */
+export function extractEmbeddedAtsLinks(html: string): EmbeddedAtsMatch[] {
+  if (!html) return [];
+  const seen = new Set<string>();
+  const matches: EmbeddedAtsMatch[] = [];
+  for (const { type, re, toUrl } of EMBEDDED_ATS_PATTERNS) {
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      const slug = (m[1] || '').trim().toLowerCase();
+      if (!slug || slug.length < 2 || IGNORED_ATS_SLUGS.has(slug) || isAggregatorBoardSlug(slug)) continue;
+      const key = `${type}:${slug}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      matches.push({ type, slug, boardUrl: toUrl(slug) });
+    }
+  }
+  return matches;
+}
+
 export function isAggregatorBoardSlug(slug: string, name?: string): boolean {
   const s = (slug || '').trim().toLowerCase();
   const n = (name || '').trim().toLowerCase();

@@ -256,6 +256,13 @@ export async function fetchRawFromSource(
     for (const [type, identifier, companyName] of boards)
       if (type === sourceId && !rawBoards.some((b) => b?.identifier === identifier))
         rawBoards.push({ identifier, companyName });
+    // Dynamically include newly discovered & verified ATS boards from Firestore (no redeploy needed)
+    const dynamicBoards = await loadDynamicAtsBoards(sourceId);
+    for (const dbBoard of dynamicBoards) {
+      if (!rawBoards.some((b) => b?.identifier === dbBoard.identifier)) {
+        rawBoards.push(dbBoard);
+      }
+    }
     const jobs: RawJobCandidate[] = [];
     const errors: string[] = [];
     const validTargets: Array<{ identifier: string; companyName: string }> = [];
@@ -265,8 +272,14 @@ export async function fetchRawFromSource(
       const obj = entry as { identifier?: unknown; companyName?: unknown };
       const identifier = typeof obj.identifier === 'string' ? obj.identifier.trim() : '';
       const verifiedBoard = boards.find(([type, slug]) => type === sourceId && slug === identifier);
-      if (!verifiedBoard) continue;
-      validTargets.push({ identifier, companyName: verifiedBoard[2] });
+      if (verifiedBoard) {
+        validTargets.push({ identifier, companyName: verifiedBoard[2] });
+        continue;
+      }
+      const dynamicMatch = dynamicBoards.find((d) => d.identifier === identifier);
+      if (dynamicMatch) {
+        validTargets.push(dynamicMatch);
+      }
     }
 
     // Controlled parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.

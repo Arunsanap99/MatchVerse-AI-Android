@@ -23,7 +23,10 @@ import {
   getIngestionProviderMode,
   persistJobsToFirestorePrimary,
 } from '../src/services/catalog/firestoreIngestion.js';
-import { isAggregatorBoardSlug } from '../src/services/catalog/firestoreDiscoverySync.js';
+import {
+  extractEmbeddedAtsLinks,
+  isAggregatorBoardSlug,
+} from '../src/services/catalog/firestoreDiscoverySync.js';
 import type { NormalizedJob } from '../src/services/ingestion/types.js';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
@@ -306,4 +309,20 @@ test('Aggregator board denylist excludes Jobgether and known job boards', () => 
   assert.equal(isAggregatorBoardSlug('hiredoor', 'HireDoor'), true);
   assert.equal(isAggregatorBoardSlug('linear', 'Linear'), false);
   assert.equal(isAggregatorBoardSlug('coder', 'Coder'), false);
+});
+
+test('extractEmbeddedAtsLinks discovers embedded ATS boards and ignores generic/aggregator slugs', () => {
+  const html = `
+    <a href="https://jobs.ashbyhq.com/acme-ai">Careers</a>
+    <a href="https://boards.greenhouse.io/embed/job_board">Embed</a>
+    <a href="https://jobs.lever.co/jobgether">Agg</a>
+    <iframe src="https://apply.workable.com/globex"></iframe>
+    <a href="https://ats.rippling.com/initech/jobs">Rippling</a>
+    <a href="https://acme-labs.pinpointhq.com">Pinpoint</a>
+  `;
+  const found = extractEmbeddedAtsLinks(html);
+  assert.deepEqual(
+    found.map((f) => `${f.type}:${f.slug}`).sort(),
+    ['ashby:acme-ai', 'pinpoint:acme-labs', 'rippling:initech', 'workable:globex'],
+  );
 });
