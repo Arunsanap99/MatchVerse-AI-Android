@@ -182,31 +182,39 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
 }
 
 // identifier format: "company:wd1:site" e.g. "nvidia:wd5:NVIDIAExternalCareerSite"
-export async function fetchWorkdayBoard(identifier: string, companyName?: string): Promise<RawJobCandidate[]> {
+export async function fetchWorkdayBoard(
+  identifier: string,
+  companyName?: string,
+  opts?: { maxPages?: number; maxDurationMs?: number },
+): Promise<RawJobCandidate[]> {
   const [company, wd, site] = identifier.split(':');
   if (!company || !wd || !site) return [];
   const endpoint = `https://${company}.${wd}.myworkdayjobs.com/wday/cxs/${company}/${site}/jobs`;
   const collected: RawJobCandidate[] = [];
   const pageSize = 20;
+  const maxPages = opts?.maxPages ?? 50; // bounded per-board cap (up to 1,000 postings/run)
+  const maxDurationMs = opts?.maxDurationMs ?? 45_000; // hard wall-clock budget per tenant
+  const startedAt = Date.now();
 
   async function postWorkdayPage(offset: number): Promise<{ total?: number; jobPostings?: Array<Record<string, unknown>> } | null> {
-    const maxRetries = 3;
+    const maxRetries = 2;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (Date.now() - startedAt >= maxDurationMs) return null;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { ...DEFAULT_HEADERS, 'Content-Type': 'application/json' },
         body: JSON.stringify({ appliedFacets: {}, limit: pageSize, offset, searchText: '' }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) {
         return (await res.json()) as { total?: number; jobPostings?: Array<Record<string, unknown>> };
       }
       if (res.status === 429 || res.status === 503 || res.status === 502) {
-        if (attempt < maxRetries) {
+        if (attempt < maxRetries && Date.now() - startedAt < maxDurationMs - 2_000) {
           const retryAfter = Number(res.headers.get('retry-after'));
           const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
-            ? Math.min(10_000, retryAfter * 1000)
-            : Math.min(8_000, 1000 * 2 ** attempt + Math.floor(Math.random() * 300));
+            ? Math.min(4_000, retryAfter * 1000)
+            : Math.min(3_000, 800 * 2 ** attempt + Math.floor(Math.random() * 250));
           await new Promise((r) => setTimeout(r, delayMs));
           continue;
         }
@@ -218,8 +226,10 @@ export async function fetchWorkdayBoard(identifier: string, companyName?: string
     return null;
   }
 
-  for (let offset = 0; offset < 10000; offset += pageSize) {
-    if (offset > 0) await new Promise((r) => setTimeout(r, 150));
+  for (let page = 0; page < maxPages; page++) {
+    if (Date.now() - startedAt >= maxDurationMs) break;
+    if (page > 0) await new Promise((r) => setTimeout(r, 150));
+    const offset = page * pageSize;
     const data = await postWorkdayPage(offset);
     if (!data) break;
     const batch = data.jobPostings ?? [];
