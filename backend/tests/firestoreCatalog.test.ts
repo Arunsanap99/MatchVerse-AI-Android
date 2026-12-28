@@ -23,6 +23,7 @@ import {
   normalizeSupabaseJobToFirestore,
 } from '../src/services/catalog/catalogSchema.js';
 import {
+  enrichJobsWithFreeUrlDiscovery,
   getIngestionProviderMode,
   mapNormalizedJobsToFirestore,
   persistJobsToFirestorePrimary,
@@ -541,4 +542,90 @@ test('mapNormalizedJobsToFirestore upgrades embedded direct URLs and disables Ap
   const unresolved = mapped.jobs.find((j) => j.fingerprint === 'fp-unresolved-1')!;
   assert.equal(unresolved.apply_url_kind, 'unavailable');
   assert.equal(unresolved.job_details_url, 'https://himalayas.app/companies/acme/jobs/swe-unresolved');
+});
+
+test('enrichJobsWithFreeUrlDiscovery matches ATS pool, discovers JSON-LD, and allows exact LinkedIn fallback', async () => {
+  const base: Omit<NormalizedJob, 'applyUrl' | 'descriptionText' | 'fingerprint' | 'canonicalKey' | 'sourceId' | 'companyCareersUrl'> = {
+    externalId: 'ext-2',
+    companyName: 'Acme Corp',
+    title: 'Backend Engineer',
+    location: 'Bengaluru, India',
+    country: null,
+    remote: false,
+    employmentType: 'Full-time',
+    experienceLevel: null,
+    salaryText: null,
+    skills: ['Node.js'],
+    postedAt: '2026-12-29T00:00:00.000Z',
+    expiresAt: null,
+    lastSeenAt: '2026-12-29T01:00:00.000Z',
+    sources: [],
+  };
+
+  const enriched = await enrichJobsWithFreeUrlDiscovery(
+    [
+      {
+        ...base,
+        sourceId: 'devsunite',
+        title: 'Backend Engineer',
+        applyUrl: 'https://devsunite.com/jobs/acme-be',
+        descriptionText: 'No link',
+        fingerprint: 'fp-pool-1',
+        canonicalKey: 'ck-pool-1',
+      },
+      {
+        ...base,
+        sourceId: 'himalayas',
+        companyName: 'Globex',
+        title: 'Data Engineer',
+        applyUrl: 'https://himalayas.app/companies/globex/jobs/de',
+        companyCareersUrl: 'https://globex.example/careers',
+        descriptionText: 'No link',
+        fingerprint: 'fp-jsonld-1',
+        canonicalKey: 'ck-jsonld-1',
+      },
+      {
+        ...base,
+        sourceId: 'remotive',
+        companyName: 'Initech',
+        title: 'QA Engineer',
+        applyUrl: 'https://remotive.com/remote-jobs/qa-1',
+        descriptionText: 'View on https://www.linkedin.com/jobs/view/3999111222',
+        fingerprint: 'fp-li-1',
+        canonicalKey: 'ck-li-1',
+      },
+    ],
+    [
+      {
+        companyName: 'Acme Corp',
+        title: 'Backend Engineer',
+        location: 'Bengaluru, India',
+        applyUrl: 'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab',
+        sourceId: 'lever',
+      },
+    ],
+    {
+      fetchJsonLd: async () => [
+        {
+          title: 'Data Engineer',
+          url: 'https://jobs.ashbyhq.com/globex/12345678-1234-1234-1234-1234567890ab',
+        },
+      ],
+    },
+  );
+
+  const mapped = mapNormalizedJobsToFirestore(enriched);
+  assert.equal(mapped.jobs.find((j) => j.fingerprint === 'fp-pool-1')!.apply_url_kind, 'direct');
+  assert.equal(
+    mapped.jobs.find((j) => j.fingerprint === 'fp-pool-1')!.apply_url,
+    'https://jobs.lever.co/acme/12345678-1234-1234-1234-1234567890ab/apply',
+  );
+  assert.equal(
+    mapped.jobs.find((j) => j.fingerprint === 'fp-jsonld-1')!.apply_url,
+    'https://jobs.ashbyhq.com/globex/12345678-1234-1234-1234-1234567890ab/application',
+  );
+  assert.equal(
+    mapped.jobs.find((j) => j.fingerprint === 'fp-li-1')!.apply_url,
+    'https://www.linkedin.com/jobs/view/3999111222',
+  );
 });

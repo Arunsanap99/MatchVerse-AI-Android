@@ -196,6 +196,17 @@ function classifyUrl(url: string): 'direct' | 'listing' | 'unavailable' {
   }
 }
 
+function isExactLinkedInJobUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'linkedin.com' && host !== 'www.linkedin.com') return false;
+    return /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function resolveApplyTarget(job: {
   applyUrl?: string | null;
   jobDetailsUrl?: string | null;
@@ -236,8 +247,9 @@ export function resolveApplyTarget(job: {
   }
 
   // Never redirect Apply Now to DevsUnite, HireDoor, or other aggregators.
-  // Keep original listing URL preserved in jobDetailsUrl for attribution only.
-  if (!rawHost || isAggregatorHost(rawHost)) {
+  // Allow exact canonical LinkedIn /jobs/view/<id> fallback only when no official URL is available.
+  const exactLinkedIn = isExactLinkedInJobUrl(upgraded.applyUrl);
+  if (!rawHost || (isAggregatorHost(rawHost) && !exactLinkedIn)) {
     return {
       url: null,
       kind: 'unavailable',
@@ -250,9 +262,11 @@ export function resolveApplyTarget(job: {
     };
   }
 
-  const kind: ApplyUrlKind = job.applyUrlKind === 'direct' || job.applyUrlKind === 'listing'
-    ? job.applyUrlKind
-    : classifyUrl(upgraded.applyUrl);
+  const kind: ApplyUrlKind = exactLinkedIn
+    ? 'direct'
+    : job.applyUrlKind === 'direct' || job.applyUrlKind === 'listing'
+      ? job.applyUrlKind
+      : classifyUrl(upgraded.applyUrl);
 
   const host = rawHost.replace(/^www\./, '');
 

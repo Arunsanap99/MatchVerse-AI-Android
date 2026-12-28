@@ -12,8 +12,150 @@ import {
 import { sharedDiscoveryQueue } from '../ingestion/discoveryQueue.js';
 import {
   extractExactLinkedInJob,
+  isSafePublicFetchUrl,
   resolveUniversalDestination,
 } from '../ingestion/universalResolver.js';
+import {
+  computeTitleSimilarity,
+  resolveLeadWithEvidence,
+  type VerifiedCatalogJob,
+} from '../ingestion/leadResolver.js';
+
+const jsonLdPageCache = new Map<string, { candidates: Array<{ url: string; title: string }>; expiresAt: number }>();
+const JSONLD_CACHE_TTL_MS = 15 * 60_000;
+
+async function fetchJsonLdCandidatesCached(careersUrl: string): Promise<Array<{ url: string; title: string }>> {
+  const cached = jsonLdPageCache.get(careersUrl);
+  if (cached && cached.expiresAt > Date.now()) return cached.candidates;
+  if (!isSafePublicFetchUrl(careersUrl)) return [];
+  try {
+    const res = await fetch(careersUrl, {
+      redirect: 'follow',
+      headers: {
+        Accept: 'text/html',
+        'User-Agent': 'MatchVerse-Ingestion/1.0 (+https://matchverse-ai-android.onrender.com)',
+      },
+      signal: AbortSignal.timeout(3_500),
+    });
+    if (!res.ok || !(res.headers.get('content-type') || '').toLowerCase().includes('text/html')) return [];
+    const html = (await res.text()).slice(0, 150_000);
+    const blocks = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) ?? [];
+    const candidates: Array<{ url: string; title: string }> = [];
+    const visit = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) visit(item);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if (obj['@graph']) visit(obj['@graph']);
+      if (String(obj['@type'] ?? '').toLowerCase() === 'jobposting' && typeof obj.url === 'string' && typeof obj.title === 'string') {
+        candidates.push({ url: obj.url, title: obj.title });
+      }
+    };
+    for (const block of blocks) {
+      try {
+        visit(JSON.parse(block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '').trim()));
+      } catch {
+        continue;
+      }
+    }
+    jsonLdPageCache.set(careersUrl, { candidates, expiresAt: Date.now() + JSONLD_CACHE_TTL_MS });
+    return candidates;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Runs the full free URL discovery pipeline (ATS pool matching + cached official careers JSON-LD)
+ * with bounded concurrency and timeouts before saving newly scraped jobs to Firestore.
+ */
+export async function enrichJobsWithFreeUrlDiscovery(
+  jobs: NormalizedJob[],
+  externalVerifiedPool: VerifiedCatalogJob[] = [],
+  options?: { concurrency?: number; fetchJsonLd?: (url: string) => Promise<Array<{ url: string; title: string }>> },
+): Promise<NormalizedJob[]> {
+  const pool: VerifiedCatalogJob[] = [
+    ...externalVerifiedPool,
+    ...jobs
+      .filter((j) => {
+        try {
+          return !isAggregatorListingHost(new URL(j.applyUrl).hostname);
+        } catch {
+          return false;
+        }
+      })
+      .map((j) => ({
+        companyName: j.companyName,
+        title: j.title,
+        location: j.location,
+        applyUrl: j.applyUrl,
+        sourceId: j.sourceId,
+        postedAt: j.postedAt,
+      })),
+  ];
+
+  const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
+  const loader = options?.fetchJsonLd ?? fetchJsonLdCandidatesCached;
+  const out = [...jobs];
+  const unresolvedIndices: number[] = [];
+
+  for (let i = 0; i < out.length; i++) {
+    const j = out[i];
+    const isAgg = (() => {
+      try {
+        return isAggregatorListingHost(new URL(j.applyUrl).hostname);
+      } catch {
+        return true;
+      }
+    })();
+    if (!isAgg) continue;
+
+    // Stage 2: Verified ATS pool match (zero network cost)
+    const matched = resolveLeadWithEvidence(
+      { companyName: j.companyName, title: j.title, location: j.location, postedAt: j.postedAt },
+      pool,
+    );
+    if (matched.matched && matched.applyUrl) {
+      out[i] = { ...j, jobDetailsUrl: j.jobDetailsUrl ?? j.applyUrl, applyUrl: matched.applyUrl };
+      continue;
+    }
+
+    if (j.companyCareersUrl) unresolvedIndices.push(i);
+  }
+
+  // Stage 3: Bounded official careers-page JobPosting JSON-LD discovery (cached + 3.5s timeout)
+  for (let i = 0; i < unresolvedIndices.length; i += concurrency) {
+    const batch = unresolvedIndices.slice(i, i + concurrency);
+    await Promise.all(
+      batch.map(async (idx) => {
+        const j = out[idx];
+        const careersUrl = j.companyCareersUrl;
+        if (!careersUrl) return;
+        const cands = await loader(careersUrl);
+        let bestUrl: string | null = null;
+        let bestSim = 0;
+        for (const c of cands) {
+          const clean = sanitizeHttpUrl(c.url);
+          if (!clean) continue;
+          const dest = resolveUniversalDestination({ officialEmployerUrl: clean, atsUrl: clean, sourceId: j.sourceId });
+          if (dest.destinationType !== 'official_direct_apply' && dest.destinationType !== 'official_ats_apply') continue;
+          const sim = computeTitleSimilarity(j.title, c.title);
+          if (sim >= 0.6 && sim > bestSim && dest.selectedUrl) {
+            bestSim = sim;
+            bestUrl = dest.selectedUrl;
+          }
+        }
+        if (bestUrl) {
+          out[idx] = { ...j, jobDetailsUrl: j.jobDetailsUrl ?? j.applyUrl, applyUrl: bestUrl };
+        }
+      }),
+    );
+  }
+
+  return out;
+}
 import {
   recordFirestoreScanRun,
   upsertCompaniesIncremental,
@@ -163,11 +305,13 @@ export function mapNormalizedJobsToFirestore(
         });
         resolvedDetailsUrl = resolvedDetailsUrl ?? job.applyUrl;
         if (fallbackDest.destinationType === 'linkedin_exact_job' && fallbackDest.selectedUrl) {
+          // Exact canonical LinkedIn vacancy URL is allowed as Apply Now fallback when no official URL exists.
           resolvedApplyUrl = fallbackDest.selectedUrl;
-          resolvedKind = 'unavailable'; // Keep Apply Now disabled until official direct URL exists
+          resolvedKind = 'direct';
         } else {
           resolvedKind = 'unavailable';
         }
+        // Keep enqueued so scheduled URL resolution upgrades to an official employer/ATS URL whenever available.
         sharedDiscoveryQueue.enqueue(`direct_url:${job.fingerprint}`, 'application_url', { companyName: job.companyName });
       }
     }
@@ -226,11 +370,16 @@ export async function persistJobsToFirestorePrimary(
   options?: {
     existingIdByFingerprint?: Map<string, string>;
     existingCompanyIdBySlug?: Map<string, string>;
+    verifiedPool?: VerifiedCatalogJob[];
+    fetchJsonLd?: (url: string) => Promise<Array<{ url: string; title: string }>>;
     adapter?: CatalogWriteAdapter;
   },
 ): Promise<FirestorePrimaryPersistResult> {
+  const enriched = await enrichJobsWithFreeUrlDiscovery(jobs, options?.verifiedPool, {
+    fetchJsonLd: options?.fetchJsonLd,
+  });
   const mapped = mapNormalizedJobsToFirestore(
-    jobs,
+    enriched,
     options?.existingIdByFingerprint,
     options?.existingCompanyIdBySlug,
   );

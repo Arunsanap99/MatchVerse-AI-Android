@@ -209,7 +209,12 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     salary_text: capText(row.salary_text, 120),
     description_text: capText(row.description_text, MAX_DESCRIPTION_CHARS),
     apply_url: urls.applyUrl,
-    apply_url_kind: row.apply_url_kind === 'unavailable' ? 'unavailable' : urls.applyUrlKind,
+    apply_url_kind:
+      row.apply_url_kind === 'unavailable'
+        ? 'unavailable'
+        : row.apply_url_kind === 'direct' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d{7,15}$/i.test(urls.applyUrl)
+          ? 'direct'
+          : urls.applyUrlKind,
     job_details_url: urls.jobDetailsUrl,
     company_website_url: urls.companyWebsiteUrl,
     company_careers_url: urls.companyCareersUrl,
