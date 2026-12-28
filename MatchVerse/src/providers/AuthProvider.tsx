@@ -144,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (!active) return;
       changed = true;
+      setLoading(false);
       profileRequest.current++;
       setProfile((previous) => (previous?.id === nextSession?.user.id ? previous : null));
       setSession(nextSession);
