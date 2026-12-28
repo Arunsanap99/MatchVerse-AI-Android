@@ -2,6 +2,10 @@ export interface JobSourceRef {
   sourceId: string;
   externalId?: string;
   applyUrl: string;
+  jobDetailsUrl?: string;
+  companyWebsiteUrl?: string;
+  companyCareersUrl?: string;
+  applyUrlKind?: 'direct' | 'listing' | 'unavailable';
   seenAt: string;
 }
 
@@ -10,6 +14,10 @@ export interface NormalizedJob {
   canonicalKey: string;
   companyName: string;
   companyLogoUrl?: string | null;
+  companyWebsiteUrl?: string | null;
+  companyCareersUrl?: string | null;
+  jobDetailsUrl?: string | null;
+  applyUrlKind?: 'direct' | 'listing' | 'unavailable';
   title: string;
   location: string | null;
   country: string | null;
@@ -31,6 +39,9 @@ export interface NormalizedJob {
 export interface RawJobCandidate {
   companyName?: string | null;
   companyLogoUrl?: string | null;
+  companyWebsiteUrl?: string | null;
+  companyCareersUrl?: string | null;
+  jobDetailsUrl?: string | null;
   title?: string | null;
   location?: string | null;
   country?: string | null;

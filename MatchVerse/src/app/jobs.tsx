@@ -9,6 +9,7 @@ import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
@@ -162,7 +163,8 @@ export default function Jobs() {
   const keyExtractor = useCallback((j: LiveJob) => j.id, []);
   const renderItem = useCallback(
     ({ item: j }: { item: LiveJob }) => {
-      const available = verifiedJobUrl(j);
+      const target = resolveApplyTarget(j);
+      const available = verifiedJobUrl(j) && target.kind !== 'unavailable';
       const isSaved = savedIds.includes(j.id);
       return (
         <Pressable
@@ -183,14 +185,14 @@ export default function Jobs() {
               {available ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel={`Apply Now to ${j.title}`}
+                  accessibilityLabel={`${target.label} to ${j.title}`}
                   onPress={(e) => {
                     e.stopPropagation?.();
                     void openDirectApply(j);
                   }}
                   style={cardStyles.applyBtn}
                 >
-                  <Text style={cardStyles.applyText}>Apply Now</Text>
+                  <Text style={cardStyles.applyText}>{target.label}</Text>
                 </Pressable>
               ) : (
                 <Text style={cardStyles.time}>Unavailable</Text>

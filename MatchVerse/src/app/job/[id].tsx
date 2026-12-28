@@ -27,6 +27,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BackHeader } from '@/components/mv/AppHeader';
 import { MatchPill, PrimaryButton, StickyFooter } from '@/components/mv/Primitives';
 import { COLORS } from '@/constants/mockData';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl,resolveApplication, fetchPublishedJobById, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
 import { useAuth } from '@/providers/AuthProvider';
 
@@ -112,7 +113,8 @@ export default function JobDetailScreen() {
   }, [params.id,user?.id]);
 
   const [blocked,block]=useState('');
-  const canApply=job&&blocked!==job.id&&verifiedJobUrl(job);
+  const applyTarget = job ? resolveApplyTarget(job) : null;
+  const canApply = Boolean(job && blocked !== job.id && verifiedJobUrl(job) && applyTarget?.kind !== 'unavailable');
   const handleOpenApply=async()=>{
     if(!job||!canApply)return;
     try{const url=await resolveApplication(job.id);
@@ -261,8 +263,23 @@ export default function JobDetailScreen() {
               job={job}
               fallbackIndustry={company?.industry}
               fallbackLocation={company?.location}
-              fallbackWebsite={company?.website}
+              fallbackWebsite={applyTarget?.companyWebsiteUrl || company?.website}
             />
+            {(applyTarget?.companyWebsiteUrl || company?.website || applyTarget?.companyCareersUrl || company?.careers_url) && (
+              <View style={{ gap: 8 }}>
+                <Text style={ui.title}>Official Links</Text>
+                {(applyTarget?.companyWebsiteUrl || company?.website)?.startsWith('https://') && (
+                  <Pressable onPress={() => void Linking.openURL((applyTarget?.companyWebsiteUrl || company?.website)!)}>
+                    <Text style={ui.link}>Official Company Website ↗</Text>
+                  </Pressable>
+                )}
+                {(applyTarget?.companyCareersUrl || company?.careers_url)?.startsWith('https://') && (
+                  <Pressable onPress={() => void Linking.openURL((applyTarget?.companyCareersUrl || company?.careers_url)!)}>
+                    <Text style={ui.link}>Company Careers Page ↗</Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
             {job.companyId && (
               <PrimaryButton
                 title="View Full Company Profile"
@@ -390,7 +407,7 @@ export default function JobDetailScreen() {
           </View>
         )}
 
-        {tab==='Overview'&&canApply&&<Pressable style={ui.box} onPress={handleOpenApply}><Text style={styles.sectionTitle}>Official application</Text><Text style={{color:COLORS.blue}}>{job.companyName} - {new URL(job.applyUrl).hostname}</Text></Pressable>}
+        {tab==='Overview'&&canApply&&applyTarget?.url&&<Pressable style={ui.box} onPress={handleOpenApply}><Text style={styles.sectionTitle}>{applyTarget.isDirect ? 'Official direct application' : 'Verified job listing'}</Text><Text style={{color:COLORS.blue}}>{job.companyName} - {applyTarget.host || new URL(applyTarget.url).hostname}</Text>{!applyTarget.isDirect && <Text style={ui.muted}>Opens the verified job-specific listing to complete your application.</Text>}</Pressable>}
         <PrimaryButton
           title={markedApplied ? 'View application' : 'Mark Applied'}
           variant="outline"
@@ -412,14 +429,14 @@ export default function JobDetailScreen() {
             <Bookmark size={20} color={saved ? '#2563EB' : COLORS.navy} fill={saved ? '#2563EB' : 'none'} strokeWidth={1.9} />
           </Pressable>
           <View style={styles.footerApplyWrap}>
-            {canApply ? (
+            {canApply && applyTarget ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Apply Now"
+                accessibilityLabel={applyTarget.label}
                 onPress={handleOpenApply}
                 style={styles.footerApply}
               >
-                <Text style={styles.footerApplyText}>Apply Now</Text>
+                <Text style={styles.footerApplyText}>{applyTarget.label}</Text>
               </Pressable>
             ) : (
               <Text style={styles.footerUnavailable}>Application unavailable</Text>

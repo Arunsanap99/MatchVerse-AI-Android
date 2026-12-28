@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { COLORS } from '@/constants/mockData';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl, type LiveJob } from '@/lib/jobsData';
 
 const CATEGORIES = ['For You', 'Design & Product', 'AI & Engineering', 'Remote', 'Full-time'];
@@ -260,6 +261,7 @@ function AIJobMatchesScreen() {
         {!loading &&
           jobs.map((job) => {
             const saved = savedIds.includes(job.id);
+            const target = resolveApplyTarget(job);
 
             return (
               <Pressable key={job.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
@@ -289,15 +291,15 @@ function AIJobMatchesScreen() {
 
                 <View style={styles.cardBottom}>
                   <View style={styles.actions}>
-                    {verifiedJobUrl(job)?(<Pressable
+                    {verifiedJobUrl(job) && target.kind !== 'unavailable' ? (<Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`Apply Now to ${job.title}`}
+                      accessibilityLabel={`${target.label} to ${job.title}`}
                       style={styles.applyBtn}
                       onPress={() => {
                         router.push(('/apply/' + job.id) as import('expo-router').Href);
                       }}
                     >
-                      <Text style={styles.applyText}>Apply Now</Text>
+                      <Text style={styles.applyText}>{target.label}</Text>
                     </Pressable>):<Text style={styles.time}>Unavailable</Text>}
                     <Pressable
                       accessibilityRole="button"

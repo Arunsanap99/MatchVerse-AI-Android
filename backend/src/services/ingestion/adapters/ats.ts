@@ -64,13 +64,15 @@ export async function fetchGreenhouseBoard(boardToken: string, companyName?: str
     const locObj = j.location as { name?: string } | undefined;
     return {
       sourceId: 'greenhouse',
-    salaryText: atsSalary(j),
+      salaryText: atsSalary(j),
       externalId: `${boardToken}:${String(j.id ?? '')}`,
       companyName: companyName || boardToken,
       title: String(j.title ?? ''),
       location: locObj?.name ?? null,
       descriptionText: typeof j.content === 'string' ? j.content : null,
       applyUrl: typeof j.absolute_url === 'string' ? j.absolute_url : null,
+      jobDetailsUrl: typeof j.absolute_url === 'string' ? j.absolute_url : null,
+      companyCareersUrl: `https://job-boards.greenhouse.io/${encodeURIComponent(boardToken)}`,
       postedAt: typeof j.updated_at === 'string' ? j.updated_at : null,
     };
   });
@@ -84,7 +86,7 @@ export async function fetchLeverBoard(slug: string, companyName?: string): Promi
     const cats = j.categories as { location?: string; commitment?: string } | undefined;
     return {
       sourceId: 'lever',
-    salaryText: atsSalary(j),
+      salaryText: atsSalary(j),
       externalId: `${slug}:${String(j.id ?? '')}`,
       companyName: companyName || slug,
       title: String(j.text ?? ''),
@@ -92,7 +94,9 @@ export async function fetchLeverBoard(slug: string, companyName?: string): Promi
       employmentType: cats?.commitment ?? null,
       remote: j.workplaceType === 'remote',
       descriptionText: typeof j.descriptionPlain === 'string' ? j.descriptionPlain : null,
-      applyUrl: typeof j.hostedUrl === 'string' ? j.hostedUrl : null,
+      applyUrl: typeof j.applyUrl === 'string' ? j.applyUrl : typeof j.hostedUrl === 'string' ? `${j.hostedUrl.replace(/\/+$/, '')}/apply` : null,
+      jobDetailsUrl: typeof j.hostedUrl === 'string' ? j.hostedUrl : null,
+      companyCareersUrl: `https://jobs.lever.co/${encodeURIComponent(slug)}`,
       postedAt: typeof j.createdAt === 'number' ? new Date(j.createdAt).toISOString() : null,
     };
   });
@@ -112,7 +116,9 @@ export async function fetchAshbyBoard(slug: string, companyName?: string): Promi
     remote: Boolean(j.isRemote),
     employmentType: typeof j.employmentType === 'string' ? j.employmentType : null,
     descriptionText: typeof j.descriptionPlain === 'string' ? j.descriptionPlain : null,
-    applyUrl: typeof j.jobUrl === 'string' ? j.jobUrl : null,
+    applyUrl: typeof j.applyUrl === 'string' ? j.applyUrl : typeof j.jobUrl === 'string' ? `${j.jobUrl.replace(/\/+$/, '')}/application` : null,
+    jobDetailsUrl: typeof j.jobUrl === 'string' ? j.jobUrl : null,
+    companyCareersUrl: `https://jobs.ashbyhq.com/${encodeURIComponent(slug)}`,
     postedAt: typeof j.publishedAt === 'string' ? j.publishedAt : null,
   }));
 }
@@ -168,6 +174,8 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
       remote: Boolean(loc?.remote),
       employmentType: typeObj?.label ?? null,
       applyUrl: id ? `https://jobs.smartrecruiters.com/${encodeURIComponent(companyId)}/${encodeURIComponent(id)}` : null,
+      jobDetailsUrl: id ? `https://jobs.smartrecruiters.com/${encodeURIComponent(companyId)}/${encodeURIComponent(id)}` : null,
+      companyCareersUrl: `https://jobs.smartrecruiters.com/${encodeURIComponent(companyId)}`,
       postedAt: typeof j.releasedDate === 'string' ? j.releasedDate : null,
     };
   });
@@ -197,6 +205,8 @@ export async function fetchWorkdayBoard(identifier: string, companyName?: string
         title: String(j.title ?? ''),
         location: typeof j.locationsText === 'string' ? j.locationsText : null,
         applyUrl: externalPath ? `https://${company}.${wd}.myworkdayjobs.com/${site}${externalPath}` : null,
+        jobDetailsUrl: externalPath ? `https://${company}.${wd}.myworkdayjobs.com/${site}${externalPath}` : null,
+        companyCareersUrl: `https://${company}.${wd}.myworkdayjobs.com/${site}`,
       });
     }
     if (batch.length < pageSize) break;

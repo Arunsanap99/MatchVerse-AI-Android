@@ -43,6 +43,7 @@ export type Company = {
   industry: string | null;
   location: string | null;
   website: string | null;
+  careers_url: string | null;
 };
 
 export type Job = {
@@ -181,7 +182,7 @@ export async function fetchCompanyById(companyId: string): Promise<Company | nul
   if (!isSupabaseConfigured) return null;
   const { data, error } = await getSupabaseClient()
     .from('companies')
-    .select('id, name, industry, location, website')
+    .select('id, name, industry, location, website, careers_url')
     .eq('id', companyId)
     .maybeSingle();
   if (error) throw new Error(error.message);
@@ -192,6 +193,7 @@ export async function fetchCompanyById(companyId: string): Promise<Company | nul
         industry: data.industry,
         location: data.location,
         website: data.website,
+        careers_url: data.careers_url ?? null,
       }
     : null;
 }

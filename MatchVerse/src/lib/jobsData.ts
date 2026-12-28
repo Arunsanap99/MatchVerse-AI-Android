@@ -1,4 +1,5 @@
 import { cleanPosting } from '@/components/mv/cleanPosting';
+import { resolveApplyTarget, type ApplyUrlKind } from '@/lib/directApply';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 export interface LiveJob {
@@ -7,7 +8,7 @@ export interface LiveJob {
   title: string;
   companyId: string | null;
   companyName: string;
-  company?: { logo_url?: string | null; website?: string | null } | null;
+  company?: { logo_url?: string | null; website?: string | null; careers_url?: string | null } | null;
   location: string | null;
   country: string | null;
   remote: boolean;
@@ -16,8 +17,12 @@ export interface LiveJob {
   salaryText: string | null;
   descriptionText: string | null;
   applyUrl: string;
+  applyUrlKind?: ApplyUrlKind;
+  jobDetailsUrl?: string | null;
+  companyWebsiteUrl?: string | null;
+  companyCareersUrl?: string | null;
   sourceId: string | null;
-  sources: { sourceId?: string; applyUrl?: string }[];
+  sources: { sourceId?: string; applyUrl?: string; jobDetailsUrl?: string; companyWebsiteUrl?: string; companyCareersUrl?: string; applyUrlKind?: ApplyUrlKind }[];
   skills: string[];
   postedAt: string | null;
   expiresAt: string | null;
@@ -35,7 +40,7 @@ export interface LiveCompany {
 }
 
 const CARD_COLS =
-  'id, min_years, title, company_id, company_name, company:companies(logo_url,website), location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+  'id, min_years, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
 
 const JOBS_CACHE_TTL_MS = 15_000;
 const JOBS_CACHE_MAX = 20;
@@ -58,13 +63,40 @@ function decodeField(v: unknown): string {
 }
 
 function mapJob(r: Record<string, unknown>): LiveJob {
+  const sources = Array.isArray(r.sources) ? (r.sources as LiveJob['sources']) : [];
+  const primaryRef = sources[0];
+  const company = r.company as LiveJob['company'];
+  const rawApplyUrl = String(r.apply_url ?? '');
+  const resolved = resolveApplyTarget({
+    applyUrl: rawApplyUrl,
+    jobDetailsUrl:
+      (typeof r.job_details_url === 'string' ? r.job_details_url : null) ??
+      primaryRef?.jobDetailsUrl ??
+      null,
+    companyWebsiteUrl:
+      (typeof r.company_website_url === 'string' ? r.company_website_url : null) ??
+      primaryRef?.companyWebsiteUrl ??
+      company?.website ??
+      null,
+    companyCareersUrl:
+      (typeof r.company_careers_url === 'string' ? r.company_careers_url : null) ??
+      primaryRef?.companyCareersUrl ??
+      company?.careers_url ??
+      null,
+    applyUrlKind:
+      (r.apply_url_kind === 'direct' || r.apply_url_kind === 'listing' ? r.apply_url_kind : null) ??
+      primaryRef?.applyUrlKind ??
+      null,
+    expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
+    company,
+  });
   return {
     id: String(r.id),
     minYears: Number(r.min_years) || 0,
     title: decodeField(r.title),
     companyId: typeof r.company_id === 'string' ? r.company_id : null,
     companyName: decodeField(r.company_name),
-    company: r.company as LiveJob['company'],
+    company,
     location: typeof r.location === 'string' ? decodeField(r.location) : null,
     country: typeof r.country === 'string' ? decodeField(r.country) : null,
     remote: Boolean(r.remote),
@@ -72,9 +104,13 @@ function mapJob(r: Record<string, unknown>): LiveJob {
     experienceLevel: typeof r.experience_level === 'string' ? decodeField(r.experience_level) : null,
     salaryText: typeof r.salary_text === 'string' ? decodeField(r.salary_text) : null,
     descriptionText: typeof r.description_text === 'string' ? r.description_text : null,
-    applyUrl: String(r.apply_url ?? ''),
+    applyUrl: resolved.url ?? rawApplyUrl,
+    applyUrlKind: resolved.kind,
+    jobDetailsUrl: resolved.jobDetailsUrl,
+    companyWebsiteUrl: resolved.companyWebsiteUrl,
+    companyCareersUrl: resolved.companyCareersUrl,
     sourceId: typeof r.source_id === 'string' ? r.source_id : null,
-    sources: Array.isArray(r.sources) ? (r.sources as LiveJob['sources']) : [],
+    sources,
     skills: Array.isArray(r.skills) ? r.skills.map(String) : [],
     postedAt: typeof r.posted_at === 'string' ? r.posted_at : null,
     expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
@@ -431,18 +467,25 @@ export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'ap
 export async function resolveApplication(id: string) {
   const j = await fetchPublishedJobById(id);
   if (!j || !verifiedJobUrl(j)) return null;
-  if (j.sourceId !== 'lever') return j.applyUrl;
+  const target = resolveApplyTarget(j);
+  if (!target.url) return null;
+  if (j.sourceId !== 'lever') return target.url;
   const c = new AbortController(),
     timer = setTimeout(() => c.abort(), 12000);
   try {
-    const r = await fetch('https://api.lever.co/v0/postings' + new URL(j.applyUrl).pathname + '?mode=json', {
+    const cleanPath = new URL(target.jobDetailsUrl || target.url).pathname.replace(/\/apply\/?$/i, '');
+    const r = await fetch('https://api.lever.co/v0/postings' + cleanPath + '?mode=json', {
       signal: c.signal,
     });
     if ([404, 410].includes(r.status)) return null;
     if (!r.ok) throw Error('Employer verification unavailable. Please retry.');
     const d = await r.json();
-    if (d.hostedUrl !== j.applyUrl || norm(d.text || '') !== norm(j.title)) return null;
-    return d.applyUrl === j.applyUrl + '/apply' ? d.applyUrl : j.applyUrl;
+    if (norm(d.text || '') !== norm(j.title)) return null;
+    if (typeof d.applyUrl === 'string' && d.applyUrl.startsWith('https://')) return d.applyUrl;
+    if (typeof d.hostedUrl === 'string' && d.hostedUrl.startsWith('https://')) {
+      return d.hostedUrl.replace(/\/+$/, '') + '/apply';
+    }
+    return target.url;
   } finally {
     clearTimeout(timer);
   }

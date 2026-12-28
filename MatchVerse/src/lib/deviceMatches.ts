@@ -65,7 +65,7 @@ export async function deviceMatches(
       let query = getSupabaseClient()
         .from('jobs')
         .select(
-          'id,title,minYears:min_years,companyId:company_id,companyName:company_name,company:companies(logo_url,website),location,country,remote,skills,sourceId:source_id,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
+          'id,title,minYears:min_years,companyId:company_id,companyName:company_name,company:companies(logo_url,website,careers_url),location,country,remote,skills,sourceId:source_id,sources,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
         )
         .eq('status', 'published')
         .or('expires_at.is.null,expires_at.gt.' + nowIso);

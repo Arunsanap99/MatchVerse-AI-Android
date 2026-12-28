@@ -1,0 +1,246 @@
+export type ApplyUrlKind = 'direct' | 'listing' | 'unavailable';
+
+export interface ApplyTarget {
+  url: string | null;
+  kind: ApplyUrlKind;
+  label: 'Apply Now' | 'View Job & Apply' | 'Unavailable';
+  isDirect: boolean;
+  host: string | null;
+  jobDetailsUrl: string | null;
+  companyWebsiteUrl: string | null;
+  companyCareersUrl: string | null;
+}
+
+const AGGREGATOR_HOSTS = new Set([
+  'himalayas.app',
+  'www.himalayas.app',
+  'arbeitnow.com',
+  'www.arbeitnow.com',
+  'arbeitnow.co.uk',
+  'arbeitnow.de',
+  'devsunite.com',
+  'www.devsunite.com',
+  'jobicy.com',
+  'www.jobicy.com',
+  'jobbank.gc.ca',
+  'www.jobbank.gc.ca',
+  'remoteok.com',
+  'www.remoteok.com',
+  'weworkremotely.com',
+  'www.weworkremotely.com',
+  'workingnomads.com',
+  'www.workingnomads.com',
+  'remotive.com',
+  'www.remotive.com',
+  'jobspresso.co',
+  'www.jobspresso.co',
+  'nodesk.co',
+  'www.nodesk.co',
+  'arbetsformedlingen.se',
+  'www.arbetsformedlingen.se',
+  'cutshort.io',
+  'www.cutshort.io',
+  'linkedin.com',
+  'www.linkedin.com',
+  'indeed.com',
+  'www.indeed.com',
+  'naukri.com',
+  'www.naukri.com',
+  'internshala.com',
+  'unstop.com',
+  'wellfound.com',
+]);
+
+const BARE_CAREER_PATH_RE = /^\/(?:en\/?)?(?:careers?|jobs?|openings?|opportunities|positions|join-us|work-with-us)?\/?$/i;
+const BLOCKED_HOST_RE = /(^|\.)(localhost|local|internal|example\.com|hiredoor\.in)$/i;
+
+export function safeExternalHttpsUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:') return null;
+    if (u.username || u.password || u.port) return null;
+    const host = u.hostname.toLowerCase();
+    if (!host.includes('.') || BLOCKED_HOST_RE.test(host)) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+function deriveCareersFallback(url: string): string | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    if (AGGREGATOR_HOSTS.has(host)) return null;
+    if (host.endsWith('greenhouse.io')) {
+      const m = /^\/([^/]+)\/jobs\//i.exec(u.pathname);
+      if (m) return `${u.origin}/${m[1]}`;
+    }
+    if (host === 'jobs.lever.co' || host === 'jobs.ashbyhq.com' || host === 'jobs.smartrecruiters.com') {
+      const m = /^\/([^/]+)\//i.exec(u.pathname);
+      if (m) return `${u.origin}/${m[1]}`;
+    }
+    if (host === 'ats.rippling.com') {
+      const m = /^\/([^/]+)\/jobs\//i.exec(u.pathname);
+      if (m) return `${u.origin}/${m[1]}/jobs`;
+    }
+    if (host.endsWith('.myworkdayjobs.com')) {
+      const m = /^\/(?:[a-z]{2}-[A-Z]{2}\/)?([^/]+)\/job\//i.exec(u.pathname);
+      if (m) return `${u.origin}/${m[1]}`;
+      return u.origin;
+    }
+    if (host.endsWith('.oraclecloud.com')) {
+      const m = /^(\/hcmUI\/CandidateExperience\/en\/sites\/[^/]+)\//i.exec(u.pathname);
+      if (m) return `${u.origin}${m[1]}/requisitions`;
+    }
+    if (/^(careers|jobs)\./i.test(host)) return u.origin;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function upgradeDirectEndpoint(url: string): { applyUrl: string; jobDetailsUrl: string } {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname.replace(/\/+$/, '');
+    if (host === 'jobs.lever.co' && /^\/[^/]+\/[a-f0-9-]{8,}$/i.test(path)) {
+      return { jobDetailsUrl: `${u.origin}${path}`, applyUrl: `${u.origin}${path}/apply` };
+    }
+    if (host === 'jobs.ashbyhq.com' && /^\/[^/]+\/[a-f0-9-]{8,}$/i.test(path)) {
+      return { jobDetailsUrl: `${u.origin}${path}`, applyUrl: `${u.origin}${path}/application` };
+    }
+    if (host === 'ats.rippling.com' && /^\/[^/]+\/jobs\/[a-f0-9-]{8,}$/i.test(path)) {
+      return { jobDetailsUrl: `${u.origin}${path}`, applyUrl: `${u.origin}${path}/apply` };
+    }
+    return { jobDetailsUrl: url, applyUrl: url };
+  } catch {
+    return { jobDetailsUrl: url, applyUrl: url };
+  }
+}
+
+function classifyUrl(url: string): 'direct' | 'listing' | 'unavailable' {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname;
+    if (AGGREGATOR_HOSTS.has(host)) {
+      return BARE_CAREER_PATH_RE.test(path) && !u.search ? 'unavailable' : 'listing';
+    }
+    if (BARE_CAREER_PATH_RE.test(path) && !u.search) return 'unavailable';
+    if (
+      host.endsWith('greenhouse.io') ||
+      host === 'jobs.lever.co' ||
+      host === 'jobs.ashbyhq.com' ||
+      host === 'apply.workable.com' ||
+      host === 'jobs.smartrecruiters.com' ||
+      host.endsWith('.myworkdayjobs.com') ||
+      host === 'ats.rippling.com' ||
+      host.endsWith('.oraclecloud.com') ||
+      host.endsWith('.gupy.io') ||
+      host.endsWith('.bamboohr.com') ||
+      host.endsWith('.breezy.hr') ||
+      host.endsWith('.recruitee.com') ||
+      host.endsWith('.applytojob.com') ||
+      host.endsWith('.pinpointhq.com') ||
+      host.endsWith('.personio.de') ||
+      host.endsWith('.personio.com') ||
+      host.endsWith('.teamtailor.com') ||
+      host.endsWith('.homerun.co') ||
+      host.endsWith('.career.softgarden.de') ||
+      host === 'careers.jobscore.com' ||
+      host === 'join.com' ||
+      host.endsWith('.careers-page.com') ||
+      host === 'www.careers-page.com' ||
+      host.endsWith('.turbohire.co') ||
+      host.endsWith('.zohorecruit.in') ||
+      host.endsWith('.zohorecruit.com') ||
+      host === 'docs.google.com' ||
+      host === 'forms.gle'
+    ) {
+      return 'direct';
+    }
+    if (
+      /\/(job|jobs|position|positions|career|careers|apply|opening|openings|requisition|role|vacancy|job_posting)\//i.test(path) &&
+      path.split('/').filter(Boolean).length >= 2
+    ) {
+      return 'direct';
+    }
+    if (u.searchParams.has('gh_jid') || u.searchParams.has('jobId') || u.searchParams.has('pid')) {
+      return 'direct';
+    }
+    return path.length > 2 ? 'listing' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export function resolveApplyTarget(job: {
+  applyUrl?: string | null;
+  jobDetailsUrl?: string | null;
+  applyUrlKind?: ApplyUrlKind | null;
+  companyWebsiteUrl?: string | null;
+  companyCareersUrl?: string | null;
+  expiresAt?: string | null;
+  company?: { website?: string | null; careers_url?: string | null } | null;
+}): ApplyTarget {
+  const expired = Boolean(job.expiresAt && !Number.isNaN(Date.parse(job.expiresAt)) && Date.parse(job.expiresAt) <= Date.now());
+  const companyWebsiteUrl = safeExternalHttpsUrl(job.companyWebsiteUrl || job.company?.website);
+  const rawApply = safeExternalHttpsUrl(job.applyUrl);
+  const rawDetails = safeExternalHttpsUrl(job.jobDetailsUrl);
+  const companyCareersUrl =
+    safeExternalHttpsUrl(job.companyCareersUrl || job.company?.careers_url) ||
+    (rawApply ? deriveCareersFallback(rawApply) : null);
+
+  if (expired || (!rawApply && !rawDetails)) {
+    return {
+      url: null,
+      kind: 'unavailable',
+      label: 'Unavailable',
+      isDirect: false,
+      host: null,
+      jobDetailsUrl: rawDetails,
+      companyWebsiteUrl,
+      companyCareersUrl,
+    };
+  }
+
+  const chosen = rawApply || rawDetails!;
+  const upgraded = upgradeDirectEndpoint(chosen);
+  const kind: ApplyUrlKind = job.applyUrlKind === 'direct' || job.applyUrlKind === 'listing'
+    ? job.applyUrlKind
+    : classifyUrl(upgraded.applyUrl);
+
+  let host: string | null = null;
+  try {
+    host = new URL(upgraded.applyUrl).hostname.replace(/^www\./, '');
+  } catch {
+    host = null;
+  }
+
+  if (kind === 'unavailable') {
+    return {
+      url: null,
+      kind: 'unavailable',
+      label: 'Unavailable',
+      isDirect: false,
+      host: null,
+      jobDetailsUrl: rawDetails,
+      companyWebsiteUrl,
+      companyCareersUrl,
+    };
+  }
+
+  return {
+    url: upgraded.applyUrl,
+    kind,
+    label: kind === 'direct' ? 'Apply Now' : 'View Job & Apply',
+    isDirect: kind === 'direct',
+    host,
+    jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,
+    companyWebsiteUrl,
+    companyCareersUrl,
+  };
+}

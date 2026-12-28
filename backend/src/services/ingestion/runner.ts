@@ -369,8 +369,11 @@ export async function persistJobs(
 
   if (jobs.length === 0) return { inserted, updated, skipped, errors };
 
-  // 1. Batch-upsert unique companies in one roundtrip (preserving existing logo_url when already set)
-  const uniqueCompanies = new Map<string, { slug: string; name: string; location: string | null; logo_url?: string }>();
+  // 1. Batch-upsert unique companies in one roundtrip (preserving existing logo_url/website/careers_url when already set)
+  const uniqueCompanies = new Map<
+    string,
+    { slug: string; name: string; location: string | null; logo_url?: string; website?: string; careers_url?: string }
+  >();
   for (const job of jobs) {
     const slug = slugify(job.companyName);
     const resolvedLogo = resolveJobCompanyLogoFallback(job.companyLogoUrl, job.applyUrl);
@@ -381,9 +384,13 @@ export async function persistJobs(
         name: job.companyName,
         location: job.location,
         ...(resolvedLogo ? { logo_url: resolvedLogo } : {}),
+        ...(job.companyWebsiteUrl ? { website: job.companyWebsiteUrl } : {}),
+        ...(job.companyCareersUrl ? { careers_url: job.companyCareersUrl } : {}),
       });
-    } else if (!existingEntry.logo_url && resolvedLogo) {
-      existingEntry.logo_url = resolvedLogo;
+    } else {
+      if (!existingEntry.logo_url && resolvedLogo) existingEntry.logo_url = resolvedLogo;
+      if (!existingEntry.website && job.companyWebsiteUrl) existingEntry.website = job.companyWebsiteUrl;
+      if (!existingEntry.careers_url && job.companyCareersUrl) existingEntry.careers_url = job.companyCareersUrl;
     }
   }
   const companyMap = new Map<string, string>();
@@ -400,20 +407,22 @@ export async function persistJobs(
       for (const row of data ?? []) companyMap.set(String(row.slug), String(row.id));
       const missing=chunk.filter(row=>!companyMap.has(row.slug)).map(row=>row.slug);
       if(missing.length){
-        const existing=await admin.from('companies').select('id,slug,logo_url').in('slug',missing);
+        const existing=await admin.from('companies').select('id,slug,logo_url,website,careers_url').in('slug',missing);
         if(existing.error)throw Error('Company lookup failed');
-        const logoBackfills: Array<{ id: string; logo_url: string }> = [];
+        const backfills: Array<{ id: string; patch: Record<string, string> }> = [];
         for(const row of existing.data){
           companyMap.set(row.slug,row.id);
-          const candidateLogo = uniqueCompanies.get(row.slug)?.logo_url;
-          if((!row.logo_url || !String(row.logo_url).trim()) && candidateLogo){
-            logoBackfills.push({ id: String(row.id), logo_url: candidateLogo });
-          }
+          const candidate = uniqueCompanies.get(row.slug);
+          const patch: Record<string, string> = {};
+          if((!row.logo_url || !String(row.logo_url).trim()) && candidate?.logo_url) patch.logo_url = candidate.logo_url;
+          if((!row.website || !String(row.website).trim()) && candidate?.website) patch.website = candidate.website;
+          if((!row.careers_url || !String(row.careers_url).trim()) && candidate?.careers_url) patch.careers_url = candidate.careers_url;
+          if(Object.keys(patch).length) backfills.push({ id: String(row.id), patch });
         }
-        for (let b = 0; b < logoBackfills.length; b += 10) {
+        for (let b = 0; b < backfills.length; b += 10) {
           await Promise.all(
-            logoBackfills.slice(b, b + 10).map((item) =>
-              admin.from('companies').update({ logo_url: item.logo_url }).eq('id', item.id),
+            backfills.slice(b, b + 10).map((item) =>
+              admin.from('companies').update(item.patch).eq('id', item.id),
             ),
           );
         }

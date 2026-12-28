@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 
+import { normalizeJobApplicationUrls } from './directApply.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 
 const BLOCKED_TITLE_PATTERNS = [
@@ -133,13 +134,24 @@ export function validateAndNormalizeJobWithReason(
   const location = raw.location?.trim() || null;
   const remote = Boolean(raw.remote || /\bremote\b/i.test(`${title} ${location ?? ''}`));
   const seenAt = now.toISOString();
+  const urls = normalizeJobApplicationUrls({
+    applyUrl: raw.applyUrl,
+    jobDetailsUrl: raw.jobDetailsUrl,
+    companyWebsiteUrl: raw.companyWebsiteUrl,
+    companyCareersUrl: raw.companyCareersUrl,
+    sourceId: raw.sourceId,
+  });
 
   return {
     job: {
-      fingerprint: makeFingerprint(raw.sourceId, raw.applyUrl, raw.externalId),
+      fingerprint: makeFingerprint(raw.sourceId, urls.applyUrl || raw.applyUrl, raw.externalId),
       canonicalKey: makeCanonicalKey(companyName, title, location, remote),
       companyName,
       companyLogoUrl: isValidCompanyLogoUrl(raw.companyLogoUrl) ? raw.companyLogoUrl.trim() : null,
+      companyWebsiteUrl: urls.companyWebsiteUrl,
+      companyCareersUrl: urls.companyCareersUrl,
+      jobDetailsUrl: urls.jobDetailsUrl,
+      applyUrlKind: urls.applyUrlKind,
       title,
       location,
       country: raw.country?.trim() || null,
@@ -148,14 +160,18 @@ export function validateAndNormalizeJobWithReason(
       experienceLevel: raw.experienceLevel?.trim() || null,
       salaryText: raw.salaryText?.trim() || null,
       descriptionText: descriptionText ? descriptionText.slice(0, 12_000) : null,
-      applyUrl: raw.applyUrl,
+      applyUrl: urls.applyUrl,
       sourceId: raw.sourceId,
       externalId: raw.externalId,
       sources: [
         {
           sourceId: raw.sourceId,
           externalId: raw.externalId,
-          applyUrl: raw.applyUrl,
+          applyUrl: urls.applyUrl,
+          ...(urls.jobDetailsUrl ? { jobDetailsUrl: urls.jobDetailsUrl } : {}),
+          ...(urls.companyWebsiteUrl ? { companyWebsiteUrl: urls.companyWebsiteUrl } : {}),
+          ...(urls.companyCareersUrl ? { companyCareersUrl: urls.companyCareersUrl } : {}),
+          applyUrlKind: urls.applyUrlKind,
           seenAt,
         },
       ],

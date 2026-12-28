@@ -20,6 +20,7 @@ import { useAuth } from '@/providers/AuthProvider';
 import { getSupabaseClient } from '@/lib/supabase';
 import { API_BASE_URL, apiClient } from '@/lib/api/client';
 import { listApplications } from '@/lib/candidateData';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { fetchPublishedJobs } from '@/lib/jobsData';
 import { deviceMatches } from '@/lib/deviceMatches';
 import { intent, paths, localReply, languages, type Topic } from '@/lib/matchy';
@@ -205,7 +206,12 @@ function Chat({ uid }: { uid: string }) {
           extra =
             results.total +
             ' openings\n' +
-            results.items.map((j) => j.title + ' · ' + j.companyName).join('\n');
+            results.items
+              .map((j) => {
+                const target = resolveApplyTarget(j);
+                return j.title + ' · ' + j.companyName + ' [' + target.label + ']';
+              })
+              .join('\n');
           action = '/jobs?q=' + encodeURIComponent(search) + (remote ? '&category=Remote' : '');
         }
       }

@@ -18,12 +18,13 @@ export interface SavedJobItem {
     title: string;
     company_id: string | null;
     company_name: string;
-    company?: { logo_url?: string | null; website?: string | null } | null;
+    company?: { logo_url?: string | null; website?: string | null; careers_url?: string | null } | null;
     location: string | null;
     country: string | null;
     remote: boolean;
     salary_text: string | null;
     apply_url: string;
+    sources?: { sourceId?: string; jobDetailsUrl?: string; companyWebsiteUrl?: string; companyCareersUrl?: string; applyUrlKind?: 'direct' | 'listing' | 'unavailable' }[];
     source_id: string | null; expires_at:string|null; status:string;
     posted_at: string | null;
   } | null;
@@ -43,6 +44,7 @@ export interface ApplicationItem {
     location: string | null;
     remote: boolean;
     apply_url: string;
+    sources?: { sourceId?: string; jobDetailsUrl?: string; companyWebsiteUrl?: string; companyCareersUrl?: string; applyUrlKind?: 'direct' | 'listing' | 'unavailable' }[];
   } | null;
 }
 
@@ -79,7 +81,7 @@ export async function listSavedJobs(userId: string): Promise<SavedJobItem[]> {
   const { data, error } = await sb()
     .from('saved_jobs')
     .select(
-      'id, job_id, created_at, jobs(id, title, company_id, company_name, company:companies(logo_url,website), location, country, remote, salary_text, apply_url, source_id, expires_at, status, posted_at)',
+      'id, job_id, created_at, jobs(id, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, salary_text, apply_url, source_id, sources, expires_at, status, posted_at)',
     )
     .eq('user_id', userId)
     .order('created_at', { ascending: false });

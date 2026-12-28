@@ -6,6 +6,7 @@ import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
 import { loadFxRates } from '../services/fxRates.js';
+import { normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();
 
@@ -13,6 +14,21 @@ const CARD_COLUMNS =
   'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
 
 function mapJobCard(row: Record<string, unknown>) {
+  const sources = Array.isArray(row.sources) ? (row.sources as Array<Record<string, unknown>>) : [];
+  const primaryRef = sources[0];
+  const urls = normalizeJobApplicationUrls({
+    applyUrl: typeof row.apply_url === 'string' ? row.apply_url : null,
+    jobDetailsUrl:
+      (typeof row.job_details_url === 'string' ? row.job_details_url : null) ??
+      (typeof primaryRef?.jobDetailsUrl === 'string' ? primaryRef.jobDetailsUrl : null),
+    companyWebsiteUrl:
+      (typeof row.company_website_url === 'string' ? row.company_website_url : null) ??
+      (typeof primaryRef?.companyWebsiteUrl === 'string' ? primaryRef.companyWebsiteUrl : null),
+    companyCareersUrl:
+      (typeof row.company_careers_url === 'string' ? row.company_careers_url : null) ??
+      (typeof primaryRef?.companyCareersUrl === 'string' ? primaryRef.companyCareersUrl : null),
+    sourceId: typeof row.source_id === 'string' ? row.source_id : null,
+  });
   return {
     id: row.id,
     title: row.title,
@@ -29,9 +45,14 @@ function mapJobCard(row: Record<string, unknown>) {
     salaryMax: typeof row.salary_max === 'number' ? row.salary_max : undefined,
     salaryCurrency: typeof row.salary_currency === 'string' ? row.salary_currency : undefined,
     salary: row.salary_text ?? undefined,
-    applyUrl: row.apply_url,
+    applyUrl: urls.applyUrl,
+    applyUrlKind: urls.applyUrlKind,
+    applyLabel: urls.applyLabel,
+    jobDetailsUrl: urls.jobDetailsUrl ?? undefined,
+    companyWebsiteUrl: urls.companyWebsiteUrl ?? undefined,
+    companyCareersUrl: urls.companyCareersUrl ?? undefined,
     source: row.source_id ?? undefined,
-    sources: Array.isArray(row.sources) ? row.sources : [],
+    sources,
     skills: Array.isArray(row.skills) ? row.skills : [],
     postedAt: row.posted_at ?? undefined,
     deadline: row.expires_at ?? null,

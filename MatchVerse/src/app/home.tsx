@@ -1,4 +1,5 @@
 import {PublishedCards} from '@/providers/ConfigProvider';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Hero } from '@/components/mv/Hero';
 import { Text } from '@/components/mv/Typography';
@@ -96,19 +97,27 @@ export default function Home() {
   );
   const companies = new Map<string, number>();
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
-  const row = (j: LiveJob, score?: number) => (
+  const row = (j: LiveJob, score?: number) => {
+    const target = resolveApplyTarget(j);
+    return (
     <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
       <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} />
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={ui.title}>{j.title}</Text>
         <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
         <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
+        {target.kind !== 'unavailable' && (
+          <Text style={{ fontSize: 11, color: '#2563EB', fontWeight: '600' }}>
+            {target.label}
+          </Text>
+        )}
       </View>
       <Text style={ui.link}>
         {score !== undefined ? score + '%' : j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
       </Text>
     </Pressable>
-  );
+    );
+  };
   const section = (name: string, path: string) => (
     <View style={[ui.row, { justifyContent: 'space-between', marginTop: 5 }]}>
       <Text style={ui.title}>{name}</Text>

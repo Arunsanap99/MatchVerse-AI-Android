@@ -12,6 +12,7 @@ import { BottomNav } from '@/components/mv/BottomNav';
 
 import { COLORS } from '@/constants/mockData';
 import { listSavedJobs, unsaveJobForUser, type SavedJobItem } from '@/lib/candidateData';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl, formatRelativeDate } from '@/lib/jobsData';
 import { useAuth } from '@/providers/AuthProvider';
 
@@ -143,6 +144,15 @@ export default function SavedJobsScreen() {
                   </Pressable>
                 </View>
               );
+            const target = resolveApplyTarget({
+              applyUrl: job.apply_url,
+              jobDetailsUrl: job.sources?.[0]?.jobDetailsUrl,
+              companyWebsiteUrl: job.sources?.[0]?.companyWebsiteUrl,
+              companyCareersUrl: job.sources?.[0]?.companyCareersUrl,
+              applyUrlKind: job.sources?.[0]?.applyUrlKind,
+              expiresAt: job.expires_at,
+              company: job.company,
+            });
             return (
               <Pressable key={item.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.row}>
@@ -172,7 +182,7 @@ export default function SavedJobsScreen() {
                 <SalaryLabel value={job.salary_text} country={job.country} location={job.location} />
                 <View style={styles.footer}>
                   <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>
-                  {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})?(<Pressable
+                  {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})&&target.kind!=='unavailable'?(<Pressable
                     onPress={() => router.push(('/apply/' + job.id) as never)}
                     style={{
                       paddingHorizontal: 12,
@@ -181,7 +191,7 @@ export default function SavedJobsScreen() {
                       borderRadius: 6,
                     }}
                   >
-                    <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>Quick Apply</Text>
+                    <Text style={{ color: 'white', fontSize: 12, fontWeight: '600' }}>{target.label}</Text>
                   </Pressable>):<Text>Unavailable</Text>}
                 </View>
               </Pressable>

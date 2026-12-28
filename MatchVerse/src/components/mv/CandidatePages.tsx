@@ -16,6 +16,7 @@ import { PrimaryButton } from '@/components/mv/Primitives';
 import { COLORS } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 import { getSupabaseClient } from '@/lib/supabase';
+import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl,resolveApplication, fetchPublishedJobById, fetchPublishedJobs } from '@/lib/jobsData';
 import { fetchCompanyById } from '@/lib/candidateScreens';
 import { listApplications, upsertApplication, type ApplicationStatus } from '@/lib/candidateData';
@@ -398,7 +399,12 @@ export function Company() {
             />
             {value.company.website?.startsWith('https://') && (
               <Pressable onPress={() => void Linking.openURL(value.company.website!)}>
-                <Text style={ui.link}>Company website</Text>
+                <Text style={ui.link}>Official Company Website ↗</Text>
+              </Pressable>
+            )}
+            {value.company.careers_url?.startsWith('https://') && (
+              <Pressable onPress={() => void Linking.openURL(value.company.careers_url!)}>
+                <Text style={ui.link}>Company Careers Page ↗</Text>
               </Pressable>
             )}
           </View>
@@ -524,13 +530,15 @@ export function Apply() {
   const { user, profile } = useAuth();
   const { value, status, uid, id } = useRecord((_, id) => fetchPublishedJobById(id));
   const [opened, set] = useState(false);
+  const target = value ? resolveApplyTarget(value) : null;
+  const canApply = Boolean(value && verifiedJobUrl(value) && target?.kind !== 'unavailable');
   return (
     <Page
       footer={
-        value && verifiedJobUrl(value) && (
+        value && canApply && target && (
           <View style={{ gap: 8 }}>
-            {btn('Open official application', async () => {
-              const url=await resolveApplication(id);
+            {btn(target.isDirect ? 'Apply Now' : 'View Job & Apply', async () => {
+              const url = await resolveApplication(id);
               if (!url) throw Error('This listing is unavailable');
               await Linking.openURL(url);
               set(true);
@@ -543,7 +551,7 @@ export function Apply() {
           </View>
         )
       }
-      name={value&&!verifiedJobUrl(value)?'Application unavailable':value ? 'Apply to ' + value.companyName : 'Quick Application'}
+      name={value && !canApply ? 'Application unavailable' : value ? 'Apply to ' + value.companyName : 'Quick Application'}
     >
       {value ? (
         <View style={card}>

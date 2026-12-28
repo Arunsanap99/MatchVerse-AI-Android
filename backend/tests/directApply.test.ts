@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  classifyJobUrl,
+  deriveCompanyCareersUrl,
+  deriveCompanyWebsiteUrl,
+  normalizeJobApplicationUrls,
+  upgradeToDirectApplyEndpoint,
+} from '../src/services/ingestion/directApply.js';
+
+test('upgradeToDirectApplyEndpoint upgrades Lever, Ashby, and Rippling cleanly', () => {
+  const lever = upgradeToDirectApplyEndpoint('https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234');
+  assert.equal(lever.jobDetailsUrl, 'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234');
+  assert.equal(lever.applyUrl, 'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234/apply');
+
+  const ashby = upgradeToDirectApplyEndpoint('https://jobs.ashbyhq.com/openai/4ef5bf23-cf0e-4b97-a639-11f963c91234');
+  assert.equal(ashby.applyUrl, 'https://jobs.ashbyhq.com/openai/4ef5bf23-cf0e-4b97-a639-11f963c91234/application');
+
+  const rippling = upgradeToDirectApplyEndpoint('https://ats.rippling.com/rippling/jobs/cbb5e085-fd2c-4367-a237-b12345678901');
+  assert.equal(rippling.applyUrl, 'https://ats.rippling.com/rippling/jobs/cbb5e085-fd2c-4367-a237-b12345678901/apply');
+});
+
+test('classifyJobUrl distinguishes direct, listing, homepage, aggregator, and invalid', () => {
+  assert.equal(classifyJobUrl('https://job-boards.greenhouse.io/capco/jobs/8401483'), 'direct');
+  assert.equal(classifyJobUrl('https://salesforce.wd12.myworkdayjobs.com/External_Career_Site/job/Bengaluru/Intern_JR123'), 'direct');
+  assert.equal(classifyJobUrl('https://www.coinbase.com/careers/positions/8232211'), 'direct');
+  assert.equal(classifyJobUrl('https://himalayas.app/companies/acme/jobs/dev'), 'listing');
+  assert.equal(classifyJobUrl('https://www.arbeitnow.com/jobs/companies/emil/staff'), 'listing');
+  assert.equal(classifyJobUrl('https://devsunite.com/jobs/spark-backend'), 'listing');
+  assert.equal(classifyJobUrl('https://acme.com/careers'), 'homepage');
+  assert.equal(classifyJobUrl('https://hiredoor.in/jobs/test-1234'), 'invalid');
+  assert.equal(classifyJobUrl('http://localhost:3000/apply'), 'invalid');
+});
+
+test('deriveCompanyCareersUrl and deriveCompanyWebsiteUrl avoid aggregator domains', () => {
+  assert.equal(
+    deriveCompanyCareersUrl('https://job-boards.greenhouse.io/capco/jobs/8401483'),
+    'https://job-boards.greenhouse.io/capco',
+  );
+  assert.equal(
+    deriveCompanyCareersUrl('https://genpact.wd108.myworkdayjobs.com/External_Careers/job/Noida/Intern_JR1'),
+    'https://genpact.wd108.myworkdayjobs.com/External_Careers',
+  );
+  assert.equal(
+    deriveCompanyWebsiteUrl('https://genpact.wd108.myworkdayjobs.com/External_Careers/job/Noida/Intern_JR1'),
+    'https://genpact.com',
+  );
+  assert.equal(deriveCompanyCareersUrl('https://himalayas.app/companies/acme/jobs/dev'), null);
+  assert.equal(deriveCompanyWebsiteUrl('https://himalayas.app/companies/acme/jobs/dev'), null);
+});
+
+test('normalizeJobApplicationUrls separates all four fields and labels fallback properly', () => {
+  const direct = normalizeJobApplicationUrls({
+    applyUrl: 'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234?utm_source=test',
+    sourceId: 'lever',
+  });
+  assert.equal(direct.applyUrlKind, 'direct');
+  assert.equal(direct.applyLabel, 'Apply Now');
+  assert.equal(direct.applyUrl, 'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234/apply');
+  assert.equal(direct.jobDetailsUrl, 'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234');
+  assert.equal(direct.companyCareersUrl, 'https://jobs.lever.co/fampay');
+
+  const listing = normalizeJobApplicationUrls({
+    applyUrl: 'https://himalayas.app/companies/acme/jobs/backend-dev',
+    sourceId: 'himalayas',
+  });
+  assert.equal(listing.applyUrlKind, 'listing');
+  assert.equal(listing.applyLabel, 'View Job & Apply');
+  assert.equal(listing.jobDetailsUrl, 'https://himalayas.app/companies/acme/jobs/backend-dev');
+  assert.equal(listing.companyCareersUrl, null);
+});
