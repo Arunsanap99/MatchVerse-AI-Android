@@ -1,3 +1,5 @@
+import { useCardMatch } from '@/lib/useCardMatch';
+import { MatchPill } from '@/components/mv/Primitives';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Text } from '@/components/mv/Typography';
 import { ui, Choices, Mark } from '@/components/mv/Guide';
@@ -16,8 +18,13 @@ import { resolveApplyTarget } from '@/lib/directApply';
 import { verifiedJobUrl, formatRelativeDate } from '@/lib/jobsData';
 import { useAuth } from '@/providers/AuthProvider';
 
+function renderMatch(score: number | null) {
+  return score === null ? null : <MatchPill label={score + '% Match'} />;
+}
+
 export default function SavedJobsScreen() {
   const { user } = useAuth();
+  const cardMatch = useCardMatch(user?.id);
   const [tab, choose] = useState(0);
   const [items, setItems] = useState<SavedJobItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -179,6 +186,8 @@ export default function SavedJobsScreen() {
                     <Trash2 size={17} color={COLORS.redText} />
                   </Pressable>
                 </View>
+                {job.status === 'published' && renderMatch(cardMatch({ id: job.id, title: job.title, companyName: job.company_name, location: job.location,
+                  remote: job.remote, skills: job.skills || [], experienceLevel: job.experience_level, minYears: job.min_years || 0, expiresAt: job.expires_at, postedAt: job.posted_at }))}
                 <SalaryLabel value={job.salary_text} country={job.country} location={job.location} />
                 <View style={styles.footer}>
                   <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>

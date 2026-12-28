@@ -1,3 +1,5 @@
+import { useCardMatch } from '@/lib/useCardMatch';
+import { MatchPill } from '@/components/mv/Primitives';
 import {PublishedCards} from '@/providers/ConfigProvider';
 import { resolveApplyTarget } from '@/lib/directApply';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
@@ -19,6 +21,7 @@ import { getSupabaseClient } from '@/lib/supabase';
 const go = (s: string) => router.push(s as never);
 export default function Home() {
   const { user, profile } = useAuth();
+  const cardMatch = useCardMatch(user?.id);
   const [recent, list] = useState<LiveJob[]>([]),
     [busy, loading] = useState(true),
     [error, fail] = useState(''),
@@ -97,7 +100,8 @@ export default function Home() {
   );
   const companies = new Map<string, number>();
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
-  const row = (j: LiveJob, score?: number) => {
+  const row = (j: LiveJob) => {
+    const matchScore = cardMatch(j);
     const target = resolveApplyTarget(j);
     return (
     <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
@@ -105,7 +109,8 @@ export default function Home() {
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={ui.title}>{j.title}</Text>
         <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
-        <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
+        {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
+          <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
         {target.kind !== 'unavailable' && (
           <Text style={{ fontSize: 11, color: '#2563EB', fontWeight: '600' }}>
             {target.label}
@@ -113,7 +118,7 @@ export default function Home() {
         )}
       </View>
       <Text style={ui.link}>
-        {score !== undefined ? score + '%' : j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
+        {j.postedAt ? formatRelativeDate(j.postedAt) : 'View'}
       </Text>
     </Pressable>
     );
@@ -193,7 +198,7 @@ export default function Home() {
         {!!info?.matches.length && (
           <>
             {section('Recommended for you', '/matches')}
-            {info.matches.map((x) => row(x.job, x.match.score))}
+            {info.matches.map((x) => row(x.job))}
           </>
         )}
         {info && (

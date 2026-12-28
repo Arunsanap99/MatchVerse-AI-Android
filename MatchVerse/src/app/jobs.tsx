@@ -1,3 +1,5 @@
+import { useCardMatch } from '@/lib/useCardMatch';
+import { MatchPill } from '@/components/mv/Primitives';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { Bookmark } from 'lucide-react-native';
@@ -36,6 +38,7 @@ const regions: { key: 'all' | 'india' | 'international' | 'remote'; label: strin
 export default function Jobs() {
   const params = useLocalSearchParams<{ category: string; q: string; company: string }>();
   const { user } = useAuth();
+  const cardMatch = useCardMatch(user?.id);
   const [category, choose] = useState(params.category || categories[0]),
     [region, setRegion] = useState<'all' | 'india' | 'international' | 'remote'>('all'),
     [q, type] = useState(params.q || ''),
@@ -165,6 +168,7 @@ export default function Jobs() {
     ({ item: j }: { item: LiveJob }) => {
       const target = resolveApplyTarget(j);
       const available = verifiedJobUrl(j) && target.kind !== 'unavailable';
+      const matchScore = cardMatch(j);
       const isSaved = savedIds.includes(j.id);
       return (
         <Pressable
@@ -178,6 +182,7 @@ export default function Jobs() {
               <Text style={cardStyles.company} numberOfLines={1}>{[j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 ')}</Text>
             </View>
           </View>
+          {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
           {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>
@@ -219,7 +224,7 @@ export default function Jobs() {
         </Pressable>
       );
     },
-    [openDirectApply, savedIds, toggleSave],
+    [openDirectApply, savedIds, toggleSave, cardMatch],
   );
   const chip = (s: string, active: boolean, action: () => void) => (
     <Pressable
@@ -315,7 +320,7 @@ export default function Jobs() {
           </View>
         )}
         <Text style={ui.muted}>
-          {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} · Verified official links
+          {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} Â· Verified official links
         </Text>
       </View>
       {!!error && (

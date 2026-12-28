@@ -22,6 +22,9 @@ export interface SavedJobItem {
     location: string | null;
     country: string | null;
     remote: boolean;
+    skills: string[];
+    min_years: number | null;
+    experience_level: string | null;
     salary_text: string | null;
     apply_url: string;
     sources?: { sourceId?: string; jobDetailsUrl?: string; companyWebsiteUrl?: string; companyCareersUrl?: string; applyUrlKind?: 'direct' | 'listing' | 'unavailable' }[];
@@ -81,7 +84,7 @@ export async function listSavedJobs(userId: string): Promise<SavedJobItem[]> {
   const { data, error } = await sb()
     .from('saved_jobs')
     .select(
-      'id, job_id, created_at, jobs(id, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, salary_text, apply_url, source_id, sources, expires_at, status, posted_at)',
+      'id, job_id, created_at, jobs(id, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, skills, min_years, experience_level, salary_text, apply_url, source_id, sources, expires_at, status, posted_at)',
     )
     .eq('user_id', userId)
     .order('created_at', { ascending: false });

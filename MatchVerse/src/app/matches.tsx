@@ -1,3 +1,5 @@
+import { useCardMatch } from '@/lib/useCardMatch';
+import { MatchPill } from '@/components/mv/Primitives';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import {PublishedCards,FeatureGate} from '@/providers/ConfigProvider';
 import { Mark } from '@/components/mv/Guide';
@@ -39,6 +41,7 @@ function AIJobMatchesScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { user } = useAuth();
+  const cardMatch = useCardMatch(user?.id);
   const [needsResume, need] = useState(false);
   const [savedIds, setSavedIds] = useState<string[]>([]);
 
@@ -260,6 +263,7 @@ function AIJobMatchesScreen() {
 
         {!loading &&
           jobs.map((job) => {
+            const matchScore = cardMatch(job);
             const saved = savedIds.includes(job.id);
             const target = resolveApplyTarget(job);
 
@@ -282,7 +286,8 @@ function AIJobMatchesScreen() {
                   </View>
                 </View>
 
-                <SalaryLabel value={job.salaryText} country={job.country} location={job.location} />
+                {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
+          <SalaryLabel value={job.salaryText} country={job.country} location={job.location} />
                 {job.skills.length > 0 ? (
                   <Text style={styles.matchLine} numberOfLines={1}>
                     {job.skills.slice(0, 4).join(' • ')}
