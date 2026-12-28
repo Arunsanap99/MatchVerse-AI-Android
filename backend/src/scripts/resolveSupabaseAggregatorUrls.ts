@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import '../config/runtime.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
@@ -5,6 +7,50 @@ import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adap
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
 import { normalizeCompanyName, resolveLeadWithEvidence, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
 import { resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+
+const CHECKPOINT_PATH = resolve(process.cwd(), '../artifacts/supabase-url-resolution-checkpoint.json');
+
+interface UrlBackfillCheckpoint {
+  processedCompanies: Record<string, { status: 'hit' | 'miss' | 'error'; via?: string; checkedAt: string }>;
+  cachedBoards: Record<string, { type: SupportedAtsType; slug: string; company: string }>;
+  discoveredBoards: string[];
+  cumulativeUpgraded: number;
+  updatedAt: string;
+}
+
+function getArg(prefix: string): string | undefined {
+  return process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
+}
+
+function loadCheckpoint(reset: boolean): UrlBackfillCheckpoint {
+  if (!reset && existsSync(CHECKPOINT_PATH)) {
+    try {
+      return JSON.parse(readFileSync(CHECKPOINT_PATH, 'utf8')) as UrlBackfillCheckpoint;
+    } catch {
+      // fall through
+    }
+  }
+  return {
+    processedCompanies: {},
+    cachedBoards: {},
+    discoveredBoards: [],
+    cumulativeUpgraded: 0,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function saveCheckpoint(cp: UrlBackfillCheckpoint): void {
+  cp.updatedAt = new Date().toISOString();
+  mkdirSync(dirname(CHECKPOINT_PATH), { recursive: true });
+  writeFileSync(CHECKPOINT_PATH, JSON.stringify(cp, null, 2));
+}
+
+function isMissFresh(entry: { status: string; checkedAt: string } | undefined, days = 7): boolean {
+  if (!entry || entry.status === 'hit') return false;
+  const ts = Date.parse(entry.checkedAt);
+  if (Number.isNaN(ts)) return false;
+  return Date.now() - ts < days * 86_400_000;
+}
 
 const AGG_SOURCES = [
   'himalayas',
@@ -110,8 +156,12 @@ async function probeUnregisteredBoard(company: string): Promise<{ type: Supporte
 
 async function main() {
   const dryRun = process.argv.includes('--dry-run');
-  const maxProbeCompanies = Math.min(200, Math.max(0, Number.parseInt(process.env.MAX_PROBE_COMPANIES || '80', 10) || 80));
+  const reset = process.argv.includes('--reset-checkpoint');
+  const retryMisses = process.argv.includes('--retry-misses');
+  const batchSize = Math.min(200, Math.max(10, Number.parseInt(getArg('--batch-size=') || '100', 10) || 100));
+  const maxCompanies = Math.max(0, Number.parseInt(getArg('--max-companies=') || process.env.MAX_PROBE_COMPANIES || '0', 10) || 0); // 0 = no fixed cap
   const t0 = Date.now();
+  const cp = loadCheckpoint(reset);
   const admin = getSupabaseAdminClient();
   if (!admin) throw new Error('SUPABASE_SERVICE_ROLE_KEY required.');
 
@@ -166,12 +216,30 @@ async function main() {
   let probedCount = 0;
 
   // 2. Fetch each employer's ATS board ONCE and match ALL of that company's unresolved jobs against it!
+  let skippedCachedMisses = 0;
+  let processedInRun = 0;
   for (const [norm, jobs] of companyEntries) {
+    if (maxCompanies > 0 && processedInRun >= maxCompanies) {
+      for (const j of jobs) stats[j.source].stillUnresolved++;
+      continue;
+    }
+
+    const prev = cp.processedCompanies[norm];
+    if (!retryMisses && isMissFresh(prev)) {
+      skippedCachedMisses++;
+      for (const j of jobs) stats[j.source].stillUnresolved++;
+      continue;
+    }
+
+    processedInRun++;
     let pool: VerifiedCatalogJob[] = [];
     let viaTag = '';
 
-    // 2a. Registered ATS boards (live API)
-    const regBoards = (knownBoardsByNorm.get(norm) ?? []).slice(0, 2);
+    // 2a. Registered or checkpoint-cached ATS boards (live API)
+    const cachedBoard = cp.cachedBoards[norm];
+    const regBoards = cachedBoard
+      ? [{ type: cachedBoard.type, slug: cachedBoard.slug, name: cachedBoard.company }]
+      : (knownBoardsByNorm.get(norm) ?? []).slice(0, 2);
     for (const b of regBoards) {
       try {
         const live = await fetchAtsBoard({ atsType: b.type, identifier: b.slug, companyName: b.name });
@@ -179,28 +247,37 @@ async function main() {
           if (!j.applyUrl || isAggUrl(j.applyUrl)) continue;
           pool.push({ companyName: j.companyName || b.name, title: j.title, location: j.location, applyUrl: j.applyUrl, sourceId: b.type, postedAt: j.postedAt });
         }
-        if (pool.length) viaTag = `live_ats(${b.type}:${b.slug})`;
+        if (pool.length) {
+          viaTag = `live_ats(${b.type}:${b.slug})`;
+          cp.cachedBoards[norm] = { type: b.type, slug: b.slug, company: b.name };
+        }
       } catch {
         continue;
       }
     }
 
-    // 2b. Unregistered public ATS board probe (capped to keep run fast & respectful)
-    if (!pool.length && probedCount < maxProbeCompanies) {
+    // 2b. Unregistered public ATS board probe (no fixed cap; checkpointed per company)
+    if (!pool.length) {
       probedCount++;
       const probed = await probeUnregisteredBoard(jobs[0].company);
       if (probed) {
         pool = probed.jobs;
         viaTag = `new_ats(${probed.type}:${probed.slug})`;
-        newBoardsDiscovered.push(`${jobs[0].company} -> ${probed.type}:${probed.slug} (${probed.jobs.length} active jobs)`);
+        cp.cachedBoards[norm] = { type: probed.type, slug: probed.slug, company: jobs[0].company };
+        const label = `${jobs[0].company} -> ${probed.type}:${probed.slug} (${probed.jobs.length} active jobs)`;
+        newBoardsDiscovered.push(label);
+        if (!cp.discoveredBoards.includes(label)) cp.discoveredBoards.push(label);
       }
     }
 
     if (!pool.length) {
+      cp.processedCompanies[norm] = { status: 'miss', checkedAt: new Date().toISOString() };
       for (const j of jobs) stats[j.source].stillUnresolved++;
+      if (!dryRun && processedInRun % batchSize === 0) saveCheckpoint(cp);
       continue;
     }
 
+    let companyUpgraded = 0;
     for (const j of jobs) {
       const m = resolveLeadWithEvidence({ companyName: j.company, title: j.title, location: j.location }, pool, 80);
       if (!m.matched || !m.applyUrl || isAggUrl(m.applyUrl) || NON_VACANCY_RE.test(m.applyUrl) || /docs\.google\.com|forms\.gle/i.test(m.applyUrl)) {
@@ -228,12 +305,21 @@ async function main() {
           continue;
         }
       }
+      companyUpgraded++;
+      cp.cumulativeUpgraded++;
       stats[j.source].upgradedDirect++;
       if (examples.length < 15) {
         examples.push({ source: j.source, company: j.company, title: j.title, newUrl: dest.selectedUrl, via: viaTag });
       }
     }
+    cp.processedCompanies[norm] = {
+      status: companyUpgraded > 0 || pool.length > 0 ? 'hit' : 'miss',
+      via: viaTag || undefined,
+      checkedAt: new Date().toISOString(),
+    };
+    if (!dryRun && processedInRun % batchSize === 0) saveCheckpoint(cp);
   }
+  if (!dryRun) saveCheckpoint(cp);
 
   const totals = Object.values(stats).reduce(
     (acc, x) => ({
@@ -249,7 +335,11 @@ async function main() {
     dryRun,
     elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
     uniqueUnresolvedCompanies: companyEntries.length,
+    processedInRun,
+    skippedCachedMisses,
     companiesProbedForNewBoards: probedCount,
+    cachedBoardCount: Object.keys(cp.cachedBoards).length,
+    cumulativeUpgraded: cp.cumulativeUpgraded,
     newBoardsDiscovered,
     totals,
     stats,

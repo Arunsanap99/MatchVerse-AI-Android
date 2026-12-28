@@ -134,6 +134,20 @@ function isKnownAtsJobPath(host: string, pathname: string, search: string): bool
   return false;
 }
 
+export function isExactCanonicalLinkedInJobUrl(raw: string | null | undefined): boolean {
+  const clean = sanitizeHttpUrl(raw);
+  if (!clean) return false;
+  try {
+    const u = new URL(clean);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (host !== 'linkedin.com' && host !== 'www.linkedin.com') return false;
+    return /^\/jobs\/view\/\d{7,15}\/?$/i.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 export function isAggregatorListingHost(host: string): boolean {
   const h = host.toLowerCase();
   return [...AGGREGATOR_LISTING_HOSTS].some((blocked) => h === blocked || h.endsWith('.' + blocked)) || /(^|\.)arbeitnow\./i.test(h);

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { normalizeJobApplicationUrls } from '../ingestion/directApply.js';
+import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../ingestion/directApply.js';
 
 export const MAX_DESCRIPTION_CHARS = 6_000;
 export const MAX_COMPANY_DESC_CHARS = 800;
@@ -212,7 +212,7 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     apply_url_kind:
       row.apply_url_kind === 'unavailable'
         ? 'unavailable'
-        : row.apply_url_kind === 'direct' && /^https:\/\/www\.linkedin\.com\/jobs\/view\/\d{7,15}$/i.test(urls.applyUrl)
+        : row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl)
           ? 'direct'
           : urls.applyUrlKind,
     job_details_url: urls.jobDetailsUrl,

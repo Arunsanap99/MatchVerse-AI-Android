@@ -6,6 +6,7 @@ import {
   deriveCompanyCareersUrl,
   deriveCompanyWebsiteUrl,
   extractDirectApplyUrlFromHtml,
+  isExactCanonicalLinkedInJobUrl,
   normalizeJobApplicationUrls,
   upgradeToDirectApplyEndpoint,
 } from '../src/services/ingestion/directApply.js';
@@ -107,4 +108,13 @@ test('extractDirectApplyUrlFromHtml extracts employer/ATS links and blocks aggre
 
   const validEmployer = '{"directApplyUrl":"https://www.coinbase.com/careers/positions/8232211"}';
   assert.equal(extractDirectApplyUrlFromHtml(validEmployer), 'https://www.coinbase.com/careers/positions/8232211');
+});
+
+test('isExactCanonicalLinkedInJobUrl allows only verified canonical LinkedIn vacancy URLs', () => {
+  assert.equal(isExactCanonicalLinkedInJobUrl('https://www.linkedin.com/jobs/view/4123456789'), true);
+  assert.equal(isExactCanonicalLinkedInJobUrl('https://linkedin.com/jobs/view/4123456789/'), true);
+  assert.equal(isExactCanonicalLinkedInJobUrl('https://www.linkedin.com/jobs/search/?keywords=engineer'), false);
+  assert.equal(isExactCanonicalLinkedInJobUrl('https://www.linkedin.com/jobs/view/software-engineer-4123456789'), false);
+  assert.equal(isExactCanonicalLinkedInJobUrl('http://www.linkedin.com/jobs/view/4123456789'), false);
+  assert.equal(isExactCanonicalLinkedInJobUrl('https://evil-linkedin.com/jobs/view/4123456789'), false);
 });

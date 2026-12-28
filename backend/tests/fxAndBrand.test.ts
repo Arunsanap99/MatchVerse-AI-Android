@@ -75,6 +75,8 @@ test('never treats shared ATS hosts or aggregators as official employer domains'
   assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.nl/jobs/companies/example/role-123'), null);
   assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.ch/jobs/companies/example/role-456'), null);
   assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.fr/jobs/companies/example/role-789'), null);
+  assert.equal(extractEmployerDomainFromUrl('https://salesforce.wd12.myworkdayjobs.com/External/job/Bengaluru/SWE'), null);
+  assert.equal(extractEmployerDomainFromUrl('https://ultraviolette.zohorecruit.in/jobs/Careers/12345'), null);
   assert.equal(extractEmployerDomainFromUrl('https://careers.coinbase.com/positions/8232211'), 'coinbase.com');
   assert.equal(isRasterLogoUrl('https://devsunite.com/devsunite-logo-icon-dark-theme.png'), false);
   assert.equal(isRasterLogoUrl('https://www.google.com/s2/favicons?sz=128&domain=arbeitnow.nl'), false);

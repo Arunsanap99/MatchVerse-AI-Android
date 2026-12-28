@@ -16,12 +16,12 @@ import {
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
 } from '../services/catalog/catalogProvider.js';
-import { normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
+import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();
 
 const CARD_COLUMNS =
-  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, apply_url_kind, source_id, sources, skills, posted_at, expires_at';
 
 function mapJobCard(row: Record<string, unknown>) {
   const sources = Array.isArray(row.sources) ? (row.sources as Array<Record<string, unknown>>) : [];
@@ -39,6 +39,9 @@ function mapJobCard(row: Record<string, unknown>) {
       (typeof primaryRef?.companyCareersUrl === 'string' ? primaryRef.companyCareersUrl : null),
     sourceId: typeof row.source_id === 'string' ? row.source_id : null,
   });
+  const verifiedLinkedIn =
+    row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl);
+  const exposeApply = urls.applyUrlKind === 'direct' || verifiedLinkedIn;
   return {
     id: row.id,
     title: row.title,
@@ -55,9 +58,9 @@ function mapJobCard(row: Record<string, unknown>) {
     salaryMax: typeof row.salary_max === 'number' ? row.salary_max : undefined,
     salaryCurrency: typeof row.salary_currency === 'string' ? row.salary_currency : undefined,
     salary: row.salary_text ?? undefined,
-    applyUrl: urls.applyUrlKind === 'direct' ? urls.applyUrl : null,
-    applyUrlKind: urls.applyUrlKind === 'direct' ? 'direct' : 'unavailable',
-    applyLabel: urls.applyUrlKind === 'direct' ? urls.applyLabel : 'Unavailable',
+    applyUrl: exposeApply ? urls.applyUrl : null,
+    applyUrlKind: exposeApply ? 'direct' : 'unavailable',
+    applyLabel: exposeApply ? 'Apply Now' : 'Unavailable',
     jobDetailsUrl: urls.jobDetailsUrl ?? undefined,
     companyWebsiteUrl: urls.companyWebsiteUrl ?? undefined,
     companyCareersUrl: urls.companyCareersUrl ?? undefined,

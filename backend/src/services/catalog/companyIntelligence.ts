@@ -49,12 +49,10 @@ async function validateLogo(url: string | null | undefined): Promise<string | nu
 
 async function discover(c: FirestoreCompanyRecord): Promise<Result> {
   const existingDomain = extractVerifiedDomain(c.website) ?? extractVerifiedDomain(c.domain) ?? extractVerifiedDomain(c.careers_url);
-  const candidates: Array<{ url: string; source: 'existing' | 'registry' | 'candidate' }> = [];
+  const candidates: Array<{ url: string; source: 'existing' | 'registry' }> = [];
   if (existingDomain) candidates.push({ url: 'https://' + existingDomain + '/', source: 'existing' });
-  const base = employerIdentity(c.name);
-  if (base.length >= 3 && base.length <= 40 && /^[a-z0-9]+$/.test(base)) {
-    for (const suffix of ['com', 'in', 'io', 'ai']) candidates.push({ url: 'https://' + base + '.' + suffix + '/', source: 'candidate' });
-  }
+  // Never guess company domains from company names (e.g. name.com / name.in / name.io / name.ai).
+  // Only inspect already-known employer domains or domains returned by the public Wikidata registry.
   let registryChecked = false;
   const wanted = async () => {
     if (registryChecked) return;

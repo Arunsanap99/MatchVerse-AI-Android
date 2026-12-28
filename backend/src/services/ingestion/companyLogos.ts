@@ -140,18 +140,8 @@ export function extractEmployerDomainFromUrl(rawUrl: string | null | undefined):
     const host = u.hostname.toLowerCase();
     if (!host.includes('.') || /(^|\.)(localhost|local|internal)$/i.test(host)) return null;
 
-    // Workday tenant heuristic: salesforce.wd12.myworkdayjobs.com -> salesforce.com
-    const wdMatch = /^([a-z0-9-]+)\.wd\d+\.myworkdayjobs\.com$/i.exec(host);
-    if (wdMatch && wdMatch[1].length >= 3 && !/^(wd|jobs|careers|apply|external)$/.test(wdMatch[1])) {
-      return `${wdMatch[1].toLowerCase()}.com`;
-    }
-
-    // Zoho Recruit tenant heuristic: ultraviolette.zohorecruit.in -> ultraviolette.com
-    const zohoMatch = /^([a-z0-9-]+)\.zohorecruit\.(in|com)$/i.exec(host);
-    if (zohoMatch && zohoMatch[1].length >= 3) {
-      return `${zohoMatch[1].toLowerCase()}.com`;
-    }
-
+    // Never guess employer domains from shared ATS tenant subdomains (e.g. Workday/Zoho -> <tenant>.com).
+    // Ownership must be established from the company's verified website or public registry before accepting a domain.
     if (
       /(^|\.)arbeitnow\./i.test(host) ||
       NON_EMPLOYER_HOSTS.some((bad) => host === bad || host.endsWith(`.${bad}`) || (bad.endsWith('.') && host.includes(bad)))
