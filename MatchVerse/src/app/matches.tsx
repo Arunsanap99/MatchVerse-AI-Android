@@ -1,5 +1,5 @@
-import {PublishedCards,FeatureGate} from '@/providers/ConfigProvider';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
+import {PublishedCards,FeatureGate} from '@/providers/ConfigProvider';
 import { Mark } from '@/components/mv/Guide';
 import { Text } from '@/components/mv/Typography';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
@@ -14,9 +14,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { BottomNav } from '@/components/mv/BottomNav';
-import { MatchPill } from '@/components/mv/Primitives';
 import { COLORS } from '@/constants/mockData';
-import { verifiedJobUrl, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, type LiveJob } from '@/lib/jobsData';
 
 const CATEGORIES = ['For You', 'Design & Product', 'AI & Engineering', 'Remote', 'Full-time'];
 
@@ -40,7 +39,6 @@ function AIJobMatchesScreen() {
   const [error, setError] = useState<string | null>(null);
   const { user } = useAuth();
   const [needsResume, need] = useState(false);
-  const [scores, setScores] = useState<Record<string, number>>({});
   const [savedIds, setSavedIds] = useState<string[]>([]);
 
   const sequence = React.useRef(0);
@@ -53,23 +51,17 @@ function AIJobMatchesScreen() {
       } else setLoading(true);
       if (!offset) {
         setJobs([]);
-        setScores({});
         setTotal(0);
       }
       setError(null);
       try {
         const q = params.q?.trim() || undefined;
         const remote = activeCat === 'Remote' ? true : undefined;
-        if (user && offset === 0) {
-          const saved = await listSavedJobs(user.id);
-          if (request !== sequence.current) return;
-          setSavedIds(saved.map((x) => x.job_id));
-        }
         if (!user) {
           need(true);
           return;
         }
-        const data = await deviceMatches(
+        const matchRequest = deviceMatches(
           user.id,
           q,
           offset,
@@ -92,12 +84,13 @@ function AIJobMatchesScreen() {
               }
             : undefined,
         );
+        const [data, saved] = await Promise.all([
+          matchRequest,
+          offset === 0 ? listSavedJobs(user.id).catch(() => null) : null,
+        ]);
         if (request !== sequence.current) return;
+        if (saved) setSavedIds(saved.map((item) => item.job_id));
         need(data.needsResume);
-        setScores((prev) => ({
-          ...prev,
-          ...Object.fromEntries(data.items.map((x) => [x.job.id, x.match.score])),
-        }));
         setJobs((prev) => [...(offset ? prev : []), ...data.items.map((x) => x.job)]);
         setTotal(data.total);
       } catch (err) {
@@ -271,7 +264,7 @@ function AIJobMatchesScreen() {
             return (
               <Pressable key={job.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.cardTop}>
-                  <Mark name={job.companyName} size={40} />
+                  <Mark name={job.companyName} company={job.company} size={36} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.jobTitle} numberOfLines={2}>
                       {job.title}
@@ -280,14 +273,11 @@ function AIJobMatchesScreen() {
                       {[
                         job.companyName,
                         job.remote ? 'Remote' : job.location || 'Unspecified',
-                        job.employmentType ? job.employmentType.replace(/[_-]+/g, ' ') : '',
-                        job.experienceLevel ? job.experienceLevel.replace(/[_-]+/g, ' ') : '',
                       ]
                         .filter(Boolean)
                         .join(' · ')}
                     </Text>
                   </View>
-                  <MatchPill label={scores[job.id] != null ? scores[job.id] + '% Match' : 'Verified'} />
                 </View>
 
                 <SalaryLabel value={job.salaryText} />
@@ -298,7 +288,6 @@ function AIJobMatchesScreen() {
                 ) : null}
 
                 <View style={styles.cardBottom}>
-                  <Text style={styles.time}>{formatRelativeDate(job.postedAt)}</Text>
                   <View style={styles.actions}>
                     {verifiedJobUrl(job)?(<Pressable
                       accessibilityRole="button"
@@ -413,13 +402,13 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.04,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
     borderWidth: 1,
     borderColor: '#E5E7EB',
-    gap: 10,
+    gap: 8,
   },
-  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   logoTile: {
     width: 40,
     height: 40,
@@ -436,24 +425,24 @@ const styles = StyleSheet.create({
   cardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     marginTop: 2,
   },
   time: { fontSize: 12, color: '#64748B' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   applyBtn: {
     backgroundColor: '#2563EB',
-    height: 34,
-    paddingHorizontal: 16,
-    borderRadius: 8,
+    minHeight: 28,
+    paddingHorizontal: 13,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
   applyText: { fontSize: 13, fontWeight: '600', color: COLORS.white, letterSpacing: -0.1 },
   bookmarkBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    width: 28,
+    minHeight: 28,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     backgroundColor: COLORS.white,
