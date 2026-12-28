@@ -18,7 +18,13 @@ export function SalaryLabel({
 }) {
   const fx = useFxRates();
   const localized = localizeSalary(value, fx, { country, location });
-  if (!localized) return null;
+  if (!localized) {
+    return (
+      <Text style={showDetails ? styles.detailMeta : styles.undisclosed} numberOfLines={1}>
+        Salary not disclosed
+      </Text>
+    );
+  }
 
   if (!showDetails) {
     return (
@@ -53,6 +59,12 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     lineHeight: 18,
     fontVariant: ['tabular-nums'],
+  },
+  undisclosed: {
+    color: '#94A3B8',
+    fontSize: 12,
+    fontWeight: '500',
+    lineHeight: 16,
   },
   detailWrap: {
     gap: 2,

@@ -22,7 +22,7 @@ export interface BrandRequestInput {
   applyUrl?: string | null;
 }
 
-const STORAGE_KEY = 'mv-company-brands-v1';
+const STORAGE_KEY = 'mv-company-brands-v2';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 60 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 350;
@@ -40,7 +40,7 @@ const LETTER_PALETTES = [
 
 export function letterTileStyle(name: string): { bg: string; fg: string; border: string; letter: string } {
   const trimmed = (name || '').trim();
-  const firstAlnum = trimmed.match(/[A-Za-z0-9]/)?.[0]?.toUpperCase() || '?';
+  const firstAlnum = trimmed.match(/[\p{L}\p{N}]/u)?.[0]?.toLocaleUpperCase() || '?';
   let hash = 0;
   for (let i = 0; i < trimmed.length; i++) {
     hash = (hash * 31 + trimmed.charCodeAt(i)) >>> 0;
@@ -49,6 +49,9 @@ export function letterTileStyle(name: string): { bg: string; fg: string; border:
   return { ...palette, letter: firstAlnum };
 }
 
+const BLOCKED_AGGREGATOR_LOGO_RE =
+  /(^|\.)(devsunite\.com|arbeitnow\.|himalayas\.app|jobicy\.com|remotive\.com|remoteok\.com|weworkremotely\.com|workingnomads\.com|jobspresso\.co|nodesk\.co|hiredoor\.in)$/i;
+
 export function isSafeRasterLogoUrl(rawUrl?: string | null): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
@@ -56,7 +59,9 @@ export function isSafeRasterLogoUrl(rawUrl?: string | null): boolean {
   try {
     const u = new URL(trimmed);
     if (u.protocol !== 'https:' || u.username || u.password) return false;
-    if (/(^|\.)(google\.com|gstatic\.com|clearbit\.com|logo\.dev)$/.test(u.hostname) && /favicon|logo|s2/i.test(u.href)) return false;
+    const host = u.hostname.toLowerCase();
+    if (BLOCKED_AGGREGATOR_LOGO_RE.test(host)) return false;
+    if (/(^|\.)(google\.com|gstatic\.com|clearbit\.com|logo\.dev)$/.test(host) && /favicon|logo|s2/i.test(u.href)) return false;
     const path = u.pathname.toLowerCase();
     if (path.endsWith('.svg') || path.endsWith('.svgz')) return false;
     return true;
