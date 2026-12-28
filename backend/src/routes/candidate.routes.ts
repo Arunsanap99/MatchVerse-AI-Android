@@ -44,7 +44,7 @@ const appSchema = z.object({
   jobId: z.string().uuid(),
   status: z.enum(['saved', 'applied', 'screening', 'interview', 'offer', 'rejected', 'withdrawn']),
   notes: z.string().max(2000).nullable().optional(),
-  appliedAt: z.string().datetime().nullable().optional(),
+  appliedAt: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
 const interviewSchema = z.object({
@@ -52,7 +52,7 @@ const interviewSchema = z.object({
   companyName: z.string().min(1).max(160),
   roleTitle: z.string().min(1).max(160),
   roundName: z.string().max(100).nullable().optional(),
-  scheduledAt: z.string().datetime(),
+  scheduledAt: z.string().datetime({ offset: true }),
   meetingUrl: z.string().url().nullable().optional(),
   status: z.enum(['scheduled', 'completed', 'cancelled', 'rescheduled']).optional(),
   notes: z.string().max(2000).nullable().optional(),

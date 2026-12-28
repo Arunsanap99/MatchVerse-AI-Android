@@ -1,5 +1,4 @@
 import { Text } from '@/components/mv/Typography';
-import { Sparkles } from 'lucide-react-native';
 import React from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,15 +8,24 @@ import { COLORS } from '@/constants/mockData';
 
 export function MatchPill({
   label,
-  showIcon = label.includes('%'),
 }: {
   label: string;
   showIcon?: boolean;
 }) {
+  const numMatch = label.match(/(\d{1,3})\s*%/);
+  const pct = numMatch ? Number(numMatch[1]) : null;
+  const display = pct !== null ? `${pct}%` : label;
+  const palette =
+    pct === null
+      ? { bg: '#F1F5F9', fg: '#475569', border: '#E2E8F0' }
+      : pct >= 80
+        ? { bg: '#F0FDFA', fg: '#0F766E', border: '#CCFBF1' }
+        : pct >= 60
+          ? { bg: '#EFF6FF', fg: '#1D4ED8', border: '#DBEAFE' }
+          : { bg: '#F8FAFC', fg: '#475569', border: '#E2E8F0' };
   return (
-    <View style={styles.matchPill}>
-      {showIcon && <Sparkles size={11} color={COLORS.greenText} strokeWidth={2.3} />}
-      <Text style={styles.matchPillText}>{label}</Text>
+    <View style={[styles.matchPill, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+      <Text style={[styles.matchPillText, { color: palette.fg }]}>{display}</Text>
     </View>
   );
 }
@@ -198,16 +206,16 @@ const styles = StyleSheet.create({
   matchPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: COLORS.greenBg,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 6,
   },
   matchPillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
-    color: COLORS.greenText,
+    fontVariant: ['tabular-nums'],
+    letterSpacing: -0.2,
   },
   statusPill: {
     paddingHorizontal: 9,
