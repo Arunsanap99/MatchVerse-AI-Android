@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { classifyVacancyFromSignals, isVerificationStale } from '../src/services/ingestion/activeVacancyVerifier.js';
@@ -162,4 +165,35 @@ test('PersistentDiscoveryQueue handles positive/negative cache, cooldowns, and r
     value: 'https://acme.com',
     negative: false,
   });
+});
+
+test('PersistentDiscoveryQueue survives disk restart and reloads cache, cooldowns, and queue', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mv-dq-'));
+  const file = path.join(dir, 'queue.json');
+  const t0 = Date.parse('2026-12-28T12:00:00Z');
+  try {
+    const q1 = new PersistentDiscoveryQueue(file);
+    q1.setPositiveCache('company:render', 'https://render.com', 600_000, t0);
+    q1.setNegativeCache('company:missing', 600_000, t0);
+    q1.setDomainCooldown('workday:disney:wd5:disneycareer', 900_000, t0);
+    q1.enqueue('logo:harvey', 'company_logo', { companyName: 'Harvey', nowMs: t0 });
+    q1.flush();
+
+    // Simulate process restart with a fresh instance reading the persisted file
+    const q2 = new PersistentDiscoveryQueue(file);
+    assert.deepEqual(q2.getCached('company:render', t0 + 1000), {
+      hit: true,
+      value: 'https://render.com',
+      negative: false,
+    });
+    assert.deepEqual(q2.getCached('company:missing', t0 + 1000), {
+      hit: true,
+      value: null,
+      negative: true,
+    });
+    assert.equal(q2.isDomainCoolingDown('workday:disney:wd5:disneycareer', t0 + 1000), true);
+    assert.equal(q2.dueItems(10, t0 + 1000).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

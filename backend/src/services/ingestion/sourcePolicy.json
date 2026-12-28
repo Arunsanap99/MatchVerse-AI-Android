@@ -1,0 +1,132 @@
+{
+  "version": "1.0.0",
+  "updatedAt": "2026-12-28T18:40:00Z",
+  "sources": [
+    {
+      "id": "greenhouse",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://boards-api.greenhouse.io/v1/boards/{token}/jobs",
+      "notes": "Public documented Job Board API; attribution to employer apply URL preserved."
+    },
+    {
+      "id": "lever",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://api.lever.co/v0/postings/{token}?mode=json",
+      "notes": "Public documented Postings API; direct /apply URL upgraded deterministically."
+    },
+    {
+      "id": "ashby",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://api.ashbyhq.com/posting-api/job-board/{token}",
+      "notes": "Public documented Job Posting API; direct /application URL upgraded deterministically."
+    },
+    {
+      "id": "workable",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://apply.workable.com/api/v1/widget/accounts/{slug}",
+      "notes": "Public widget postings endpoint; employer name corroborated before promotion."
+    },
+    {
+      "id": "smartrecruiters",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://api.smartrecruiters.com/v1/companies/{slug}/postings",
+      "notes": "Public postings API; employer identity corroborated against board metadata."
+    },
+    {
+      "id": "recruitee",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://{slug}.recruitee.com/api/offers/",
+      "notes": "Public offers JSON endpoint."
+    },
+    {
+      "id": "personio",
+      "category": "ats_api",
+      "status": "permitted",
+      "authRequired": false,
+      "endpoint": "https://{slug}.jobs.personio.de/xml",
+      "notes": "Public XML job feed."
+    },
+    {
+      "id": "workday",
+      "category": "ats_api",
+      "status": "rate_limited",
+      "authRequired": false,
+      "notes": "Bounded 45s/50-page resumable scans with 15-min cooldown on HTTP 429; incomplete scans never expire jobs."
+    },
+    {
+      "id": "remotive",
+      "category": "public_feed",
+      "status": "permitted",
+      "authRequired": false,
+      "notes": "Public remote jobs API; original listing URL preserved separately."
+    },
+    {
+      "id": "remoteok",
+      "category": "public_feed",
+      "status": "permitted",
+      "authRequired": false,
+      "notes": "Public remote jobs feed; attribution preserved."
+    },
+    {
+      "id": "jobicy",
+      "category": "public_feed",
+      "status": "permitted",
+      "authRequired": false,
+      "notes": "Public RSS/JSON feed; attribution preserved."
+    },
+    {
+      "id": "himalayas",
+      "category": "public_feed",
+      "status": "permitted",
+      "authRequired": false,
+      "notes": "Public API feed; employer URLs preferred over listing page."
+    },
+    {
+      "id": "arbeitnow",
+      "category": "public_feed",
+      "status": "permitted",
+      "authRequired": false,
+      "notes": "Public API feed; all arbeitnow.* TLDs classified as aggregator listings."
+    },
+    {
+      "id": "devsunite",
+      "category": "aggregator",
+      "status": "restricted_partial",
+      "authRequired": false,
+      "notes": "Only public listing metadata used; login/Pro+-gated outbound /apply/<id> links are never bypassed."
+    },
+    {
+      "id": "hiredoor",
+      "category": "aggregator",
+      "status": "disabled",
+      "authRequired": true,
+      "notes": "Kept disabled unless written authorization is obtained; 244 historical rows preserved."
+    },
+    {
+      "id": "linkedin",
+      "category": "aggregator",
+      "status": "restricted_no_scraping",
+      "authRequired": true,
+      "notes": "No automated scraping; exact /jobs/view/<id> links accepted only when supplied by permitted sources."
+    },
+    {
+      "id": "allotemetech",
+      "category": "reference_only",
+      "status": "excluded",
+      "authRequired": false,
+      "notes": "No license file; zero code or CSV rows copied."
+    }
+  ]
+}

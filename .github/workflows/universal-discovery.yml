@@ -49,9 +49,15 @@ jobs:
           DISCOVERY_CONCURRENCY: '6'
         run: npx tsx scripts/run-independent-discovery.ts
 
+      - name: Promote newly verified ATS boards into registry (idempotent)
+        working-directory: backend
+        run: npx tsx scripts/promote-discovered-boards.ts
+
       - name: Upload durable discovery artifact
         uses: actions/upload-artifact@v4
         with:
           name: independent-discovery-report-${{ github.run_id }}
-          path: backend/scripts/independent-discovery-report.json
+          path: |
+            backend/scripts/independent-discovery-report.json
+            backend/src/services/ingestion/confirmedBoards.json
           retention-days: 30
