@@ -201,7 +201,7 @@ export default function Jobs() {
                   <Text style={cardStyles.applyText}>{target.label}</Text>
                 </Pressable>
               ) : (
-                <Text style={cardStyles.time}>Unavailable</Text>
+                <Text style={cardStyles.time}>Direct application link unavailable</Text>
               )}
               <Pressable
                 accessibilityRole="button"

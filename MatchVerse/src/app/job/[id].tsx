@@ -456,7 +456,7 @@ export default function JobDetailScreen() {
                 <Text style={styles.footerApplyText}>{applyTarget.label}</Text>
               </Pressable>
             ) : (
-              <Text style={styles.footerUnavailable}>Application unavailable</Text>
+              <Text style={styles.footerUnavailable}>Direct application link unavailable</Text>
             )}
           </View>
         </View>

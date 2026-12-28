@@ -204,7 +204,7 @@ export default function SavedJobsScreen() {
                     }}
                   >
                     <Text style={{ color: 'white', fontSize: 13.5, fontWeight: '600' }}>{target.label}</Text>
-                  </Pressable>):<Text>Unavailable</Text>}
+                  </Pressable>):<Text style={{ fontSize: 12, color: '#64748B' }}>Direct application link unavailable</Text>}
                 </View>
               </Pressable>
             );

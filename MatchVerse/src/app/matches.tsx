@@ -306,7 +306,7 @@ function AIJobMatchesScreen() {
                       }}
                     >
                       <Text style={styles.applyText}>{target.label}</Text>
-                    </Pressable>):<Text style={styles.time}>Unavailable</Text>}
+                    </Pressable>):<Text style={styles.time}>Direct application link unavailable</Text>}
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={saved ? 'Remove saved job' : 'Save job'}

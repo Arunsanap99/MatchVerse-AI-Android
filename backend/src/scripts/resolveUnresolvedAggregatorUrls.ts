@@ -11,28 +11,42 @@ import {
   updateFirestoreDoc,
 } from '../lib/firestore.js';
 import type { FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
-import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
+import { isAggregatorListingHost, resolvePermittedRedirect, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
 import { resolveLeadWithEvidence, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
-import { resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+import { extractExactLinkedInJob, resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
 
-function extractDirectApplyUrlFromDescription(desc: string | null | undefined, sourceId: string | null | undefined): string | null {
-  if (!desc) return null;
+function extractCandidatesFromDescription(
+  desc: string | null | undefined,
+  sourceId: string | null | undefined,
+): { directUrl: string | null; linkedinUrl: string | null; blockedAggregator: number } {
+  if (!desc) return { directUrl: null, linkedinUrl: null, blockedAggregator: 0 };
   const urls = desc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+  let directUrl: string | null = null;
+  let linkedinUrl: string | null = null;
+  let blockedAggregator = 0;
   for (const raw of urls) {
     const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
     if (!clean) continue;
+    const li = extractExactLinkedInJob(clean);
+    if (li && !linkedinUrl) {
+      linkedinUrl = li.canonicalUrl;
+      continue;
+    }
     try {
       const host = new URL(clean).hostname.toLowerCase();
-      if (isAggregatorListingHost(host)) continue;
+      if (isAggregatorListingHost(host)) {
+        blockedAggregator++;
+        continue;
+      }
       const dest = resolveUniversalDestination({ atsUrl: clean, sourceId });
-      if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
-        return dest.selectedUrl;
+      if (!directUrl && dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+        directUrl = dest.selectedUrl;
       }
     } catch {
       continue;
     }
   }
-  return null;
+  return { directUrl, linkedinUrl, blockedAggregator };
 }
 
 const LOCAL_CP_PATH = resolve(process.cwd(), '../artifacts/url-resolution-checkpoint.json');
@@ -163,6 +177,8 @@ async function main() {
   let scanned = 0;
   let aggregatorSeen = 0;
   let resolved = 0;
+  let exactLinkedinMatches = 0;
+  let blockedAggregatorRedirects = 0;
   let unchanged = 0;
   let pausedQuota = false;
   let lastCursor = cp.lastCursor;
@@ -177,12 +193,14 @@ async function main() {
     if (!currentIsAggregator) continue;
     aggregatorSeen++;
 
-    // Stage 1: AlloteMeTech-style extraction of permitted direct/ATS links embedded in job description
-    const embeddedDirect = extractDirectApplyUrlFromDescription(j.description_text, j.source_id);
+    // Stage 1: Extract permitted direct/ATS links & exact LinkedIn job URLs from description
+    const descCandidates = extractCandidatesFromDescription(j.description_text, j.source_id);
+    blockedAggregatorRedirects += descCandidates.blockedAggregator;
+    if (descCandidates.linkedinUrl) exactLinkedinMatches++;
 
     // Stage 2: Independent employer ATS vacancy match via verified catalog pool
-    const match = embeddedDirect
-      ? { matched: true, applyUrl: embeddedDirect, matchedSourceId: j.source_id }
+    const match = descCandidates.directUrl
+      ? { matched: true, applyUrl: descCandidates.directUrl, matchedSourceId: j.source_id }
       : resolveLeadWithEvidence(
           {
             companyName: j.company_name,
@@ -198,8 +216,21 @@ async function main() {
       continue;
     }
 
+    // Stage 3: Verify final destination does not indirectly redirect to an aggregator
+    let finalUrl = match.applyUrl;
+    if (descCandidates.directUrl) {
+      const hopped = await resolvePermittedRedirect(match.applyUrl, { timeoutMs: 4000, maxHops: 3 });
+      if (isAggregatorUrl(hopped.finalUrl)) {
+        blockedAggregatorRedirects++;
+        unchanged++;
+        continue;
+      }
+      if (hopped.ok && hopped.finalUrl) finalUrl = hopped.finalUrl;
+    }
+
     const dest = resolveUniversalDestination({
-      atsUrl: match.applyUrl,
+      atsUrl: finalUrl,
+      linkedinUrl: descCandidates.linkedinUrl,
       originalSourceUrl: j.apply_url,
       sourceId: match.matchedSourceId ?? j.source_id,
     });
@@ -250,6 +281,8 @@ async function main() {
         scanned,
         aggregatorSeen,
         resolved,
+        exactLinkedinMatches,
+        blockedAggregatorRedirects,
         unchanged,
         pausedQuota,
         checkpointStatus: cp.status,

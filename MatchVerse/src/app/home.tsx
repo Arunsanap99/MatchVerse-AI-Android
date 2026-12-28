@@ -115,9 +115,9 @@ export default function Home() {
           {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
         </View>
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
-        {target.kind !== 'unavailable' && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-            <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
+          <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+          {target.kind !== 'unavailable' ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`${target.label} to ${j.title}`}
@@ -139,8 +139,10 @@ export default function Home() {
                 {target.label}
               </Text>
             </Pressable>
-          </View>
-        )}
+          ) : (
+            <Text style={ui.muted}>Direct application link unavailable</Text>
+          )}
+        </View>
       </View>
     </Pressable>
     );
