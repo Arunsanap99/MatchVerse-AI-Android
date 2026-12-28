@@ -5,6 +5,9 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import '../src/config/runtime.js';
+import { isFirestoreConfigured } from '../src/lib/firestore.js';
+import { syncDiscoveredBoardsToFirestore } from '../src/services/catalog/firestoreDiscoverySync.js';
 import { boards } from '../src/services/ingestion/urlVerifier.js';
 
 interface DiscoveredBoard {
@@ -43,8 +46,18 @@ function evidenceUrlFor(b: DiscoveredBoard): string {
   }
 }
 
-function main() {
-  const report = JSON.parse(readFileSync(REPORT_PATH, 'utf8')) as { discoveredBoards?: DiscoveredBoard[] };
+async function main() {
+  const report = JSON.parse(readFileSync(REPORT_PATH, 'utf8')) as {
+    discoveredBoards?: Array<
+      DiscoveredBoard & {
+        sampleJobTitle?: string;
+        companyWebsiteUrl?: string | null;
+        companyLogoUrl?: string | null;
+        discoveredFrom?: string;
+        verifiedAt?: string;
+      }
+    >;
+  };
   const confirmed = JSON.parse(readFileSync(CONFIRMED_PATH, 'utf8')) as ConfirmedBoardEntry[];
 
   const existingKeys = new Set<string>([
@@ -56,6 +69,20 @@ function main() {
   let skippedDuplicate = 0;
   let skippedInvalid = 0;
   const promotedByType: Record<string, number> = {};
+  const toSyncFirestore: Array<{
+    type: string;
+    slug: string;
+    name: string;
+    evidence: string;
+    boardUrl?: string | null;
+    activeVacancies?: number;
+    sampleJobTitle?: string | null;
+    sampleApplyUrl?: string | null;
+    companyWebsiteUrl?: string | null;
+    companyLogoUrl?: string | null;
+    discoveredFrom?: string | null;
+    verifiedAt?: string | null;
+  }> = [];
 
   for (const b of report.discoveredBoards ?? []) {
     const slug = (b.slug || '').trim().toLowerCase();
@@ -71,11 +98,23 @@ function main() {
       continue;
     }
 
-    confirmed.push({
+    const entry = {
       type: b.atsType,
       slug,
       name,
       evidence: evidenceUrlFor(b),
+    };
+    confirmed.push(entry);
+    toSyncFirestore.push({
+      ...entry,
+      boardUrl: b.boardUrl,
+      activeVacancies: b.activeVacancies,
+      sampleJobTitle: b.sampleJobTitle ?? null,
+      sampleApplyUrl: b.sampleApplyUrl ?? null,
+      companyWebsiteUrl: b.companyWebsiteUrl ?? null,
+      companyLogoUrl: b.companyLogoUrl ?? null,
+      discoveredFrom: b.discoveredFrom ?? 'universal_discovery',
+      verifiedAt: b.verifiedAt ?? null,
     });
     existingKeys.add(key);
     promoted++;
@@ -84,6 +123,11 @@ function main() {
 
   if (promoted > 0) {
     writeFileSync(CONFIRMED_PATH, JSON.stringify(confirmed, null, 2) + '\n');
+  }
+
+  let firestoreSync = null;
+  if (toSyncFirestore.length > 0 && isFirestoreConfigured()) {
+    firestoreSync = await syncDiscoveredBoardsToFirestore(toSyncFirestore);
   }
 
   console.log(
@@ -95,6 +139,7 @@ function main() {
         promotedByType,
         skippedDuplicate,
         skippedInvalid,
+        firestoreSync,
       },
       null,
       2,
@@ -102,4 +147,7 @@ function main() {
   );
 }
 
-main();
+void main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

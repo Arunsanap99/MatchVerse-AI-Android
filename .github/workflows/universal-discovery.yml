@@ -49,8 +49,13 @@ jobs:
           DISCOVERY_CONCURRENCY: '6'
         run: npx tsx scripts/run-independent-discovery.ts
 
-      - name: Promote newly verified ATS boards into registry (idempotent)
+      - name: Promote newly verified ATS boards into registry & Firestore (idempotent)
         working-directory: backend
+        env:
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          FIRESTORE_DAILY_WRITE_LIMIT: '18000'
+          FIRESTORE_DAILY_READ_LIMIT: '45000'
         run: npx tsx scripts/promote-discovered-boards.ts
 
       - name: Upload durable discovery artifact

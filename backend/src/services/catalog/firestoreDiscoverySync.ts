@@ -1,0 +1,229 @@
+import {
+  batchGetFirestoreDocs,
+  commitFirestoreWrites,
+  firestoreQuota,
+  FirestoreApiError,
+  FirestoreQuotaError,
+  isFirestoreConfigured,
+  type FirestoreWriteOp,
+} from '../../lib/firestore.js';
+import { appendExternalSpillQueue, upsertCompaniesIncremental, type CatalogWriteAdapter } from './catalogProvider.js';
+import {
+  computeContentHash,
+  deterministicUuidLikeId,
+  normalizeSupabaseCompanyToFirestore,
+  type FirestoreCompanyRecord,
+} from './catalogSchema.js';
+
+export interface DiscoveredBoardRecord {
+  type: string;
+  slug: string;
+  name: string;
+  evidence: string;
+  boardUrl?: string | null;
+  activeVacancies?: number;
+  sampleJobTitle?: string | null;
+  sampleApplyUrl?: string | null;
+  companyWebsiteUrl?: string | null;
+  companyLogoUrl?: string | null;
+  discoveredFrom?: string | null;
+  verifiedAt?: string | null;
+}
+
+export interface DiscoveryFirestoreSyncResult {
+  boardsInserted: number;
+  boardsUpdated: number;
+  boardsSkippedUnchanged: number;
+  companiesInserted: number;
+  companiesUpdated: number;
+  companiesSkippedUnchanged: number;
+  quotaBlocked: boolean;
+  queuedPending: number;
+  errors: string[];
+}
+
+function boardDocId(type: string, slug: string): string {
+  return `${type.toLowerCase().replace(/[^a-z0-9_]/g, '_')}_${slug.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+}
+
+function slugifyCompany(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 80) || 'unknown-company'
+  );
+}
+
+/**
+ * Persists verified newly discovered ATS boards and company intelligence
+ * directly to Firebase Firestore (independent of Supabase availability).
+ * Uses content-hash deduplication (0 writes for unchanged docs) and spills
+ * durably outside Firestore if daily free-tier quota is exhausted.
+ */
+export async function syncDiscoveredBoardsToFirestore(
+  boards: DiscoveredBoardRecord[],
+  adapter?: CatalogWriteAdapter,
+): Promise<DiscoveryFirestoreSyncResult> {
+  const result: DiscoveryFirestoreSyncResult = {
+    boardsInserted: 0,
+    boardsUpdated: 0,
+    boardsSkippedUnchanged: 0,
+    companiesInserted: 0,
+    companiesUpdated: 0,
+    companiesSkippedUnchanged: 0,
+    quotaBlocked: false,
+    queuedPending: 0,
+    errors: [],
+  };
+  if (!boards.length) return result;
+  if (!adapter && !isFirestoreConfigured()) {
+    result.errors.push('Firestore not configured');
+    return result;
+  }
+
+  const nowIso = new Date().toISOString();
+  const uniqueBoards = new Map<string, DiscoveredBoardRecord & { id: string }>();
+  const companiesBySlug = new Map<string, FirestoreCompanyRecord>();
+
+  for (const b of boards) {
+    const type = (b.type || '').trim().toLowerCase();
+    const slug = (b.slug || '').trim().toLowerCase();
+    const name = (b.name || '').trim();
+    if (!type || !slug || !name) continue;
+    const id = boardDocId(type, slug);
+    uniqueBoards.set(id, { ...b, type, slug, name, id });
+
+    const cSlug = slugifyCompany(name);
+    if (!companiesBySlug.has(cSlug)) {
+      companiesBySlug.set(
+        cSlug,
+        normalizeSupabaseCompanyToFirestore({
+          id: deterministicUuidLikeId(`company:${cSlug}`),
+          slug: cSlug,
+          name,
+          website: b.companyWebsiteUrl ?? null,
+          careers_url: b.boardUrl ?? null,
+          logo_url: b.companyLogoUrl ?? null,
+          logo_source: b.companyLogoUrl ? 'universal_discovery' : null,
+          ats_type: type,
+          ats_identifier: slug,
+          verified: true,
+          updated_at: b.verifiedAt ?? nowIso,
+        }),
+      );
+    }
+  }
+
+  const boardList = Array.from(uniqueBoards.values());
+  const companyList = Array.from(companiesBySlug.values());
+
+  // 1. Upsert companies incrementally
+  const compRes = await upsertCompaniesIncremental(companyList, adapter);
+  result.companiesInserted = compRes.inserted;
+  result.companiesUpdated = compRes.updated;
+  result.companiesSkippedUnchanged = compRes.skippedUnchanged;
+  if (compRes.quotaBlocked) {
+    result.quotaBlocked = true;
+    result.queuedPending += compRes.queuedPending;
+    result.errors.push(...compRes.errors);
+    return result;
+  }
+
+  // 2. Upsert ats_boards incrementally by content_hash
+  try {
+    const ids = boardList.map((b) => b.id);
+    const existingHashes = adapter
+      ? await adapter.batchGetHashes('ats_boards', ids)
+      : (() => {
+          return batchGetFirestoreDocs<{ content_hash?: string }>('ats_boards', ids, ['content_hash']).then((docs) => {
+            const m = new Map<string, string>();
+            for (const [id, d] of docs) {
+              if (typeof d.data.content_hash === 'string') m.set(id, d.data.content_hash);
+            }
+            return m;
+          });
+        })();
+    const resolvedHashes = await existingHashes;
+
+    const ops: FirestoreWriteOp[] = [];
+    for (const b of boardList) {
+      const payload: Record<string, unknown> = {
+        id: b.id,
+        type: b.type,
+        slug: b.slug,
+        name: b.name,
+        evidence: b.evidence,
+        board_url: b.boardUrl ?? null,
+        active_vacancies: typeof b.activeVacancies === 'number' ? b.activeVacancies : null,
+        sample_job_title: b.sampleJobTitle ?? null,
+        sample_apply_url: b.sampleApplyUrl ?? null,
+        company_website_url: b.companyWebsiteUrl ?? null,
+        company_logo_url: b.companyLogoUrl ?? null,
+        discovered_from: b.discoveredFrom ?? 'universal_discovery',
+        verified_at: b.verifiedAt ?? nowIso,
+        enabled: true,
+      };
+      const hash = computeContentHash({
+        id: b.id,
+        type: b.type,
+        slug: b.slug,
+        name: b.name,
+        evidence: b.evidence,
+        board_url: b.boardUrl ?? null,
+        active_vacancies: typeof b.activeVacancies === 'number' ? b.activeVacancies : null,
+        sample_job_title: b.sampleJobTitle ?? null,
+        sample_apply_url: b.sampleApplyUrl ?? null,
+        company_website_url: b.companyWebsiteUrl ?? null,
+        company_logo_url: b.companyLogoUrl ?? null,
+        discovered_from: b.discoveredFrom ?? 'universal_discovery',
+        enabled: true,
+      });
+      const prev = resolvedHashes.get(b.id);
+      if (prev && prev === hash) {
+        result.boardsSkippedUnchanged++;
+        continue;
+      }
+      ops.push({
+        type: 'set',
+        collection: 'ats_boards',
+        id: b.id,
+        data: { ...payload, content_hash: hash, updated_at: nowIso },
+      });
+      if (prev) result.boardsUpdated++;
+      else result.boardsInserted++;
+    }
+
+    if (ops.length) {
+      if (adapter) await adapter.commit(ops);
+      else await commitFirestoreWrites(ops);
+    }
+  } catch (err) {
+    if (err instanceof FirestoreQuotaError || (err instanceof FirestoreApiError && err.status === 429)) {
+      result.quotaBlocked = true;
+      result.boardsInserted = 0;
+      result.boardsUpdated = 0;
+      result.queuedPending += boardList.length;
+      appendExternalSpillQueue(
+        boardList.map((b) => ({
+          id: `board_${b.id}`,
+          kind: 'source',
+          source_id: b.type,
+          content_hash: computeContentHash(b as unknown as Record<string, unknown>),
+          payload: b as unknown as Record<string, unknown>,
+          status: 'pending',
+          attempts: 0,
+          next_try_at: new Date(Date.now() + 30 * 60_000).toISOString(),
+          last_error: err.message.slice(0, 200),
+          updated_at: nowIso,
+        })),
+      );
+    }
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  // Record snapshot only as side effect metadata
+  void firestoreQuota.snapshot();
+  return result;
+}
