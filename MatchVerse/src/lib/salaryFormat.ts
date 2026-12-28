@@ -146,11 +146,15 @@ function normalizePeriod(raw?: string | null): string | null {
   return PERIOD_UNITS[cleaned] ?? null;
 }
 
-function parseAmount(raw: string): number | null {
+function parseAmount(raw: string, multiplier?: string): number | null {
   const cleaned = raw.replace(/,/g, '').trim();
   if (!cleaned) return null;
   const num = Number(cleaned);
-  return Number.isFinite(num) && num > 0 ? num : null;
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const mult = multiplier?.toLowerCase();
+  if (mult === 'k') return num * 1_000;
+  if (mult === 'm') return num * 1_000_000;
+  return num;
 }
 
 function formatInrAmount(amount: number): string {
@@ -198,7 +202,10 @@ function parseSalaryComponents(
     working = working.slice(qualMatch[0].length).trim();
   }
 
-  // Indian LPA format (e.g. "10-15 LPA", "12 lakhs per annum")
+  // Strip trailing parenthetical qualifiers like "(Expected)" / "(Estimated)" when parsing amounts
+  working = working.replace(/\s*\((?:expected|estimated|approx\.?|ote|base)\)\s*$/i, '').trim();
+
+  // Indian LPA format (e.g. "10-15 LPA", "₹15-30 LPA (Expected)", "12 lakhs per annum")
   const lpaMatch =
     /^(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)(?:\s*(?:-|–|—|to)\s*(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?))?\s*(?:LPA|lakhs?\s+per\s+annum|lakhs?\/(?:yr|year))$/i.exec(
       working,
@@ -217,9 +224,9 @@ function parseSalaryComponents(
     };
   }
 
-  // General currency + amount/range + optional period (handles "CAD74675-100000", "$80,000 - $120,000 / year", "£36.94")
+  // General currency + amount/range (including K/M suffixes like "$266K - $445K", "CA$196.8K - CA$270.6K") + optional period
   const fullRe = new RegExp(
-    `^(${CURRENCY_TOKEN_PATTERN})\\s*([\\d,]+(?:\\.\\d+)?)(?:\\s*(?:[-–—]|to)\\s*(${CURRENCY_TOKEN_PATTERN})?\\s*([\\d,]+(?:\\.\\d+)?))?(?:\\s*(?:\\/|per\\s+)?\\s*(year|annum|annual|yr|hour|hr|month|mo|week|wk|day|p\\.a\\.|pa)(?:ly)?)?(?:\\s+([A-Z]{3}))?$`,
+    `^(${CURRENCY_TOKEN_PATTERN})\\s*([\\d,]+(?:\\.\\d+)?)([km])?(?:\\s*(?:[-–—]|to)\\s*(${CURRENCY_TOKEN_PATTERN})?\\s*([\\d,]+(?:\\.\\d+)?)([km])?)?(?:\\s*(?:\\/|per\\s+)?\\s*(year|annum|annual|yr|hour|hr|month|mo|week|wk|day|p\\.a\\.|pa)(?:ly)?)?(?:\\s+([A-Z]{3}))?$`,
     'i',
   );
   const m = fullRe.exec(working);
@@ -227,17 +234,17 @@ function parseSalaryComponents(
 
   const currency = resolveCurrency(m[1], country, location);
   if (!currency) return null;
-  if (m[3]) {
-    const secondCurrency = resolveCurrency(m[3], country, location);
+  if (m[4]) {
+    const secondCurrency = resolveCurrency(m[4], country, location);
     if (secondCurrency && secondCurrency !== currency) return null;
   }
-  if (m[6]) {
-    const trailing = resolveCurrency(m[6], country, location);
+  if (m[8]) {
+    const trailing = resolveCurrency(m[8], country, location);
     if (trailing && trailing !== currency) return null;
   }
 
-  const low = parseAmount(m[2]);
-  const high = m[4] ? parseAmount(m[4]) : null;
+  const low = parseAmount(m[2], m[3]);
+  const high = m[5] ? parseAmount(m[5], m[6]) : null;
   if (!low) return null;
   if (high !== null && high < low) return null;
 
@@ -247,7 +254,7 @@ function parseSalaryComponents(
     currency,
     low,
     high: high !== null && high !== low ? high : null,
-    period: normalizePeriod(m[5]),
+    period: normalizePeriod(m[7]),
   };
 }
 

@@ -77,3 +77,24 @@ test('never fakes ₹ conversion when FX rates are missing and never invents emp
   assert.ok(unknownCurrency);
   assert.equal(unknownCurrency.display, 'ZZZ 50000');
 });
+
+test('expands K/M suffixes and trailing (Expected) qualifiers cleanly', () => {
+  const usdK = localizeSalary('$266K - $445K', SAMPLE_FX, { location: 'San Francisco' });
+  assert.ok(usdK);
+  assert.equal(usdK.isConverted, true);
+  assert.equal(usdK.currency, 'USD');
+  assert.equal(usdK.originalFormatted, 'US$266,000 – US$445,000');
+  assert.match(usdK.display, /^Approx\. ₹/);
+
+  const cadK = localizeSalary('CA$196.8K - CA$270.6K', SAMPLE_FX, { location: 'Toronto' });
+  assert.ok(cadK);
+  assert.equal(cadK.isConverted, true);
+  assert.equal(cadK.currency, 'CAD');
+  assert.equal(cadK.originalFormatted, 'CA$196,800 – CA$270,600');
+  assert.match(cadK.display, /^Approx\. ₹/);
+
+  const lpa = localizeSalary('₹15-30 LPA (Expected)', SAMPLE_FX, { country: 'IN', location: 'Bangalore' });
+  assert.ok(lpa);
+  assert.equal(lpa.isConverted, false);
+  assert.equal(lpa.display, '₹15,00,000 – ₹30,00,000 / year');
+});
