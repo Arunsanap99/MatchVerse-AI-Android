@@ -11,7 +11,7 @@ import {
 import type { FirestoreCompanyRecord, FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
 
 const SPILL_QUEUE_PATH = resolve(
-  process.env.FIRESTORE_SPILL_QUEUE_PATH?.trim() || resolve(process.cwd(), '../artifacts/firestore-spill-queue.jsonl'),
+  process.env.FIRESTORE_SPILL_QUEUE_PATH?.trim() || resolve(process.cwd(), '../artifacts/firestore-pending-queue.jsonl'),
 );
 
 function rewriteSpillQueue(items: DiscoveryQueueItem[]): void {

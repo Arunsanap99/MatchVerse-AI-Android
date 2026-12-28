@@ -45,7 +45,7 @@ jobs:
         with:
           path: |
             artifacts/url-resolution-checkpoint.json
-            artifacts/firestore-spill-queue.jsonl
+            artifacts/firestore-pending-queue.jsonl
           key: url-resolution-${{ github.run_id }}
           restore-keys: |
             url-resolution-

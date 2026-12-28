@@ -16,6 +16,7 @@ import {
   parseCompanyHtmlMetadata,
 } from '../services/companyBrand.js';
 import { extractEmbeddedAtsLinks } from '../services/catalog/firestoreDiscoverySync.js';
+import { isAggregatorListingHost } from '../services/ingestion/directApply.js';
 import { isSafePublicFetchUrl } from '../services/ingestion/universalResolver.js';
 import type { FirestoreCompanyRecord } from '../services/catalog/catalogSchema.js';
 
@@ -172,9 +173,11 @@ async function main() {
   for (const doc of docs) {
     const c = doc.data;
     checked++;
-    lastCursor = doc.id;
     const needsEnrichment = !c.logo_url || !c.description || !c.headquarters || !c.linkedin_url || !c.careers_url;
-    if (!needsEnrichment) continue;
+    if (!needsEnrichment) {
+      lastCursor = doc.id;
+      continue;
+    }
 
     const existingDomain =
       extractVerifiedDomain(c.website) ??
@@ -195,14 +198,23 @@ async function main() {
     const atsCareersFallback = deriveAtsCareersUrl(c.ats_type, c.ats_identifier);
     if (!fetched && !atsCareersFallback) {
       skippedNoDomain++;
+      lastCursor = doc.id;
       continue;
     }
 
     const meta = fetched?.meta;
     const patch: Record<string, unknown> = {};
     if (!c.logo_url && meta?.logoUrl && isRasterLogoUrl(meta.logoUrl)) {
-      patch.logo_url = meta.logoUrl;
-      patch.logo_source = meta.logoSource ?? 'official_website';
+      let isAggLogo = false;
+      try {
+        isAggLogo = isAggregatorListingHost(new URL(meta.logoUrl).hostname);
+      } catch {
+        isAggLogo = true;
+      }
+      if (!isAggLogo) {
+        patch.logo_url = meta.logoUrl;
+        patch.logo_source = meta.logoSource ?? 'official_website';
+      }
     }
     if (!c.website && websiteUrl) patch.website = websiteUrl;
     if (!c.domain && websiteUrl) {
@@ -223,7 +235,10 @@ async function main() {
     if (!c.founded_year && meta?.foundedYear) patch.founded_year = meta.foundedYear;
     if (!c.employee_size && meta?.employeeSize) patch.employee_size = meta.employeeSize;
 
-    if (!Object.keys(patch).length) continue;
+    if (!Object.keys(patch).length) {
+      lastCursor = doc.id;
+      continue;
+    }
     patch.updated_at = new Date().toISOString();
 
     if (!dryRun) {
@@ -232,11 +247,14 @@ async function main() {
       } catch (err) {
         if (err instanceof FirestoreQuotaError) {
           pausedQuota = true;
+          // Do NOT advance lastCursor on quota block so this company is retried first next run!
           break;
         }
+        // Do NOT advance lastCursor on transient write error so it is revisited!
         continue;
       }
     }
+    lastCursor = doc.id;
     enriched++;
   }
 
@@ -251,7 +269,7 @@ async function main() {
       ...cp,
       name: 'company_enrichment',
       updated_at: new Date().toISOString(),
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   console.log(

@@ -271,8 +271,8 @@ async function main() {
     : {
         fieldFilter: {
           field: { fieldPath: 'status' },
-          op: 'EQUAL',
-          value: { stringValue: 'published' },
+          op: 'IN',
+          value: { arrayValue: { values: [{ stringValue: 'published' }, { stringValue: 'draft' }] } },
         },
       };
 
@@ -299,8 +299,10 @@ async function main() {
   for (const doc of docs) {
     const j = doc.data;
     scanned++;
-    lastCursor = doc.id;
-    if (j.status !== 'published') continue;
+    if (j.status !== 'published' && j.status !== 'draft') {
+      lastCursor = doc.id;
+      continue;
+    }
 
     const isExistingLinkedin = Boolean(extractExactLinkedInJob(j.apply_url));
     const currentIsAggregator = isAggregatorUrl(j.apply_url) || j.apply_url_kind === 'listing';
@@ -427,6 +429,7 @@ async function main() {
         continue;
       }
     }
+    lastCursor = doc.id;
     resolved++;
     if (isExistingLinkedin) linkedinUpgradedToOfficial++;
   }
