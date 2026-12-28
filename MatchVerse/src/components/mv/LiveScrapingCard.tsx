@@ -37,7 +37,15 @@ interface LogEntry {
   message: string;
 }
 
-export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
+export function LiveScrapingCard({
+  onChanged,
+  view = 'all',
+}: {
+  onChanged?: () => void;
+  view?: 'all' | 'general' | 'hiredoor';
+}) {
+  const showGeneral = view !== 'hiredoor';
+  const showHireDoor = view !== 'general';
   const [control, setControl] = useState<Data | null>(null);
   const [hireDoor, setHireDoor] = useState<Data | null>(null);
   const [hdCategory, setHdCategory] = useState<'both' | 'Tech' | 'Non-Tech'>('both');
@@ -124,8 +132,8 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
 
   // Adaptive polling: 6s while scanning, 25s while idle; skip when app is backgrounded
   const isRunning =
-    (!!control && ['running', 'queued', 'verifying'].includes(String(control.phase))) ||
-    Boolean(hireDoor?.state?.isActive);
+    (showGeneral && !!control && ['running', 'queued', 'verifying'].includes(String(control.phase))) ||
+    (showHireDoor && Boolean(hireDoor?.state?.isActive));
   useFocusEffect(useCallback(() => {
     const resetClock = setTimeout(() => {
       startedAtRef.current = isRunning ? Date.now() : null;
@@ -220,7 +228,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       : 0;
   const failedList: string[] = Array.isArray(control?.failed) ? control.failed : [];
 
-  if (!control) return (
+  if (showGeneral && !control) return (
     <View style={st.heroCard}>
       <Text style={st.heroTitle}>Job scanning</Text>
       {error ? (
@@ -232,10 +240,26 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       )}
     </View>
   );
+  if (!showGeneral && !hireDoor) return (
+    <View style={st.heroCard}>
+      <Text style={st.heroTitle}>HireDoor</Text>
+      {error ? (
+        <Pressable accessibilityRole="button" style={[st.actionBtn,st.ghostBtn]} onPress={() => { clearAdminReads(); void loadAll(false); }}>
+          <Text style={st.actionTxt}>{error} Tap to retry.</Text>
+        </Pressable>
+      ) : (
+        <View style={st.btnRow}><ActivityIndicator color="#5eead4" /><Text style={st.heroSub}>Checking HireDoor status...</Text></View>
+      )}
+    </View>
+  );
+  const scopedLogs =
+    view === 'hiredoor'
+      ? logs.filter((e) => e.sourceId === 'hiredoor' || e.sourceName.toLowerCase().includes('hiredoor'))
+      : logs;
   return (
     <View style={st.wrap}>
       {/* Live Status Header */}
-      <View style={st.heroCard}>
+      {showGeneral && control && <View style={st.heroCard}>
         <View style={st.heroTop}>
           <View style={{ flex: 1 }}>
             <View style={st.badgeRow}>
@@ -350,10 +374,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             <Text style={[st.actionTxt, { fontSize: 12 }]}>{actionBusy === 'verify' ? 'Verifying...' : 'Verify Links'}</Text>
           </Pressable>
         </View>
-      </View>
+      </View>}
 
       {/* HireDoor Chromium Scraper Controls */}
-      {hireDoor && (
+      {showHireDoor && hireDoor && (
         <View style={st.heroCard}>
           <View style={st.heroTop}>
             <View style={{ flex: 1 }}>
@@ -364,9 +388,20 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
                   : 'Worker credentials required'}
               </Text>
             </View>
-            <Text style={[st.badgeTxt, { color: hireDoor.state?.isActive ? '#5eead4' : '#cbd5e1' }]}>
-              {String(hireDoor.state?.status || 'idle').toUpperCase()}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={[st.badgeTxt, { color: hireDoor.state?.isActive ? '#5eead4' : '#cbd5e1' }]}>
+                {String(hireDoor.state?.status || 'idle').toUpperCase()}
+              </Text>
+              {!showGeneral && (
+                <Pressable
+                  accessibilityLabel="Refresh HireDoor status"
+                  style={st.iconBtn}
+                  onPress={() => void loadAll(false)}
+                >
+                  <RefreshCw size={16} color="white" />
+                </Pressable>
+              )}
+            </View>
           </View>
           {(hireDoor.state?.isActive || (hireDoor.authorized && hireDoor.credentialsConfigured)) && <>
           <View style={st.btnRow}>
@@ -515,7 +550,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
       <View style={st.termCard}>
         <View style={st.termHeader}>
           <Text numberOfLines={1} style={st.termTitle}>
-            Logs ({logs.filter((e) => e.id > clearedAfterId).length})
+            {view === 'hiredoor' ? 'HireDoor Logs' : 'Logs'} ({scopedLogs.filter((e) => e.id > clearedAfterId).length})
           </Text>
           {busy && <ActivityIndicator size="small" color="#14b8a6" />}
           <Pressable
@@ -579,7 +614,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
         >
           {(() => {
             const q = logQuery.trim().toLowerCase();
-            const filtered = logs.filter(
+            const filtered = scopedLogs.filter(
               (e) =>
                 e.id > clearedAfterId &&
                 (logLevel === 'all' || e.level === logLevel) &&
@@ -588,8 +623,10 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
             if (filtered.length === 0) {
               return (
                 <Text style={st.termMuted}>
-                  {logs.length === 0
-                    ? 'No logs in current server session yet. Tap "Scan All Enabled" to stream real-time logs.'
+                  {scopedLogs.length === 0
+                    ? view === 'hiredoor'
+                      ? 'No HireDoor logs in current server session yet.'
+                      : 'No logs in current server session yet. Tap "Scan All Enabled" to stream real-time logs.'
                     : 'No log lines match the current filter.'}
                 </Text>
               );
@@ -694,7 +731,7 @@ export function LiveScrapingCard({ onChanged }: { onChanged?: () => void }) {
               if (!logPaused) fullScrollRef.current?.scrollToEnd({ animated: false });
             }}
           >
-            {logs
+            {scopedLogs
               .filter(
                 (e) =>
                   e.id > clearedAfterId &&

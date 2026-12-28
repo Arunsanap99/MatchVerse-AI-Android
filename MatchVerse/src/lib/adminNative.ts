@@ -11,6 +11,7 @@ export const sections = [
   ['jobs', 'Jobs', 'jobs', 'Recruitment'],
   ['sources', 'Job sources', 'sources', 'Recruitment'],
   ['live', 'Live scraping', 'scans', 'Recruitment'],
+  ['hiredoor', 'HireDoor scraper', 'scans', 'Recruitment'],
   ['automation', 'Automation', 'scans', 'Recruitment'],
   ['users', 'Users', 'users', 'User Management'],
   ['roles', 'Roles & permissions', 'permissions', 'User Management'],

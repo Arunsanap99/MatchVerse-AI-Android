@@ -18,7 +18,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
+import { ArrowLeft, RefreshCw, ChevronRight, ShieldCheck, ChartColumn, FileText, Activity, Briefcase, Database, Terminal, DoorOpen, Clock, Users, KeyRound, LifeBuoy, Brain, Bell, Building2, Megaphone, CreditCard, Layers, Ticket, Lock, History, Settings, X } from 'lucide-react-native';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { LiveScrapingCard } from '@/components/mv/LiveScrapingCard';
@@ -39,12 +39,12 @@ import {
   type Section,
 } from '@/lib/adminNative';
 const icons = { overview: ChartColumn, reports: FileText, health: Activity, jobs: Briefcase,
-  sources: Database, live: Terminal, automation: Clock, users: Users, roles: KeyRound,
+  sources: Database, live: Terminal, hiredoor: DoorOpen, automation: Clock, users: Users, roles: KeyRound,
   tickets: LifeBuoy, ai: Brain, notifications: Bell, content: Building2, promotions: Megaphone,
   payments: CreditCard, subscriptions: Layers, coupons: Ticket,
   security: Lock, audit: History, settings: Settings };
 const searchTerms:Partial<Record<Section,string>>={
-  promotions:'offers campaigns banners home',subscriptions:'plans membership grants trials',automation:'schedule cron frequency',live:'terminal scan worker logs hiredoor',settings:'feature controls maintenance limits',audit:'events history errors',health:'diagnostics smtp database',tickets:'help replies',ai:'resume articles providers',payments:'sandbox checkout razorpay',
+  promotions:'offers campaigns banners home',subscriptions:'plans membership grants trials',automation:'schedule cron frequency',live:'terminal scan worker logs',hiredoor:'hiredoor scraper tech non-tech pages jobs',settings:'feature controls maintenance limits',audit:'events history errors',health:'diagnostics smtp database',tickets:'help replies',ai:'resume articles providers',payments:'sandbox checkout razorpay',
 };
 function matchesTool(t:typeof sections[number],q:string){
   return [t[1],t[3],searchTerms[t[0]]].join(' ').toLowerCase().includes(q.trim().toLowerCase());
@@ -219,7 +219,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
       if (lock.current || AppState.currentState !== 'active') return;
       if (section==='sources') invalidateAdminReads('sources','catalog');
       void refresh(true);
-    }, section==='live'||section==='automation' ? 15000 : 45000);
+    }, section==='live'||section==='hiredoor'||section==='automation' ? 15000 : 45000);
     return () => {
       clearTimeout(initial);
       clearInterval(timer);
@@ -593,7 +593,7 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
         }
         ListHeaderComponent={
           <View style={{ gap: 10 }}>
-            {section!=='live'&&<>
+            {section!=='live'&&section!=='hiredoor'&&<>
               <View style={s.syncLine}>
                 <View style={[s.dot,error?{backgroundColor:'#bc3c43'}:busy?{backgroundColor:'#d97706'}:null]} />
                 <Text style={{flex:1,color:'#45617e',fontSize:12}}>{error?'Refresh failed':busy?'Refreshing...':updatedAt?'Updated '+updatedAt:'Loading...'}</Text>
@@ -606,13 +606,16 @@ function Panel({ section, initialFilter }: { section?: Section;initialFilter?:st
               {common}
             </>}
             {section === 'live' && (
-              <LiveScrapingCard onChanged={refreshScans} />
+              <LiveScrapingCard view="general" onChanged={refreshScans} />
+            )}
+            {section === 'hiredoor' && (
+              <LiveScrapingCard view="hiredoor" onChanged={refreshScans} />
             )}
             {section==='payments'&&button(showSecondary?'Close sandbox':'Open payment sandbox',()=>toggleSecondary(v=>!v))}
             {section==='payments' && showSecondary && (
               <RazorpayTestCheckoutCard />
             )}
-            {section === 'live' && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
+            {(section === 'live' || section === 'hiredoor') && !!error && <Text accessibilityRole="alert" style={s.error}>{error}</Text>}
             {data?.rows.some(r=>r.secondary)&&!query.trim()&&button((showSecondary?'Hide ':'Show ')+(section==='users'?'demo accounts':section==='audit'?'session checks':'archived and legacy items'),()=>toggleSecondary(v=>!v))}
             {section === 'sources' && <>
               <Text style={s.title}>{rows.length} {rows.length === 1 ? 'source' : 'sources'}</Text>
