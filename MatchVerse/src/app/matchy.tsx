@@ -1,4 +1,4 @@
-import {FeatureGate} from '@/providers/ConfigProvider';
+import { FeatureGate } from '@/providers/ConfigProvider';
 import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -24,8 +24,28 @@ import { fetchPublishedJobs } from '@/lib/jobsData';
 import { deviceMatches } from '@/lib/deviceMatches';
 import { intent, paths, localReply, languages, type Topic } from '@/lib/matchy';
 
-type Turn = { question: string; reply: string; topic: Topic; source: string; action: string };
-export default function GuardedScreen(){return <FeatureGate name="matchy"><Matchy /></FeatureGate>}
+function makeTicketKey(uid: string): string {
+  return `matchy-${uid.slice(0, 8)}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+type TicketDraft = { category: string; subject: string; description: string; requestKey?: string };
+type Turn = {
+  question: string;
+  reply: string;
+  topic: Topic;
+  source: string;
+  action: string;
+  followUps?: string[];
+  ticketDraft?: TicketDraft | null;
+};
+
+export default function GuardedScreen() {
+  return (
+    <FeatureGate name="matchy">
+      <Matchy />
+    </FeatureGate>
+  );
+}
 function Matchy() {
   const { user } = useAuth();
   return user ? <Chat key={user.id} uid={user.id} /> : null;
@@ -33,12 +53,15 @@ function Matchy() {
 function Chat({ uid }: { uid: string }) {
   const [text, type] = useState(''),
     [turns, set] = useState<Turn[]>([]),
+    [context, setContext] = useState<Record<string, unknown>>({}),
     [busy, lock] = useState(false),
     [cloud, opt] = useState(false),
     [lang, language] = useState(0),
     [ready, loaded] = useState(Platform.OS === 'web'),
     [rated, rate] = useState(false),
-    [hint, show] = useState('');
+    [hint, show] = useState(''),
+    [confirmingTicket, setConfirmingTicket] = useState(false),
+    [submittedTicketKeys, setSubmittedTicketKeys] = useState<Record<number, boolean>>({});
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const key = 'matchy.' + uid;
   useEffect(() => {
@@ -68,6 +91,27 @@ function Chat({ uid }: { uid: string }) {
       active = false;
     };
   }, [uid, key]);
+
+  async function confirmTicket(turnIndex: number, draft: TicketDraft) {
+    if (confirmingTicket || submittedTicketKeys[turnIndex]) return;
+    setConfirmingTicket(true);
+    try {
+      const requestKey = draft.requestKey || `matchy-${uid.slice(0, 8)}-${turnIndex}-${draft.subject.length}`;
+      await apiClient.post('/api/v1/candidate/matchy/ticket', {
+        requestKey,
+        category: draft.category,
+        subject: draft.subject,
+        description: draft.description,
+      });
+      setSubmittedTicketKeys((prev) => ({ ...prev, [turnIndex]: true }));
+      Alert.alert('Support ticket created', 'Check Help & Support for updates and replies.');
+    } catch {
+      Alert.alert('Unable to submit', 'Open Help & Support to submit your ticket directly.');
+    } finally {
+      setConfirmingTicket(false);
+    }
+  }
+
   async function send(question: string) {
     const q = question.trim();
     if (!q || busy || !ready) return;
@@ -83,75 +127,118 @@ function Chat({ uid }: { uid: string }) {
       reply = '',
       source = 'Local guide',
       extra = '',
-      action = '';
+      action = '',
+      followUps: string[] | undefined,
+      ticketDraft: TicketDraft | null = null;
     try {
-      if (cloud && API_BASE_URL)
+      if (API_BASE_URL) {
         try {
           const { data } = await apiClient.post(
             '/api/v1/candidate/matchy',
-            { text: q, language: languages[lang], previous: prev },
-            { timeout: 12000 },
+            {
+              text: q,
+              language: languages[lang],
+              previous: prev,
+              cloud,
+              history: turns.slice(-4).map((t) => ({
+                question: t.question.slice(0, 300),
+                reply: t.reply.slice(0, 600),
+              })),
+              context: Object.keys(context).length ? context : undefined,
+            },
+            { timeout: 14000 },
           );
           if (Object.hasOwn(paths, data.topic) && typeof data.reply === 'string') {
             topic = data.topic;
             reply = data.reply;
-            source = data.provider;
+            source = data.provider || 'Live data';
+            if (typeof data.action === 'string' && data.action.startsWith('/')) action = data.action;
+            if (Array.isArray(data.followUps)) followUps = data.followUps.slice(0, 4);
+            if (data.context && typeof data.context === 'object') setContext(data.context);
+            if (data.ticketDraft && typeof data.ticketDraft === 'object') {
+              ticketDraft = {
+                ...data.ticketDraft,
+                requestKey: makeTicketKey(uid),
+              };
+            }
           }
         } catch {
-          source = 'AI unavailable · Local guide';
+          source = cloud ? 'AI unavailable · Local guide' : 'Local guide';
         }
-      if (!reply) reply = localReply(topic, lang);
-      if (topic === 'applications') {
-        const rows = (await listApplications(uid)).filter((x) => x.status !== 'saved');
-        extra = rows.length
-          ? rows
-              .slice(0, 3)
-              .map((x) => (x.jobs?.title || 'Application') + ' · ' + x.status)
-              .join('\n')
-          : '0 applications';
-      } else if (topic === 'matches') {
-        const m = await deviceMatches(uid, undefined, 0);
-        if (m.needsResume) {
-          reply = localReply('resume', lang);
-          action = '/upload-resume';
-        } else {
-          const top = m.items[0];
-          extra = top
-            ? [
-                top.job.title + ' · ' + top.match.score + '%',
-                ...top.match.reasons,
-                ...top.match.improvementTips,
-              ].join('\n')
-            : '0 matches';
-          action = '/learning';
+      }
+      if (!reply) {
+        reply = localReply(topic, lang);
+        if (topic === 'applications') {
+          const rows = (await listApplications(uid)).filter((x) => x.status !== 'saved');
+          extra = rows.length
+            ? rows
+                .slice(0, 3)
+                .map((x) => (x.jobs?.title || 'Application') + ' · ' + x.status)
+                .join('\n')
+            : '0 applications';
+        } else if (topic === 'matches') {
+          const m = await deviceMatches(uid, undefined, 0);
+          if (m.needsResume) {
+            reply = localReply('resume', lang);
+            action = '/upload-resume';
+          } else {
+            const top = m.items[0];
+            extra = top
+              ? [
+                  top.job.title + ' · ' + top.match.score + '%',
+                  ...top.match.reasons,
+                  ...top.match.improvementTips,
+                ].join('\n')
+              : '0 matches';
+            action = '/learning';
+          }
+        } else if (topic === 'jobs') {
+          const search = q
+            .replace(
+              /\b(show|me|please|jobs?|hiring|find|openings?|for|in|mujhe|dikhao|chahiye|search|remote)\b/gi,
+              ' ',
+            )
+            .replace(/[^a-z0-9+#. ]/gi, ' ')
+            .trim();
+          const remote = /remote|wfh/i.test(q);
+          const results = await fetchPublishedJobs({ q: search, remote: remote ? true : undefined, limit: 3 });
+          extra =
+            results.total +
+            ' openings\n' +
+            results.items.map((j) => j.title + ' · ' + j.companyName).join('\n');
+          action = '/jobs?q=' + encodeURIComponent(search) + (remote ? '&category=Remote' : '');
         }
-      } else if (topic === 'jobs') {
-        const search = q
-          .replace(
-            /\b(show|me|please|jobs?|hiring|find|openings?|for|in|mujhe|dikhao|chahiye|search|remote)\b/gi,
-            ' ',
-          )
-          .replace(/[^a-z0-9+#. ]/gi, ' ')
-          .trim();
-        const remote = /remote|wfh/i.test(q);
-        const results = await fetchPublishedJobs({ q: search, remote: remote ? true : undefined, limit: 3 });
-        extra =
-          results.total +
-          ' openings\n' +
-          results.items.map((j) => j.title + ' · ' + j.companyName).join('\n');
-        action = '/jobs?q=' + encodeURIComponent(search) + (remote ? '&category=Remote' : '');
       }
     } catch {
       extra = 'Live data unavailable. Check your connection.';
     }
-    const next = [
+    const next: Turn[] = [
       ...turns,
-      { question: q, reply: [reply, extra].filter(Boolean).join('\n\n'), topic, action, source },
+      {
+        question: q,
+        reply: [reply, extra].filter(Boolean).join('\n\n'),
+        topic,
+        action,
+        source,
+        followUps,
+        ticketDraft,
+      },
     ].slice(-8);
     set(next);
     if (Platform.OS !== 'web')
       try {
-        await SecureStore.setItemAsync(key, JSON.stringify(next.slice(-2)));
+        await SecureStore.setItemAsync(
+          key,
+          JSON.stringify(
+            next.slice(-2).map(({ question: qt, reply: rp, topic: tp, source: sc, action: ac }) => ({
+              question: qt,
+              reply: rp,
+              topic: tp,
+              source: sc,
+              action: ac,
+            })),
+          ),
+        );
       } catch {
         show('Chat available for this session only.');
       }
@@ -222,6 +309,19 @@ function Chat({ uid }: { uid: string }) {
               <Text style={ui.title}>{t.question}</Text>
               <Text style={ui.muted}>{t.reply}</Text>
               <Text style={{ fontSize: 11, color: '#08776C' }}>{t.source}</Text>
+              {t.ticketDraft && !submittedTicketKeys[i] && (
+                <Pressable
+                  disabled={confirmingTicket}
+                  onPress={() => void confirmTicket(i, t.ticketDraft!)}
+                >
+                  <Text style={ui.link}>
+                    {confirmingTicket ? 'Creating ticket...' : 'Confirm & create support ticket →'}
+                  </Text>
+                </Pressable>
+              )}
+              {submittedTicketKeys[i] && (
+                <Text style={{ fontSize: 11, color: '#08776C' }}>Support ticket submitted</Text>
+              )}
               <Pressable onPress={() => router.push((t.action || paths[t.topic]) as never)}>
                 <Text style={ui.link}>
                   {t.action === '/learning'
@@ -232,6 +332,15 @@ function Chat({ uid }: { uid: string }) {
                   →
                 </Text>
               </Pressable>
+              {i === turns.length - 1 && !!t.followUps?.length && !busy && (
+                <View style={{ gap: 6, marginTop: 4 }}>
+                  {t.followUps.map((f) => (
+                    <Pressable key={f} onPress={() => void send(f)}>
+                      <Text style={ui.link}>{f}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
             </View>
           ))}
           {busy && <ActivityIndicator />}
@@ -256,6 +365,8 @@ function Chat({ uid }: { uid: string }) {
                         try {
                           if (Platform.OS !== 'web') await SecureStore.deleteItemAsync(key);
                           set([]);
+                          setContext({});
+                          setSubmittedTicketKeys({});
                         } catch {
                           Alert.alert('Could not clear saved chat');
                         }
