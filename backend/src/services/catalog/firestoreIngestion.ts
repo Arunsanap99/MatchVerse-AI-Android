@@ -5,6 +5,16 @@ import {
 import type { NormalizedJob } from '../ingestion/types.js';
 import { resolveJobCompanyLogoFallback } from '../ingestion/companyLogos.js';
 import {
+  isAggregatorListingHost,
+  normalizeJobApplicationUrls,
+  sanitizeHttpUrl,
+} from '../ingestion/directApply.js';
+import { sharedDiscoveryQueue } from '../ingestion/discoveryQueue.js';
+import {
+  extractExactLinkedInJob,
+  resolveUniversalDestination,
+} from '../ingestion/universalResolver.js';
+import {
   recordFirestoreScanRun,
   upsertCompaniesIncremental,
   upsertJobsIncremental,
@@ -94,6 +104,74 @@ export function mapNormalizedJobsToFirestore(
       prev.content_hash = computeContentHash(prev as unknown as Record<string, unknown>);
     }
 
+    const norm = normalizeJobApplicationUrls({
+      applyUrl: job.applyUrl,
+      jobDetailsUrl: job.jobDetailsUrl ?? null,
+      companyWebsiteUrl: job.companyWebsiteUrl ?? null,
+      companyCareersUrl: job.companyCareersUrl ?? null,
+      sourceId: job.sourceId,
+    });
+
+    // Free direct URL discovery prior to Firestore persistence (official/ATS > exact LinkedIn > unavailable)
+    let resolvedApplyUrl = norm.applyUrl;
+    let resolvedKind: 'direct' | 'listing' | 'unavailable' = norm.applyUrlKind;
+    let resolvedDetailsUrl = norm.jobDetailsUrl ?? job.jobDetailsUrl ?? null;
+
+    const isAggHost = (() => {
+      try {
+        return isAggregatorListingHost(new URL(resolvedApplyUrl).hostname);
+      } catch {
+        return true;
+      }
+    })();
+
+    if (resolvedKind !== 'direct' || isAggHost) {
+      let foundDirect: string | null = null;
+      let foundLinkedin: string | null = null;
+      if (job.descriptionText) {
+        const urls = job.descriptionText.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+        for (const raw of urls) {
+          const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
+          if (!clean) continue;
+          const li = extractExactLinkedInJob(clean);
+          if (li && !foundLinkedin) {
+            foundLinkedin = li.canonicalUrl;
+            continue;
+          }
+          try {
+            if (isAggregatorListingHost(new URL(clean).hostname)) continue;
+          } catch {
+            continue;
+          }
+          const dest = resolveUniversalDestination({ atsUrl: clean, sourceId: job.sourceId });
+          if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+            foundDirect = dest.selectedUrl;
+            break;
+          }
+        }
+      }
+
+      if (foundDirect) {
+        resolvedDetailsUrl = resolvedDetailsUrl ?? job.applyUrl;
+        resolvedApplyUrl = foundDirect;
+        resolvedKind = 'direct';
+      } else {
+        const fallbackDest = resolveUniversalDestination({
+          linkedinUrl: foundLinkedin,
+          originalSourceUrl: job.applyUrl,
+          sourceId: job.sourceId,
+        });
+        resolvedDetailsUrl = resolvedDetailsUrl ?? job.applyUrl;
+        if (fallbackDest.destinationType === 'linkedin_exact_job' && fallbackDest.selectedUrl) {
+          resolvedApplyUrl = fallbackDest.selectedUrl;
+          resolvedKind = 'unavailable'; // Keep Apply Now disabled until official direct URL exists
+        } else {
+          resolvedKind = 'unavailable';
+        }
+        sharedDiscoveryQueue.enqueue(`direct_url:${job.fingerprint}`, 'application_url', { companyName: job.companyName });
+      }
+    }
+
     const jobId = existingIdByFingerprint?.get(job.fingerprint) ?? deterministicUuidLikeId(`job:${job.fingerprint}`);
     const fsJob = normalizeSupabaseJobToFirestore({
       id: jobId,
@@ -109,10 +187,11 @@ export function mapNormalizedJobsToFirestore(
       experience_level: job.experienceLevel,
       salary_text: job.salaryText,
       description_text: job.descriptionText,
-      apply_url: job.applyUrl,
-      job_details_url: job.jobDetailsUrl ?? null,
-      company_website_url: job.companyWebsiteUrl ?? null,
-      company_careers_url: job.companyCareersUrl ?? null,
+      apply_url: resolvedApplyUrl,
+      apply_url_kind: resolvedKind,
+      job_details_url: resolvedDetailsUrl,
+      company_website_url: norm.companyWebsiteUrl ?? job.companyWebsiteUrl ?? null,
+      company_careers_url: norm.companyCareersUrl ?? job.companyCareersUrl ?? null,
       source_id: job.sourceId,
       sources: job.sources,
       skills: job.skills,

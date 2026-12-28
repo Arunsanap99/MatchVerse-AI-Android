@@ -24,6 +24,7 @@ import {
 } from '../src/services/catalog/catalogSchema.js';
 import {
   getIngestionProviderMode,
+  mapNormalizedJobsToFirestore,
   persistJobsToFirestorePrimary,
 } from '../src/services/catalog/firestoreIngestion.js';
 import {
@@ -493,4 +494,51 @@ test('Shared quota ledger coordinates subsystem budgets across restarts and rese
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('mapNormalizedJobsToFirestore upgrades embedded direct URLs and disables Apply Now on unresolved aggregators', () => {
+  const base: Omit<NormalizedJob, 'applyUrl' | 'descriptionText' | 'fingerprint' | 'canonicalKey' | 'sourceId'> = {
+    externalId: 'ext-1',
+    companyName: 'Acme Corp',
+    title: 'Software Engineer',
+    location: 'Remote',
+    country: null,
+    remote: true,
+    employmentType: 'Full-time',
+    experienceLevel: null,
+    salaryText: null,
+    skills: ['TypeScript'],
+    postedAt: '2026-12-29T00:00:00.000Z',
+    expiresAt: null,
+    lastSeenAt: '2026-12-29T01:00:00.000Z',
+    sources: [],
+  };
+
+  const mapped = mapNormalizedJobsToFirestore([
+    {
+      ...base,
+      sourceId: 'devsunite',
+      applyUrl: 'https://devsunite.com/jobs/acme-swe',
+      descriptionText: 'Apply directly at https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-1234567890ab',
+      fingerprint: 'fp-upgrade-1',
+      canonicalKey: 'ck-upgrade-1',
+    },
+    {
+      ...base,
+      sourceId: 'himalayas',
+      applyUrl: 'https://himalayas.app/companies/acme/jobs/swe-unresolved',
+      descriptionText: 'No external link provided.',
+      fingerprint: 'fp-unresolved-1',
+      canonicalKey: 'ck-unresolved-1',
+    },
+  ]);
+
+  const upgraded = mapped.jobs.find((j) => j.fingerprint === 'fp-upgrade-1')!;
+  assert.equal(upgraded.apply_url_kind, 'direct');
+  assert.equal(upgraded.apply_url, 'https://jobs.ashbyhq.com/acme/12345678-1234-1234-1234-1234567890ab/application');
+  assert.equal(upgraded.job_details_url, 'https://devsunite.com/jobs/acme-swe');
+
+  const unresolved = mapped.jobs.find((j) => j.fingerprint === 'fp-unresolved-1')!;
+  assert.equal(unresolved.apply_url_kind, 'unavailable');
+  assert.equal(unresolved.job_details_url, 'https://himalayas.app/companies/acme/jobs/swe-unresolved');
 });
