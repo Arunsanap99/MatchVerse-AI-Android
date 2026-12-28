@@ -28,6 +28,7 @@ import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logS
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import {
   getHireDoorStatus,
+  queueHireDoorScanForWorker,
   resumeHireDoorScan,
   startHireDoorScan,
   stopHireDoorScan,
@@ -661,14 +662,19 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json(await getHireDoorStatus());
   });
 
-  router.post('/hiredoor/start', (req, res) => {
+  router.post('/hiredoor/start', async (req, res) => {
     const parsed = hireDoorStartSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid HireDoor scan options.' });
       return;
     }
     try {
-      res.status(202).json({ state: startHireDoorScan(parsed.data) });
+      const delegateToWorker =
+        Boolean(process.env.RENDER_GIT_COMMIT) && process.env.HIREDOOR_RUN_ON_RENDER !== 'true';
+      const state = delegateToWorker
+        ? await queueHireDoorScanForWorker(parsed.data)
+        : startHireDoorScan(parsed.data);
+      res.status(202).json({ state });
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to start HireDoor scan.' });
     }

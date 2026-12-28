@@ -528,7 +528,7 @@ async function ensureHireDoorSourceRegistered(): Promise<void> {
       id: SOURCE_ID,
       name: catalogEntry?.name || SOURCE_NAME,
       kind: 'aggregator_api',
-      enabled: true,
+      enabled: false,
       requires_key: true,
     },
     { onConflict: 'id', ignoreDuplicates: true },
@@ -990,7 +990,50 @@ async function flushBatch(candidates: RawJobCandidate[]): Promise<{ inserted: nu
   };
 }
 
-async function executeScan(snapshot: ResumeSnapshot): Promise<void> {
+async function syncRunProgress(
+  scanRunId: string | null,
+  status: 'running' | 'completed' | 'cancelled' | 'failed',
+  extraMeta: Record<string, unknown> = {},
+) {
+  const admin = getSupabaseAdminClient();
+  if (!admin || !scanRunId) return;
+  await admin
+    .from('scan_runs')
+    .update({
+      status,
+      jobs_fetched: scanState.processedCount,
+      jobs_inserted: scanState.savedCount,
+      jobs_updated: scanState.updatedCount,
+      error_count: scanState.errorsCount,
+      meta: {
+        category: scanState.category,
+        mode: scanState.mode,
+        pages: scanState.totalPagesScanned,
+        maxPages: scanState.maxPages,
+        totalToScrape: scanState.totalToScrape,
+        remainingCount: scanState.remainingCount,
+        currentStep: scanState.currentStep,
+        duplicates: scanState.duplicateCount,
+        skippedNoApplyUrl: scanState.skippedNoApplyCount,
+        durationMs: scanState.durationMs,
+        jobsPerMinute: scanState.jobsPerMinute,
+        ...extraMeta,
+      },
+      ...(status === 'running' ? {} : { finished_at: new Date().toISOString() }),
+    })
+    .eq('id', scanRunId);
+}
+
+async function isRemoteStopRequested(scanRunId: string | null): Promise<boolean> {
+  if (!scanRunId) return false;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const { data } = await admin.from('scan_runs').select('meta').eq('id', scanRunId).maybeSingle();
+  const meta = data?.meta as Record<string, unknown> | null | undefined;
+  return meta?.stopRequested === true;
+}
+
+async function executeScan(snapshot: ResumeSnapshot, existingRunId?: string | null): Promise<void> {
   const admin = getSupabaseAdminClient();
   const baseUrl = getBaseUrl();
   const cfg = getHireDoorConfig();
@@ -999,8 +1042,8 @@ async function executeScan(snapshot: ResumeSnapshot): Promise<void> {
   stopRequested = false;
   await ensureHireDoorSourceRegistered();
 
-  let scanRunId: string | null = null;
-  if (admin) {
+  let scanRunId: string | null = existingRunId ?? null;
+  if (admin && !scanRunId) {
     const { data } = await admin
       .from('scan_runs')
       .insert({ source_id: SOURCE_ID, status: 'running' })
@@ -1081,6 +1124,7 @@ async function executeScan(snapshot: ResumeSnapshot): Promise<void> {
 
       scanState.totalToScrape = queue.length;
       scanState.remainingCount = queue.length;
+      await syncRunProgress(scanRunId, 'running');
       log('info', `Queued ${queue.length} new job card(s) across ${category} (${scanState.totalPagesScanned} pages scanned).`, {
         currentStep: `Extracting ${queue.length} job(s)`,
       });
@@ -1092,6 +1136,10 @@ async function executeScan(snapshot: ResumeSnapshot): Promise<void> {
 
     let processedInSession = 0;
     while (queue.length > 0) {
+      if (processedInSession > 0 && processedInSession % 5 === 0) {
+        if (!stopRequested && (await isRemoteStopRequested(scanRunId))) stopRequested = true;
+        await syncRunProgress(scanRunId, 'running');
+      }
       if (stopRequested) {
         log('warn', `Stop requested. Saving resume state with ${queue.length} job(s) remaining.`);
         break;
@@ -1287,13 +1335,56 @@ export async function getHireDoorStatus() {
   const cfg = getHireDoorConfig();
   const admin = getSupabaseAdminClient();
   let publishedJobs = 0;
+  let remoteActiveState: Partial<HireDoorScanState> | null = null;
   if (admin) {
-    const { count } = await admin
-      .from('jobs')
-      .select('id', { count: 'exact', head: true })
-      .eq('source_id', SOURCE_ID)
-      .eq('status', 'published');
+    const [{ count }, { data: activeRow }] = await Promise.all([
+      admin
+        .from('jobs')
+        .select('id', { count: 'exact', head: true })
+        .eq('source_id', SOURCE_ID)
+        .eq('status', 'published'),
+      !scanState.isActive
+        ? admin
+            .from('scan_runs')
+            .select('id,status,started_at,jobs_fetched,jobs_inserted,jobs_updated,error_count,meta')
+            .eq('source_id', SOURCE_ID)
+            .eq('status', 'running')
+            .gte('started_at', new Date(Date.now() - 30 * 60_000).toISOString())
+            .order('started_at', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
     publishedJobs = count ?? 0;
+    if (activeRow) {
+      const m = (activeRow.meta ?? {}) as Record<string, unknown>;
+      remoteActiveState = {
+        status: 'running',
+        isActive: true,
+        scanRunId: String(activeRow.id),
+        startedAt: activeRow.started_at ? String(activeRow.started_at) : null,
+        category: (m.category === 'Tech' || m.category === 'Non-Tech' ? m.category : 'both') as HireDoorCategory,
+        mode: (m.mode === 'full' || m.mode === 'pages' ? m.mode : 'incremental') as HireDoorScanMode,
+        currentStep:
+          typeof m.currentStep === 'string'
+            ? m.currentStep
+            : m.queued === true
+              ? 'Queued for Chromium worker...'
+              : 'Running on worker...',
+        totalPagesScanned: Number(m.pages) || 0,
+        maxPages: Number(m.maxPages) || cfg.maxPages,
+        totalToScrape: Number(m.totalToScrape) || 0,
+        remainingCount: Number(m.remainingCount) || 0,
+        processedCount: Number(activeRow.jobs_fetched) || 0,
+        savedCount: Number(activeRow.jobs_inserted) || 0,
+        updatedCount: Number(activeRow.jobs_updated) || 0,
+        duplicateCount: Number(m.duplicates) || 0,
+        skippedNoApplyCount: Number(m.skippedNoApplyUrl) || 0,
+        errorsCount: Number(activeRow.error_count) || 0,
+        durationMs: Number(m.durationMs) || 0,
+        jobsPerMinute: Number(m.jobsPerMinute) || 0,
+      };
+    }
   }
   return {
     sourceId: SOURCE_ID,
@@ -1305,15 +1396,13 @@ export async function getHireDoorStatus() {
     config: cfg,
     dailySchedulerEnabled: Boolean(dailyTimer),
     nextDailyRunAt,
-    state: { ...scanState },
+    state: remoteActiveState ? { ...scanState, ...remoteActiveState } : { ...scanState },
   };
 }
 
-export function startHireDoorScan(options: HireDoorScanOptions = {}): HireDoorScanState {
-  if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
-  if (activeRun || scanState.isActive) {
-    throw new Error('A HireDoor scan is already running.');
-  }
+export function normalizeHireDoorOptions(
+  options: HireDoorScanOptions = {},
+): Required<Omit<HireDoorScanOptions, 'pages'>> & { pages: number[] } {
   const cfg = getHireDoorConfig();
   const category: HireDoorCategory =
     options.category === 'Tech' || options.category === 'Non-Tech' ? options.category : 'both';
@@ -1330,9 +1419,128 @@ export function startHireDoorScan(options: HireDoorScanOptions = {}): HireDoorSc
   const pages = Array.isArray(options.pages)
     ? Array.from(new Set(options.pages.map((p) => Math.floor(Number(p))).filter((p) => p > 0))).sort((a, b) => a - b)
     : [];
+  return { category, mode, limit, maxPages, pages };
+}
 
+export async function queueHireDoorScanForWorker(
+  options: HireDoorScanOptions = {},
+): Promise<HireDoorScanState> {
+  if (process.env.HIREDOOR_AUTOMATION_APPROVED !== 'true') {
+    throw Error('HireDoor authorization required');
+  }
+  const admin = getSupabaseAdminClient();
+  if (!admin) throw new Error('Supabase admin client unavailable.');
+  const normalized = normalizeHireDoorOptions(options);
+  await ensureHireDoorSourceRegistered();
+  const cutoff = new Date(Date.now() - 30 * 60_000).toISOString();
+  const { count } = await admin
+    .from('scan_runs')
+    .select('id', { count: 'exact', head: true })
+    .eq('source_id', SOURCE_ID)
+    .eq('status', 'running')
+    .gte('started_at', cutoff);
+  if ((count ?? 0) > 0) {
+    throw new Error('A HireDoor scan is already queued or running.');
+  }
+  const { data, error } = await admin
+    .from('scan_runs')
+    .insert({
+      source_id: SOURCE_ID,
+      status: 'running',
+      meta: {
+        queued: true,
+        requestedBy: 'remote',
+        requestedOptions: normalized,
+        category: normalized.category,
+        mode: normalized.mode,
+        maxPages: normalized.maxPages,
+        currentStep: 'Queued for Chromium worker...',
+      },
+    })
+    .select('id, started_at')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Could not queue HireDoor scan.');
+  log('info', `Queued HireDoor ${normalized.category} (${normalized.mode}) scan for Chromium worker.`);
+  return {
+    ...scanState,
+    status: 'running',
+    isActive: true,
+    scanRunId: String(data.id),
+    category: normalized.category,
+    mode: normalized.mode,
+    maxPages: normalized.maxPages,
+    startedAt: String(data.started_at),
+    currentStep: 'Queued for Chromium worker...',
+    message: 'Waiting for Chromium worker to pick up HireDoor scan.',
+  };
+}
+
+export async function pollQueuedHireDoorScan(): Promise<boolean> {
+  if (process.env.HIREDOOR_AUTOMATION_APPROVED !== 'true') return false;
+  if (activeRun || scanState.isActive) return false;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const cutoff = new Date(Date.now() - 30 * 60_000).toISOString();
+  const { data: queuedRow } = await admin
+    .from('scan_runs')
+    .select('id, meta')
+    .eq('source_id', SOURCE_ID)
+    .eq('status', 'running')
+    .contains('meta', { queued: true })
+    .gte('started_at', cutoff)
+    .order('started_at', { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  if (!queuedRow) return false;
+  const meta = (queuedRow.meta ?? {}) as Record<string, unknown>;
+  if (meta.stopRequested === true) {
+    await admin
+      .from('scan_runs')
+      .update({ status: 'cancelled', finished_at: new Date().toISOString() })
+      .eq('id', queuedRow.id)
+      .eq('status', 'running');
+    return false;
+  }
+  const { data: claimed } = await admin
+    .from('scan_runs')
+    .update({
+      status: 'running',
+      meta: { ...meta, queued: false, claimedBy: 'windows', currentStep: 'Claimed by Windows Chromium worker' },
+    })
+    .eq('id', queuedRow.id)
+    .eq('status', 'running')
+    .contains('meta', { queued: true })
+    .select('id')
+    .maybeSingle();
+  if (!claimed) return false;
+  const rawOpts = (meta.requestedOptions ?? {}) as HireDoorScanOptions;
   const snapshot: ResumeSnapshot = {
-    options: { category, mode, limit, maxPages, pages },
+    options: normalizeHireDoorOptions(rawOpts),
+    queue: [],
+    savedCount: 0,
+    updatedCount: 0,
+    duplicateCount: 0,
+    skippedNoApplyCount: 0,
+    errorsCount: 0,
+    processedCount: 0,
+    totalPagesScanned: 0,
+    newUrlsFound: 0,
+    totalToScrape: 0,
+  };
+  resumeSnapshot = null;
+  scanState.isActive = true;
+  scanState.status = 'running';
+  activeRun = executeScan(snapshot, String(queuedRow.id));
+  return true;
+}
+
+export function startHireDoorScan(options: HireDoorScanOptions = {}): HireDoorScanState {
+  if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
+  if (activeRun || scanState.isActive) {
+    throw new Error('A HireDoor scan is already running.');
+  }
+  const snapshot: ResumeSnapshot = {
+    options: normalizeHireDoorOptions(options),
     queue: [],
     savedCount: 0,
     updatedCount: 0,
@@ -1362,8 +1570,11 @@ export function startHireDoorDailyScheduler(): ReturnType<typeof setInterval> | 
 
   dailyTimer = setInterval(async () => {
     nextDailyRunAt = new Date(Date.now() + intervalMs).toISOString();
-    if(process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')throw Error('HireDoor authorization required');
-  if (activeRun || scanState.isActive) {
+    if (process.env.HIREDOOR_AUTOMATION_APPROVED !== 'true') {
+      log('warn', 'Skipping scheduled HireDoor scan: HIREDOOR_AUTOMATION_APPROVED is not set to true.');
+      return;
+    }
+    if (activeRun || scanState.isActive) {
       log('warn', 'Skipping scheduled HireDoor incremental scan because another scan is active locally.');
       return;
     }
@@ -1406,6 +1617,32 @@ export function stopHireDoorDailyScheduler(): void {
 
 export function stopHireDoorScan(): HireDoorScanState {
   if (!activeRun && !scanState.isActive) {
+    const admin = getSupabaseAdminClient();
+    if (admin) {
+      const cutoff = new Date(Date.now() - 30 * 60_000).toISOString();
+      void admin
+        .from('scan_runs')
+        .select('id, status, meta')
+        .eq('source_id', SOURCE_ID)
+        .eq('status', 'running')
+        .gte('started_at', cutoff)
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!data) return;
+          const meta = (data.meta ?? {}) as Record<string, unknown>;
+          return admin
+            .from('scan_runs')
+            .update({
+              ...(meta.queued === true
+                ? { status: 'cancelled', finished_at: new Date().toISOString() }
+                : {}),
+              meta: { ...meta, queued: false, stopRequested: true, currentStep: 'Stop requested...' },
+            })
+            .eq('id', data.id);
+        });
+    }
     return { ...scanState };
   }
   stopRequested = true;

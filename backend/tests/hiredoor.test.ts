@@ -4,6 +4,9 @@ import test from 'node:test';
 import {
   extractDirectApplyUrlFromHtml,
   extractHireDoorLinksFromHtml,
+  normalizeHireDoorOptions,
+  queueHireDoorScanForWorker,
+  startHireDoorScan,
 } from '../src/services/ingestion/adapters/hiredoor.js';
 import { isApprovedPublicFeedUrl } from '../src/services/ingestion/urlVerifier.js';
 
@@ -44,4 +47,17 @@ test('isApprovedPublicFeedUrl accepts external URLs for hiredoor and rejects hir
   assert.equal(isApprovedPublicFeedUrl('hiredoor', 'https://boards.greenhouse.io/acme/jobs/1'), true);
   assert.equal(isApprovedPublicFeedUrl('hiredoor', 'https://hiredoor.in/jobs/foo-123456'), false);
   assert.equal(isApprovedPublicFeedUrl('hiredoor', 'http://localhost:3000/apply'), false);
+});
+
+test('startHireDoorScan and queueHireDoorScanForWorker enforce authorization gate', async () => {
+  const prev = process.env.HIREDOOR_AUTOMATION_APPROVED;
+  delete process.env.HIREDOOR_AUTOMATION_APPROVED;
+  try {
+    assert.throws(() => startHireDoorScan(), /HireDoor authorization required/);
+    await assert.rejects(() => queueHireDoorScanForWorker(), /HireDoor authorization required/);
+    const norm = normalizeHireDoorOptions({ category: 'Tech', mode: 'pages', limit: 9999, pages: [3, 1, 3, -1] });
+    assert.deepEqual(norm, { category: 'Tech', mode: 'pages', limit: 500, maxPages: 25, pages: [1, 3] });
+  } finally {
+    if (prev !== undefined) process.env.HIREDOOR_AUTOMATION_APPROVED = prev;
+  }
 });
