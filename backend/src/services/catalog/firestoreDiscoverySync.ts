@@ -26,7 +26,12 @@ export interface DiscoveredBoardRecord {
   sampleJobTitle?: string | null;
   sampleApplyUrl?: string | null;
   companyWebsiteUrl?: string | null;
+  companyCareersUrl?: string | null;
   companyLogoUrl?: string | null;
+  companyDescription?: string | null;
+  companyHeadquarters?: string | null;
+  companyIndustry?: string | null;
+  companyLinkedinUrl?: string | null;
   discoveredFrom?: string | null;
   verifiedAt?: string | null;
 }
@@ -176,9 +181,13 @@ export async function syncDiscoveredBoardsToFirestore(
           slug: cSlug,
           name,
           website: b.companyWebsiteUrl ?? null,
-          careers_url: b.boardUrl ?? null,
+          careers_url: b.companyCareersUrl ?? b.boardUrl ?? null,
           logo_url: b.companyLogoUrl ?? null,
           logo_source: b.companyLogoUrl ? 'universal_discovery' : null,
+          description: b.companyDescription ?? null,
+          headquarters: b.companyHeadquarters ?? null,
+          industry: b.companyIndustry ?? null,
+          linkedin_url: b.companyLinkedinUrl ?? null,
           ats_type: type,
           ats_identifier: slug,
           verified: true,

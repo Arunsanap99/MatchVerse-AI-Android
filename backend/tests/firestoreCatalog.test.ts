@@ -26,6 +26,7 @@ import {
 import {
   extractEmbeddedAtsLinks,
   isAggregatorBoardSlug,
+  syncDiscoveredBoardsToFirestore,
 } from '../src/services/catalog/firestoreDiscoverySync.js';
 import { isValidDynamicAtsJobUrl } from '../src/services/ingestion/runner.js';
 import type { NormalizedJob } from '../src/services/ingestion/types.js';
@@ -337,4 +338,54 @@ test('isValidDynamicAtsJobUrl strictly validates dynamic Firestore ATS board URL
   assert.equal(isValidDynamicAtsJobUrl('workable', 'acme', 'https://apply.workable.com/j/ABCDE12345'), true);
   assert.equal(isValidDynamicAtsJobUrl('smartrecruiters', 'acme', 'https://jobs.smartrecruiters.com/acme/743999999123456'), true);
   assert.equal(isValidDynamicAtsJobUrl('greenhouse', 'acme', 'http://job-boards.greenhouse.io/acme/jobs/1234567'), false);
+});
+
+test('syncDiscoveredBoardsToFirestore persists authentic company profile metadata and skips aggregators', async () => {
+  const written = new Map<string, Record<string, unknown>>();
+  const adapter: CatalogWriteAdapter = {
+    async batchGetHashes() {
+      return new Map();
+    },
+    async commit(ops) {
+      for (const op of ops) written.set(`${op.collection}/${op.id}`, op.data ?? {});
+      return ops.length;
+    },
+  };
+
+  const res = await syncDiscoveredBoardsToFirestore(
+    [
+      {
+        type: 'ashby',
+        slug: 'acme-robotics',
+        name: 'Acme Robotics',
+        evidence: 'https://api.ashbyhq.com/posting-api/job-board/acme-robotics',
+        boardUrl: 'https://jobs.ashbyhq.com/acme-robotics',
+        activeVacancies: 5,
+        companyWebsiteUrl: 'https://acmerobotics.example',
+        companyCareersUrl: 'https://acmerobotics.example/careers',
+        companyLogoUrl: 'https://acmerobotics.example/logo.png',
+        companyDescription: 'Autonomous warehouse robotics.',
+        companyHeadquarters: 'Bengaluru, India',
+        companyIndustry: 'Robotics',
+        companyLinkedinUrl: 'https://www.linkedin.com/company/acme-robotics',
+      },
+      {
+        type: 'lever',
+        slug: 'jobgether',
+        name: 'Jobgether',
+        evidence: 'https://api.lever.co/v0/postings/jobgether?mode=json',
+      },
+    ],
+    adapter,
+  );
+
+  assert.equal(res.boardsInserted, 1);
+  assert.equal(res.companiesInserted, 1);
+  const compEntry = Array.from(written.entries()).find(([k]) => k.startsWith('companies/'))?.[1];
+  assert.ok(compEntry);
+  assert.equal(compEntry.description, 'Autonomous warehouse robotics.');
+  assert.equal(compEntry.headquarters, 'Bengaluru, India');
+  assert.equal(compEntry.industry, 'Robotics');
+  assert.equal(compEntry.linkedin_url, 'https://www.linkedin.com/company/acme-robotics');
+  assert.equal(compEntry.careers_url, 'https://acmerobotics.example/careers');
 });

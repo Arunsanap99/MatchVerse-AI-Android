@@ -52,7 +52,12 @@ async function main() {
       DiscoveredBoard & {
         sampleJobTitle?: string;
         companyWebsiteUrl?: string | null;
+        companyCareersUrl?: string | null;
         companyLogoUrl?: string | null;
+        companyDescription?: string | null;
+        companyHeadquarters?: string | null;
+        companyIndustry?: string | null;
+        companyLinkedinUrl?: string | null;
         discoveredFrom?: string;
         verifiedAt?: string;
       }
@@ -79,7 +84,12 @@ async function main() {
     sampleJobTitle?: string | null;
     sampleApplyUrl?: string | null;
     companyWebsiteUrl?: string | null;
+    companyCareersUrl?: string | null;
     companyLogoUrl?: string | null;
+    companyDescription?: string | null;
+    companyHeadquarters?: string | null;
+    companyIndustry?: string | null;
+    companyLinkedinUrl?: string | null;
     discoveredFrom?: string | null;
     verifiedAt?: string | null;
   }> = [];
@@ -119,7 +129,12 @@ async function main() {
       sampleJobTitle: b.sampleJobTitle ?? null,
       sampleApplyUrl: b.sampleApplyUrl ?? null,
       companyWebsiteUrl: b.companyWebsiteUrl ?? null,
+      companyCareersUrl: b.companyCareersUrl ?? null,
       companyLogoUrl: b.companyLogoUrl ?? null,
+      companyDescription: b.companyDescription ?? null,
+      companyHeadquarters: b.companyHeadquarters ?? null,
+      companyIndustry: b.companyIndustry ?? null,
+      companyLinkedinUrl: b.companyLinkedinUrl ?? null,
       discoveredFrom: b.discoveredFrom ?? 'universal_discovery',
       verifiedAt: b.verifiedAt ?? null,
     });

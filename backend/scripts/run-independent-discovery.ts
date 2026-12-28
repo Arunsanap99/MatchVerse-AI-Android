@@ -16,9 +16,10 @@ import {
   fetchRemotive,
 } from '../src/services/ingestion/adapters/zeroKey.js';
 import { extractEmployerDomainFromUrl } from '../src/services/ingestion/companyLogos.js';
-import { isRasterLogoUrl, isSharedNonEmployerHost } from '../src/services/companyBrand.js';
+import { isRasterLogoUrl, isSharedNonEmployerHost, parseCompanyHtmlMetadata } from '../src/services/companyBrand.js';
 import { PersistentDiscoveryQueue } from '../src/services/ingestion/discoveryQueue.js';
 import { extractEmbeddedAtsLinks } from '../src/services/catalog/firestoreDiscoverySync.js';
+import { isSafePublicFetchUrl } from '../src/services/ingestion/universalResolver.js';
 
 interface DiscoveredEmployer {
   companyName: string;
@@ -29,9 +30,70 @@ interface DiscoveredEmployer {
   sampleJobTitle: string;
   sampleApplyUrl: string;
   companyWebsiteUrl: string | null;
+  companyCareersUrl: string | null;
   companyLogoUrl: string | null;
+  companyDescription: string | null;
+  companyHeadquarters: string | null;
+  companyIndustry: string | null;
+  companyLinkedinUrl: string | null;
   discoveredFrom: string;
   verifiedAt: string;
+}
+
+interface EmployerProfileMeta {
+  logoUrl: string | null;
+  careersUrl: string | null;
+  description: string | null;
+  headquarters: string | null;
+  industry: string | null;
+  linkedinUrl: string | null;
+}
+
+async function fetchEmployerProfileAndHtml(
+  websiteHint: string | null,
+  logoHint: string | null,
+): Promise<{ profile: EmployerProfileMeta; html: string | null; requests: number }> {
+  const empty: EmployerProfileMeta = {
+    logoUrl: null,
+    careersUrl: null,
+    description: null,
+    headquarters: null,
+    industry: null,
+    linkedinUrl: null,
+  };
+  let html: string | null = null;
+  let requests = 0;
+
+  if (websiteHint && isSafePublicFetchUrl(websiteHint)) {
+    try {
+      requests++;
+      const r = await fetch(websiteHint, {
+        redirect: 'follow',
+        headers: {
+          Accept: 'text/html',
+          'User-Agent': 'MatchVerse-Discovery/1.0 (+https://matchverse-ai-android.onrender.com)',
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
+        html = (await r.text()).slice(0, 150_000);
+        const meta = parseCompanyHtmlMetadata(html, r.url || websiteHint);
+        empty.logoUrl = meta.logoUrl && isRasterLogoUrl(meta.logoUrl) ? meta.logoUrl : null;
+        empty.careersUrl = meta.careersUrl ?? null;
+        empty.description = meta.description ? meta.description.slice(0, 800) : null;
+        empty.headquarters = meta.headquarters ?? null;
+        empty.industry = meta.industry ?? null;
+        empty.linkedinUrl = meta.linkedinUrl ?? null;
+      }
+    } catch {
+      // Non-fatal employer site fetch error
+    }
+  }
+
+  if (!empty.logoUrl && logoHint) {
+    empty.logoUrl = await verifyLogo(logoHint);
+  }
+  return { profile: empty, html, requests };
 }
 
 const existingBoards = new Set(boards.map(([t, s]) => `${t}:${s.toLowerCase()}`));
@@ -109,7 +171,12 @@ async function probeNewAtsBoard(
         sampleJobTitle: String(sample.title ?? ''),
         sampleApplyUrl: String(sample.absolute_url),
         companyWebsiteUrl: websiteHint,
+        companyCareersUrl: null,
         companyLogoUrl: await verifyLogo(logoHint),
+        companyDescription: null,
+        companyHeadquarters: null,
+        companyIndustry: null,
+        companyLinkedinUrl: null,
         discoveredFrom,
         verifiedAt: now,
       };
@@ -137,7 +204,12 @@ async function probeNewAtsBoard(
         sampleJobTitle: String(sample.text ?? ''),
         sampleApplyUrl: String(sample.applyUrl || sample.hostedUrl),
         companyWebsiteUrl: websiteHint,
+        companyCareersUrl: null,
         companyLogoUrl: await verifyLogo(logoHint),
+        companyDescription: null,
+        companyHeadquarters: null,
+        companyIndustry: null,
+        companyLinkedinUrl: null,
         discoveredFrom,
         verifiedAt: now,
       };
@@ -163,7 +235,12 @@ async function probeNewAtsBoard(
         sampleJobTitle: String(sample.title ?? ''),
         sampleApplyUrl: String(sample.applyUrl || sample.jobUrl),
         companyWebsiteUrl: websiteHint,
+        companyCareersUrl: null,
         companyLogoUrl: await verifyLogo(logoHint),
+        companyDescription: null,
+        companyHeadquarters: null,
+        companyIndustry: null,
+        companyLinkedinUrl: null,
         discoveredFrom,
         verifiedAt: now,
       };
@@ -194,7 +271,12 @@ async function probeNewAtsBoard(
         sampleJobTitle: String(first.name ?? ''),
         sampleApplyUrl: `https://jobs.smartrecruiters.com/${slug}/${first.id}`,
         companyWebsiteUrl: websiteHint,
+        companyCareersUrl: null,
         companyLogoUrl: await verifyLogo(logoHint),
+        companyDescription: null,
+        companyHeadquarters: null,
+        companyIndustry: null,
+        companyLinkedinUrl: null,
         discoveredFrom,
         verifiedAt: now,
       };
@@ -223,7 +305,12 @@ async function probeNewAtsBoard(
         sampleJobTitle: String(sample.title ?? ''),
         sampleApplyUrl: String(applyUrl),
         companyWebsiteUrl: websiteHint,
+        companyCareersUrl: null,
         companyLogoUrl: await verifyLogo(logoHint),
+        companyDescription: null,
+        companyHeadquarters: null,
+        companyIndustry: null,
+        companyLinkedinUrl: null,
         discoveredFrom,
         verifiedAt: now,
       };
@@ -232,31 +319,27 @@ async function probeNewAtsBoard(
     }
   }
 
-  // 6. Fallback: probe official company website/careers HTML for embedded ATS board links
+  // 6. Fallback: single SSRF-safe fetch of official website HTML for BOTH embedded ATS links & company profile
   if (allowEmbeddedFallback && websiteHint) {
-    try {
-      requests++;
-      const r = await fetch(websiteHint, {
-        redirect: 'follow',
-        headers: {
-          Accept: 'text/html',
-          'User-Agent': 'MatchVerse-Discovery/1.0 (+https://matchverse-ai-android.onrender.com)',
-        },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('text/html')) {
-        const html = (await r.text()).slice(0, 150_000);
-        const embedded = extractEmbeddedAtsLinks(html);
-        for (const match of embedded.slice(0, 2)) {
-          if (existingBoards.has(`${match.type}:${match.slug}`)) continue;
-          if (match.slug === slug) continue;
-          const nested = await probeNewAtsBoard(companyName, match.slug, `${discoveredFrom}:embedded`, websiteHint, logoHint, false);
-          requests += nested.requests;
-          if (nested.result) return { result: nested.result, requests };
+    const fetched = await fetchEmployerProfileAndHtml(websiteHint, logoHint);
+    requests += fetched.requests;
+    if (fetched.html) {
+      const embedded = extractEmbeddedAtsLinks(fetched.html);
+      for (const match of embedded.slice(0, 2)) {
+        if (existingBoards.has(`${match.type}:${match.slug}`)) continue;
+        if (match.slug === slug) continue;
+        const nested = await probeNewAtsBoard(companyName, match.slug, `${discoveredFrom}:embedded`, websiteHint, logoHint, false);
+        requests += nested.requests;
+        if (nested.result) {
+          nested.result.companyCareersUrl = nested.result.companyCareersUrl ?? fetched.profile.careersUrl ?? nested.result.boardUrl;
+          nested.result.companyLogoUrl = nested.result.companyLogoUrl ?? fetched.profile.logoUrl;
+          nested.result.companyDescription = fetched.profile.description;
+          nested.result.companyHeadquarters = fetched.profile.headquarters;
+          nested.result.companyIndustry = fetched.profile.industry;
+          nested.result.companyLinkedinUrl = fetched.profile.linkedinUrl;
+          return { result: nested.result, requests };
         }
       }
-    } catch {
-      // Non-fatal website fetch error
     }
   }
 
