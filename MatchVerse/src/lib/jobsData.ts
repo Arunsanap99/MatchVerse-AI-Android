@@ -7,6 +7,7 @@ export interface LiveJob {
   title: string;
   companyId: string | null;
   companyName: string;
+  company?: { logo_url?: string | null; website?: string | null } | null;
   location: string | null;
   country: string | null;
   remote: boolean;
@@ -34,7 +35,7 @@ export interface LiveCompany {
 }
 
 const CARD_COLS =
-  'id, min_years, title, company_id, company_name, location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+  'id, min_years, title, company_id, company_name, company:companies(logo_url,website), location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
 
 const JOBS_CACHE_TTL_MS = 15_000;
 const JOBS_CACHE_MAX = 20;
@@ -63,6 +64,7 @@ function mapJob(r: Record<string, unknown>): LiveJob {
     title: decodeField(r.title),
     companyId: typeof r.company_id === 'string' ? r.company_id : null,
     companyName: decodeField(r.company_name),
+    company: r.company as LiveJob['company'],
     location: typeof r.location === 'string' ? decodeField(r.location) : null,
     country: typeof r.country === 'string' ? decodeField(r.country) : null,
     remote: Boolean(r.remote),

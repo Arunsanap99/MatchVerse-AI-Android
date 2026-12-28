@@ -7,9 +7,9 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
-import { ui, Mark, Tags } from '@/components/mv/Guide';
+import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
-import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
@@ -30,20 +30,6 @@ const regions: { key: 'all' | 'india' | 'international' | 'remote'; label: strin
   { key: 'international', label: 'International' },
   { key: 'remote', label: 'Remote' },
 ];
-const formatMeta = (j: LiveJob) => {
-  const emp = j.employmentType ? j.employmentType.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
-  const exp = j.experienceLevel ? j.experienceLevel.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
-  const yrs = j.minYears && j.minYears > 0 ? `${j.minYears}+ yrs` : '';
-  const loc = [j.location, j.country && !j.location?.toLowerCase().includes(j.country.toLowerCase()) ? j.country : '']
-    .filter(Boolean)
-    .join(', ');
-  const remoteLabel = j.remote && !/remote/i.test(loc) ? 'Remote' : '';
-  const parts: string[] = [];
-  for (const part of [loc, remoteLabel, emp, exp, yrs]) {
-    if (part && !parts.some((p) => p.toLowerCase() === part.toLowerCase())) parts.push(part);
-  }
-  return parts.join(' · ') || 'See employer details';
-};
 export default function Jobs() {
   const params = useLocalSearchParams<{ category: string; q: string; company: string }>();
   const { user } = useAuth();
@@ -166,17 +152,15 @@ export default function Jobs() {
           onPress={() => router.push(('/job/' + j.id) as never)}
         >
           <View style={cardStyles.topRow}>
-            <Mark name={j.companyName} size={40} />
+            <Mark name={j.companyName} company={j.company} size={36} />
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
-              <Text style={cardStyles.company} numberOfLines={1}>{j.companyName}</Text>
+              <Text style={cardStyles.company} numberOfLines={1}>{[j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 ')}</Text>
             </View>
           </View>
-          <Text style={cardStyles.meta} numberOfLines={2}>{formatMeta(j)}</Text>
           <SalaryLabel value={j.salaryText} />
-          {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
+          {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>
-            <Text style={cardStyles.time}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
             <View style={cardStyles.actions}>
               {available ? (
                 <Pressable
@@ -357,35 +341,35 @@ const cardStyles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#E5E7EB',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    gap: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    gap: 8,
     shadowColor: '#0F172A',
     shadowOpacity: 0.04,
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
     elevation: 1,
   },
-  topRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  topRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
   title: { fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 },
   company: { fontSize: 12.5, fontWeight: '400', color: '#64748B' },
   meta: { fontSize: 12, fontWeight: '400', color: '#64748B', lineHeight: 16 },
-  footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
+  footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 2 },
   time: { fontSize: 12, color: '#64748B' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   applyBtn: {
     backgroundColor: '#2563EB',
-    height: 34,
-    paddingHorizontal: 16,
-    borderRadius: 8,
+    minHeight: 28,
+    paddingHorizontal: 13,
+    borderRadius: 6,
     alignItems: 'center',
     justifyContent: 'center',
   },
   applyText: { color: '#FFFFFF', fontWeight: '600', fontSize: 13, letterSpacing: -0.1 },
   bookmarkBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    width: 28,
+    minHeight: 28,
+    borderRadius: 6,
     borderWidth: 1,
     borderColor: '#E2E8F0',
     backgroundColor: '#FFFFFF',
