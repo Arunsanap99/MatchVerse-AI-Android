@@ -40,6 +40,9 @@ import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
+import { normalizeJobApplicationUrls } from './directApply.js';
+import { resolveUniversalDestination } from './universalResolver.js';
+import { classifyVacancyFromSignals } from './activeVacancyVerifier.js';
 
 export interface ScanSummary {
   scanRunId: string | null;
@@ -555,6 +558,30 @@ export async function persistJobs(
         continue;
       }
       seenInsertFp.add(job.fingerprint);
+      const normUrls = normalizeJobApplicationUrls({
+        applyUrl: job.applyUrl,
+        jobDetailsUrl: job.jobDetailsUrl,
+        companyWebsiteUrl: job.companyWebsiteUrl,
+        companyCareersUrl: job.companyCareersUrl,
+        sourceId: job.sourceId,
+      });
+      const resolvedDest = resolveUniversalDestination({
+        officialEmployerUrl: normUrls.applyUrlKind === 'direct' ? normUrls.applyUrl : null,
+        atsUrl: normUrls.applyUrlKind === 'direct' ? normUrls.applyUrl : null,
+        originalSourceUrl: job.applyUrl,
+        sourceId: job.sourceId,
+      });
+      const isAtsFeed =
+        ATS_TYPES.has(job.sourceId as SupportedAtsType) ||
+        EXPANDED_NEW_ATS_IDS.has(job.sourceId as ExpandedNewAtsType);
+      const vacancyEvidence = classifyVacancyFromSignals({
+        sourceId: job.sourceId,
+        applyUrl: resolvedDest.selectedUrl ?? normUrls.applyUrl,
+        expiresAt: job.expiresAt,
+        presentInCompleteAtsFeed: isAtsFeed ? true : undefined,
+        feedWasComplete: isAtsFeed ? true : undefined,
+        nowMs,
+      });
       toInsert.push({
         fingerprint: job.fingerprint,
         canonical_key: job.canonicalKey,
@@ -569,6 +596,11 @@ export async function persistJobs(
         ...payColumns(job),
         description_text: job.descriptionText,
         apply_url: job.applyUrl,
+        company_website_url: normUrls.companyWebsiteUrl,
+        company_careers_url: normUrls.companyCareersUrl,
+        job_details_url: normUrls.jobDetailsUrl,
+        apply_url_kind: normUrls.applyUrlKind,
+        vacancy_verification_evidence: vacancyEvidence,
         source_id: job.sourceId,
         sources: job.sources,
         skills: job.skills,
