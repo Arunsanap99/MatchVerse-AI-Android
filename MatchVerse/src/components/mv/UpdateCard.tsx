@@ -96,7 +96,9 @@ export function useAvailableAppUpdate() {
     if (Platform.OS !== 'android' || !isSupabaseConfigured) return;
     let active = true;
     const isActive = () => active;
-    void check(isActive);
+    const timer = setTimeout(() => {
+      if (active) void check(isActive);
+    }, 0);
     const appSub = AppState.addEventListener('change', (s) => {
       if (s === 'active') void check(isActive);
     });
@@ -109,6 +111,7 @@ export function useAvailableAppUpdate() {
       .subscribe();
     return () => {
       active = false;
+      clearTimeout(timer);
       appSub.remove();
       void db.removeChannel(ch);
     };

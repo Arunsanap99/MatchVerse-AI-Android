@@ -1,5 +1,5 @@
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
-import { useCallback, useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { Bookmark } from 'lucide-react-native';
 import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -48,17 +48,19 @@ export default function Jobs() {
     [error, fail] = useState(''),
     [items, list] = useState<LiveJob[]>([]),
     [total, count] = useState(0),
-    [savedIds, setSavedIds] = useState<string[]>([]);
+    [savedState, setSavedState] = useState<{ uid: string; ids: string[] }>({ uid: '', ids: [] });
+  const savedIds = useMemo(
+    () => (user && savedState.uid === user.id ? savedState.ids : []),
+    [savedState, user],
+  );
   const sequence = useRef(0);
   useEffect(() => {
-    if (!user) {
-      setSavedIds([]);
-      return;
-    }
+    if (!user) return;
+    const uid = user.id;
     let active = true;
-    void listSavedJobs(user.id)
+    void listSavedJobs(uid)
       .then((rows) => {
-        if (active) setSavedIds(rows.map((r) => r.job_id));
+        if (active) setSavedState({ uid, ids: rows.map((r) => r.job_id) });
       })
       .catch(() => {});
     return () => {
@@ -71,13 +73,27 @@ export default function Jobs() {
         router.push('/auth');
         return;
       }
+      const uid = user.id;
       const isSaved = savedIds.includes(jobId);
-      setSavedIds((prev) => (isSaved ? prev.filter((id) => id !== jobId) : [...prev, jobId]));
+      setSavedState((prev) => {
+        const base = prev.uid === uid ? prev.ids : [];
+        return { uid, ids: isSaved ? base.filter((id) => id !== jobId) : [...base, jobId] };
+      });
       try {
-        if (isSaved) await unsaveJobForUser(user.id, jobId);
-        else await saveJobForUser(user.id, jobId);
+        if (isSaved) await unsaveJobForUser(uid, jobId);
+        else await saveJobForUser(uid, jobId);
       } catch {
-        setSavedIds((prev) => (isSaved ? [...prev, jobId] : prev.filter((id) => id !== jobId)));
+        setSavedState((prev) => {
+          const base = prev.uid === uid ? prev.ids : [];
+          return {
+            uid,
+            ids: isSaved
+              ? base.includes(jobId)
+                ? base
+                : [...base, jobId]
+              : base.filter((id) => id !== jobId),
+          };
+        });
         Alert.alert('Unable to save', 'Could not update saved job. Please retry.');
       }
     },

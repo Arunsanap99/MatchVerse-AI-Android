@@ -1,4 +1,4 @@
-﻿import { Text } from './Typography';
+import { Text } from './Typography';
 
 export function formatSalary(value?: string | null) {
   const raw = value?.trim();
