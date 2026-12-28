@@ -383,9 +383,11 @@ export function LiveScrapingCard({
             <View style={{ flex: 1 }}>
               <Text style={st.heroTitle}>HireDoor</Text>
               <Text style={st.heroSub}>
-                {hireDoor.authorized!==true?'Provider authorization required':hireDoor.credentialsConfigured
-                  ? `${hireDoor.accountMasked} · ${hireDoor.publishedJobs ?? 0} published`
-                  : 'Worker credentials required'}
+                {hireDoor.unavailable || hireDoor.authorized !== true
+                  ? `HireDoor integration temporarily unavailable · ${hireDoor.publishedJobs ?? 0} published`
+                  : hireDoor.credentialsConfigured
+                    ? `${hireDoor.accountMasked} · ${hireDoor.publishedJobs ?? 0} published`
+                    : 'HireDoor integration temporarily unavailable'}
               </Text>
             </View>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -475,8 +477,8 @@ export function LiveScrapingCard({
           <View style={st.btnRow}>
             {hireDoor.state?.isActive ? (
               <Pressable
-                disabled={hdBusy}
-                style={[st.actionBtn, st.dangerBtn]}
+                disabled={hdBusy || Boolean(hireDoor.unavailable)}
+                style={[st.actionBtn, st.dangerBtn, Boolean(hireDoor.unavailable) && { opacity: 0.5 }]}
                 onPress={async () => {
                   setHdBusy(true);
                   try { await request('hiredoor/stop', 'POST'); void loadAll(true); }
@@ -489,8 +491,8 @@ export function LiveScrapingCard({
               </Pressable>
             ) : (
               <Pressable
-                disabled={hdBusy||!hireDoor.authorized||!hireDoor.credentialsConfigured}
-                style={[st.actionBtn, st.primaryBtn,(!hireDoor.authorized||!hireDoor.credentialsConfigured)&&{opacity:0.5}]}
+                disabled={hdBusy || Boolean(hireDoor.unavailable) || !hireDoor.authorized || !hireDoor.credentialsConfigured}
+                style={[st.actionBtn, st.primaryBtn, (Boolean(hireDoor.unavailable) || !hireDoor.authorized || !hireDoor.credentialsConfigured) && { opacity: 0.5 }]}
                 onPress={async () => {
                   setHdBusy(true); setTerminalOpen(true);
                   try {
@@ -512,7 +514,7 @@ export function LiveScrapingCard({
                 <Text style={st.actionTxt}>Start HireDoor</Text>
               </Pressable>
             )}
-            {hireDoor.authorized && !hireDoor.state?.isActive && hireDoor.state?.canResume && (
+            {!hireDoor.unavailable && hireDoor.authorized && !hireDoor.state?.isActive && hireDoor.state?.canResume && (
               <Pressable
                 disabled={hdBusy}
                 style={[st.actionBtn, st.warnBtn]}

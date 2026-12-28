@@ -484,22 +484,22 @@ function DashboardView() {
                   <div className="kpi-value">{hireDoor?.publishedJobs ?? '—'}</div>
                 </div>
                 <div className="card">
-                  <div className="kpi-label">Authorization</div>
+                  <div className="kpi-label">Integration</div>
                   <div className="kpi-value" style={{ fontSize: 16 }}>
-                    {hireDoor?.authorized === true ? 'Approved' : 'Required'}
+                    {hireDoor?.unavailable ? 'Unavailable' : hireDoor?.authorized === true ? 'Approved' : 'Required'}
                   </div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Credentials</div>
                   <div className="kpi-value" style={{ fontSize: 16 }}>
-                    {hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
+                    {hireDoor?.unavailable ? 'Disabled' : hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
                   </div>
                 </div>
               </div>
 
-              {hireDoor && hireDoor.authorized !== true && (
+              {hireDoor && (hireDoor.unavailable || hireDoor.authorized !== true) && (
                 <div className="banner banner-warn">
-                  HireDoor authorization required. Set <code>HIREDOOR_AUTOMATION_APPROVED=true</code> on the backend only after written provider authorization before starting automated HireDoor scans.
+                  HireDoor integration temporarily unavailable. Existing published jobs remain preserved.
                 </div>
               )}
 
@@ -508,9 +508,11 @@ function DashboardView() {
                   <div>
                     <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper Controls</h2>
                     <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-                      {hireDoor?.credentialsConfigured
-                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
-                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
+                      {hireDoor?.unavailable
+                        ? `HireDoor integration temporarily unavailable · Published: ${hireDoor.publishedJobs}`
+                        : hireDoor?.credentialsConfigured
+                          ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
+                          : 'HireDoor integration temporarily unavailable'}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -546,7 +548,7 @@ function DashboardView() {
                   )}
                   <button
                     className="btn btn-primary"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try {
@@ -568,7 +570,7 @@ function DashboardView() {
                   </button>
                   <button
                     className="btn btn-ghost"
-                    disabled={hdBusy || !hireDoor?.state.isActive}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || !hireDoor?.state.isActive}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
@@ -580,7 +582,7 @@ function DashboardView() {
                   </button>
                   <button
                     className="btn btn-ghost"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }
@@ -1335,22 +1337,22 @@ function DashboardView() {
                   <div className="kpi-value">{hireDoor?.publishedJobs ?? '—'}</div>
                 </div>
                 <div className="card">
-                  <div className="kpi-label">Authorization</div>
+                  <div className="kpi-label">Integration</div>
                   <div className="kpi-value" style={{ fontSize: 16 }}>
-                    {hireDoor?.authorized === true ? 'Approved' : 'Required'}
+                    {hireDoor?.unavailable ? 'Unavailable' : hireDoor?.authorized === true ? 'Approved' : 'Required'}
                   </div>
                 </div>
                 <div className="card">
                   <div className="kpi-label">Credentials</div>
                   <div className="kpi-value" style={{ fontSize: 16 }}>
-                    {hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
+                    {hireDoor?.unavailable ? 'Disabled' : hireDoor?.credentialsConfigured ? hireDoor.accountMasked || 'Configured' : 'Missing'}
                   </div>
                 </div>
               </div>
 
-              {hireDoor && hireDoor.authorized !== true && (
+              {hireDoor && (hireDoor.unavailable || hireDoor.authorized !== true) && (
                 <div className="banner banner-warn">
-                  HireDoor authorization required. Set <code>HIREDOOR_AUTOMATION_APPROVED=true</code> on the backend only after written provider authorization before starting automated HireDoor scans.
+                  HireDoor integration temporarily unavailable. Existing published jobs remain preserved.
                 </div>
               )}
 
@@ -1359,9 +1361,11 @@ function DashboardView() {
                   <div>
                     <h2 style={{ fontSize: 15, margin: 0 }}>HireDoor Scraper Controls</h2>
                     <p className="muted" style={{ fontSize: 12, margin: '4px 0 0' }}>
-                      {hireDoor?.credentialsConfigured
-                        ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
-                        : 'Configure HIREDOOR_EMAIL & HIREDOOR_PASSWORD in backend .env'}
+                      {hireDoor?.unavailable
+                        ? `HireDoor integration temporarily unavailable · Published: ${hireDoor.publishedJobs}`
+                        : hireDoor?.credentialsConfigured
+                          ? `Account: ${hireDoor.accountMasked} · Published: ${hireDoor.publishedJobs}${hireDoor.dailySchedulerEnabled ? ' · Daily sync ON' : ''}`
+                          : 'HireDoor integration temporarily unavailable'}
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -1397,7 +1401,7 @@ function DashboardView() {
                   )}
                   <button
                     className="btn btn-primary"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || Boolean(hireDoor?.state.isActive) || hireDoor?.authorized !== true || !hireDoor?.credentialsConfigured}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try {
@@ -1419,7 +1423,7 @@ function DashboardView() {
                   </button>
                   <button
                     className="btn btn-ghost"
-                    disabled={hdBusy || !hireDoor?.state.isActive}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || !hireDoor?.state.isActive}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try { await adminApi.hireDoorStop(); setHireDoor(await adminApi.hireDoorStatus()); }
@@ -1431,7 +1435,7 @@ function DashboardView() {
                   </button>
                   <button
                     className="btn btn-ghost"
-                    disabled={hdBusy || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
+                    disabled={hdBusy || Boolean(hireDoor?.unavailable) || Boolean(hireDoor?.state.isActive) || !hireDoor?.state.canResume || hireDoor?.authorized !== true}
                     onClick={async () => {
                       setHdBusy(true); setError(null);
                       try { await adminApi.hireDoorResume(); setHireDoor(await adminApi.hireDoorStatus()); setNotice('Resumed HireDoor scan.'); }

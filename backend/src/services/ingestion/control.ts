@@ -3,12 +3,11 @@ import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { runSourceScan, runExpirySweep, supportedSource } from './runner.js';
 import { emitScanLog } from './logStream.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
-import { pollQueuedHireDoorScan } from './adapters/hiredoor.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
   if (!entry) return 'Unregistered source';
-  if(id==='hiredoor'&&process.env.HIREDOOR_AUTOMATION_APPROVED!=='true')return 'HireDoor authorization required';
+  if (id === 'hiredoor') return 'HireDoor integration temporarily unavailable';
   if (entry.integrationStatus === 'restricted_or_partner' || entry.permitsAutomatedFetch === 'no')
     return entry.accessNote || 'Written authorization required from ' + entry.name;
   if (id === 'company_careers_jsonld' && !process.env.APPROVED_EMPLOYER_ORIGINS?.trim())
@@ -238,11 +237,7 @@ export async function tick() {
   }
 }
 export function startWorker() {
-  const timer = setInterval(() => {
-    void tick();
-    if (local) void pollQueuedHireDoorScan().catch(() => {});
-  }, 30000);
+  const timer = setInterval(() => void tick(), 30000);
   void tick();
-  if (local) void pollQueuedHireDoorScan().catch(() => {});
   return timer;
 }

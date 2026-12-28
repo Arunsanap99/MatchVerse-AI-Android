@@ -201,6 +201,7 @@ export interface HireDoorStatus {
   sourceId: string;
   baseUrl: string;
   authorized?: boolean;
+  unavailable?: boolean;
   credentialsConfigured: boolean;
   accountMasked: string | null;
   publishedJobs: number;
