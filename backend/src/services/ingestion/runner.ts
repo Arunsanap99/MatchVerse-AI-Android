@@ -35,6 +35,7 @@ import {
   fetchExpandedNewAtsBoard,
   type ExpandedNewAtsType,
 } from './adapters/expandedAts.js';
+import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { deduplicateJobs } from './dedup.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
@@ -372,16 +373,17 @@ export async function persistJobs(
   const uniqueCompanies = new Map<string, { slug: string; name: string; location: string | null; logo_url?: string }>();
   for (const job of jobs) {
     const slug = slugify(job.companyName);
+    const resolvedLogo = resolveJobCompanyLogoFallback(job.companyLogoUrl, job.applyUrl);
     const existingEntry = uniqueCompanies.get(slug);
     if (!existingEntry) {
       uniqueCompanies.set(slug, {
         slug,
         name: job.companyName,
         location: job.location,
-        ...(job.companyLogoUrl ? { logo_url: job.companyLogoUrl } : {}),
+        ...(resolvedLogo ? { logo_url: resolvedLogo } : {}),
       });
-    } else if (!existingEntry.logo_url && job.companyLogoUrl) {
-      existingEntry.logo_url = job.companyLogoUrl;
+    } else if (!existingEntry.logo_url && resolvedLogo) {
+      existingEntry.logo_url = resolvedLogo;
     }
   }
   const companyMap = new Map<string, string>();

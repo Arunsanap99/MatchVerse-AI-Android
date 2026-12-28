@@ -98,7 +98,7 @@ export default function Home() {
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
   const row = (j: LiveJob, score?: number) => (
     <Pressable key={j.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
-      <Mark name={j.companyName} />
+      <Mark name={j.companyName} company={j.company} />
       <View style={{ flex: 1, gap: 4 }}>
         <Text style={ui.title}>{j.title}</Text>
         <Text style={ui.muted}>{[j.companyName, j.location].filter(Boolean).join(' | ')}</Text>
