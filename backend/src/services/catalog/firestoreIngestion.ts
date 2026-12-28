@@ -17,9 +17,57 @@ import {
 } from '../ingestion/universalResolver.js';
 import {
   computeTitleSimilarity,
+  normalizeCompanyName,
   resolveLeadWithEvidence,
   type VerifiedCatalogJob,
 } from '../ingestion/leadResolver.js';
+import { boards } from '../ingestion/urlVerifier.js';
+import { fetchAtsBoard, type SupportedAtsType } from '../ingestion/adapters/ats.js';
+
+const boardsByNormName = new Map<string, Array<{ type: SupportedAtsType; slug: string; name: string }>>();
+for (const [type, slug, name] of boards) {
+  const k = normalizeCompanyName(name);
+  if (!k) continue;
+  const list = boardsByNormName.get(k) ?? [];
+  list.push({ type: type as SupportedAtsType, slug, name });
+  boardsByNormName.set(k, list);
+}
+const liveAtsCache = new Map<string, { jobs: VerifiedCatalogJob[]; expiresAt: number }>();
+const LIVE_ATS_CACHE_TTL_MS = 15 * 60_000;
+
+async function fetchLiveCompanyAtsPoolCached(companyName: string): Promise<VerifiedCatalogJob[]> {
+  const norm = normalizeCompanyName(companyName);
+  if (!norm) return [];
+  const cached = liveAtsCache.get(norm);
+  if (cached && cached.expiresAt > Date.now()) return cached.jobs;
+  const matchedBoards = (boardsByNormName.get(norm) ?? []).slice(0, 2);
+  const out: VerifiedCatalogJob[] = [];
+  for (const b of matchedBoards) {
+    try {
+      const liveJobs = await fetchAtsBoard({ atsType: b.type, identifier: b.slug, companyName: b.name });
+      for (const j of liveJobs) {
+        if (!j.applyUrl) continue;
+        try {
+          if (isAggregatorListingHost(new URL(j.applyUrl).hostname)) continue;
+        } catch {
+          continue;
+        }
+        out.push({
+          companyName: j.companyName || b.name,
+          title: j.title,
+          location: j.location,
+          applyUrl: j.applyUrl,
+          sourceId: b.type,
+          postedAt: j.postedAt,
+        });
+      }
+    } catch {
+      // non-fatal transient board error
+    }
+  }
+  liveAtsCache.set(norm, { jobs: out, expiresAt: Date.now() + LIVE_ATS_CACHE_TTL_MS });
+  return out;
+}
 
 const jsonLdPageCache = new Map<string, { candidates: Array<{ url: string; title: string }>; expiresAt: number }>();
 const JSONLD_CACHE_TTL_MS = 15 * 60_000;
@@ -122,15 +170,30 @@ export async function enrichJobsWithFreeUrlDiscovery(
       continue;
     }
 
-    if (j.companyCareersUrl) unresolvedIndices.push(i);
+    unresolvedIndices.push(i);
   }
 
-  // Stage 3: Bounded official careers-page JobPosting JSON-LD discovery (cached + 3.5s timeout)
+  // Stage 3: Bounded per-company live ATS board fetch + official careers JSON-LD (cached + timeout)
   for (let i = 0; i < unresolvedIndices.length; i += concurrency) {
     const batch = unresolvedIndices.slice(i, i + concurrency);
     await Promise.all(
       batch.map(async (idx) => {
         const j = out[idx];
+        // 3a. Live authorized ATS board API (cached per company for 15 min)
+        if (!options?.fetchJsonLd) {
+          const livePool = await fetchLiveCompanyAtsPoolCached(j.companyName);
+          if (livePool.length) {
+            const liveMatch = resolveLeadWithEvidence(
+              { companyName: j.companyName, title: j.title, location: j.location, postedAt: j.postedAt },
+              livePool,
+            );
+            if (liveMatch.matched && liveMatch.applyUrl) {
+              out[idx] = { ...j, jobDetailsUrl: j.jobDetailsUrl ?? j.applyUrl, applyUrl: liveMatch.applyUrl };
+              return;
+            }
+          }
+        }
+        // 3b. Official careers-page JobPosting JSON-LD discovery
         const careersUrl = j.companyCareersUrl;
         if (!careersUrl) return;
         const cands = await loader(careersUrl);
@@ -401,5 +464,5 @@ export async function persistJobsToFirestorePrimary(
 
 export async function recordIngestionScanRunToFirestore(run: Record<string, unknown>): Promise<void> {
   if (!shouldWriteToFirestoreIngestion()) return;
-  await recordFirestoreScanRun(run).catch(() => {});
+  await recordFirestoreScanRun(run).catch(() => { });
 }
