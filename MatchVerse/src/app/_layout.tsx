@@ -5,7 +5,7 @@ import * as Notifications from 'expo-notifications';
 import { Platform, Pressable } from 'react-native';
 import '../global.css';
 
-import { Stack, router, usePathname } from 'expo-router';
+import { Stack, router, usePathname, useRootNavigationState } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
@@ -30,6 +30,7 @@ const PUBLIC_ROUTES = new Set(['/', '/home', '/jobs','/search','/auth', '/regist
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { loading, isAuthenticated } = useAuth();
   const pathname = usePathname();
+  const navigationKey = useRootNavigationState()?.key;
   useEffect(() => {
     if (Platform.OS === 'web' || loading) return;
     let active = true;
@@ -64,18 +65,18 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   }, [isAuthenticated, loading]);
 
   useEffect(() => {
-    if (!loading) {
+    if (navigationKey) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [loading]);
+  }, [navigationKey]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || !navigationKey) return;
     const isPublic = pathname.startsWith('/job/') || pathname.startsWith('/company/') || PUBLIC_ROUTES.has(pathname);
     if (!isAuthenticated && !isPublic) {
       router.replace('/auth');
     }
-  }, [isAuthenticated, loading, pathname]);
+  }, [isAuthenticated, loading, navigationKey, pathname]);
 
   const inset=useSafeAreaInsets();
   const assistant=useEnabled('matchy');
@@ -89,7 +90,13 @@ export default function RootLayout() {
     MV600: require('../../assets/fonts/PlusJakartaSans_600SemiBold.ttf'),
     MV700: require('../../assets/fonts/PlusJakartaSans_700Bold.ttf'),
   });
-  if (!loaded && !error) return null;
+  const [fontWaitExpired, setFontWaitExpired] = React.useState(false);
+  useEffect(() => {
+    if (loaded || error) return;
+    const timer = setTimeout(() => setFontWaitExpired(true), 2000);
+    return () => clearTimeout(timer);
+  }, [loaded, error]);
+  if (!loaded && !error && !fontWaitExpired) return null;
   return (
     <SafeAreaProvider>
       <AuthProvider><ConfigProvider>

@@ -25,12 +25,11 @@ export default function SplashScreenView() {
   }, [progress]);
 
   useEffect(() => {
-    if (loading) return;
     const timer = setTimeout(() => {
       router.replace('/home');
     }, 1200);
     return () => clearTimeout(timer);
-  }, [loading]);
+  }, []);
 
   const width = progress.interpolate({
     inputRange: [0, 1],
@@ -38,7 +37,6 @@ export default function SplashScreenView() {
   });
 
   const handleContinue = () => {
-    if (loading) return;
     router.replace('/home');
   };
 

@@ -103,6 +103,22 @@ export function getSupabaseClient(): SupabaseClient {
   }
   if (!cachedClient) {
     cachedClient = createClient(supabaseUrl, supabasePublishableKey, {
+      global: {
+        fetch: async (input, init) => {
+          const controller = new AbortController();
+          const upstream = init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
+          const abort = () => controller.abort();
+          if (upstream?.aborted) abort();
+          else upstream?.addEventListener('abort', abort, { once: true });
+          const timer = setTimeout(abort, 20000);
+          try {
+            return await fetch(input, { ...init, signal: controller.signal });
+          } finally {
+            clearTimeout(timer);
+            upstream?.removeEventListener('abort', abort);
+          }
+        },
+      },
       auth: {
         storage: Platform.OS === 'web' ? webStorageAdapter : secureStoreAdapter,
         autoRefreshToken: true,
