@@ -33,10 +33,10 @@ on:
           - "false"
           - "true"
       notify:
-        description: "Send push notifications to eligible outdated users after activation (default true for automatic releases; choose false for silent rollout)"
+        description: "Send push notifications to eligible outdated users after activation (default false; choose true only when you intentionally want to notify users)"
         required: false
         type: choice
-        default: "true"
+        default: "false"
         options:
           - "true"
           - "false"
@@ -52,9 +52,19 @@ jobs:
   ota-update:
     if: github.event.inputs.mode == 'ota'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         working-directory: MatchVerse
+    env:
+      EAS_BUILD_PROFILE: production-apk
+      EXPO_PUBLIC_ADMIN_API: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_API_BASE_URL: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_EAS_PROJECT_ID: efa3e35b-ea91-4c67-9d19-b145d88668aa
+      EXPO_PUBLIC_SUPABASE_URL: https://ietgafgooxnaljtfsado.supabase.co
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -72,6 +82,10 @@ jobs:
             echo "::error::Missing GitHub secret GOOGLE_SERVICES_JSON_BASE64 (required to match EAS runtime fingerprint)"
             exit 1
           fi
+          if [ -z "${EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY:-}" ]; then
+            echo "::error::Missing GitHub secret EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+            exit 1
+          fi
           umask 077
           printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
           node -e "
@@ -81,20 +95,49 @@ jobs:
             if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
             console.log('Validated Firebase Android client config (contents hidden).');
           "
-      - name: Publish OTA update to production branch
-        run: npx eas-cli@latest update --branch production --environment production --message "${{ inputs.message }}" --non-interactive
+      - name: Validate typecheck, tests & runtime fingerprint compatibility
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
+        run: |
+          set -euo pipefail
+          node scripts/verify-release-env.mjs
+          npx tsc --noEmit
+          node --test scripts/release-check.test.mjs scripts/classify-changes.test.mjs scripts/release-meta.test.mjs scripts/ota-policy.test.mjs
+          if ! gh api --paginate --slurp "repos/$REPO/releases?per_page=100" > /tmp/releases_pages.json; then
+            echo "::error::Failed to query GitHub releases to verify active production runtimeVersion."
+            exit 1
+          fi
+          node -e "
+            const fs = require('fs');
+            const pages = JSON.parse(fs.readFileSync('/tmp/releases_pages.json', 'utf8'));
+            fs.writeFileSync('/tmp/releases.json', JSON.stringify(Array.isArray(pages) ? pages.flat() : []));
+          "
+          ACTIVE_RV=$(node scripts/release-meta.mjs resolve-version --releases-file /tmp/releases.json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.activeRuntimeVersion || '');")
+          COMPUTED_RV=$(node -e "require('@expo/fingerprint').createFingerprintAsync(process.cwd(), { platforms: ['android'] }).then((r) => console.log(r.hash)).catch((e) => { console.error(e); process.exit(1); });")
+          echo "Active production runtimeVersion: $ACTIVE_RV"
+          echo "Computed Android runtimeVersion:  $COMPUTED_RV"
+          if [ -z "$ACTIVE_RV" ] || [ "$COMPUTED_RV" != "$ACTIVE_RV" ]; then
+            echo "::error::Runtime fingerprint mismatch (active=$ACTIVE_RV, computed=$COMPUTED_RV). Build a new APK instead of publishing an incompatible OTA."
+            exit 1
+          fi
+      - name: Publish OTA update to production branch
+        run: npx eas-cli@latest update --platform android --branch production --environment production --message "$UPDATE_MESSAGE" --non-interactive
+        env:
+          UPDATE_MESSAGE: ${{ inputs.message }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           GOOGLE_SERVICES_JSON: ./google-services.json
       - name: Clean up temporary Firebase config
         if: always()
-        run: rm -f google-services.json
+        run: rm -f google-services.json /tmp/releases_pages.json /tmp/releases.json
 
   production-apk:
     if: github.event.inputs.mode == 'apk' || github.event.inputs.mode == 'apk-validate'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     defaults:
       run:
         working-directory: MatchVerse
@@ -243,17 +286,28 @@ jobs:
             exit 1
           fi
 
-          # Persistent monotonic versionCode via GitHub's immutable run_number (persists across
-          # validation, failed, cancelled, and published runs; next run #4 => versionCode 23 > EAS max 22)
-          NEXT_CODE=$((19 + GITHUB_RUN_NUMBER))
-          PREV_NOTES=$(gh release view --json body -q .body 2>/dev/null || echo "")
-          PREV_CODE=$(echo "$PREV_NOTES" | sed -n 's/.*versionCode: \([0-9]*\).*/\1/p' | head -n 1 || true)
-          if [ "$NEXT_CODE" -le 22 ]; then
-            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed previously allocated EAS code 22"
+          # Persistent monotonic versionCode across manual runs, published releases, draft APKs, and tags.
+          MANUAL_CODE=$((19 + GITHUB_RUN_NUMBER))
+          if ! gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > /tmp/releases_pages.json; then
+            echo "::error::Cannot read GitHub releases to guarantee monotonic versionCode"
             exit 1
           fi
-          if [ -n "$PREV_CODE" ] && [ "$NEXT_CODE" -le "$PREV_CODE" ]; then
-            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed latest published release ($PREV_CODE)"
+          node -e "
+            const fs = require('fs');
+            const pages = JSON.parse(fs.readFileSync('/tmp/releases_pages.json', 'utf8'));
+            fs.writeFileSync('/tmp/releases.json', JSON.stringify(Array.isArray(pages) ? pages.flat() : []));
+          "
+          git fetch --tags --quiet 2>/dev/null || true
+          git tag -l > /tmp/tags.txt || : > /tmp/tags.txt
+          META_JSON=$(node scripts/release-meta.mjs resolve-version \
+            --releases-file /tmp/releases.json \
+            --tags-file /tmp/tags.txt \
+            --floor-code 38 \
+            --manual-allocated-code "$MANUAL_CODE")
+          PREV_CODE=$(echo "$META_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.maxExistingCode || 0);")
+          NEXT_CODE=$(echo "$META_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.nextVersionCode || 0);")
+          if [ "$NEXT_CODE" -le 38 ] || [ "$NEXT_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed existing max ($PREV_CODE) and floor 38"
             exit 1
           fi
           VERSION_NAME_TARGET="1.0.$NEXT_CODE"
@@ -263,7 +317,7 @@ jobs:
           echo "prev_code=${PREV_CODE:-0}" >> "$GITHUB_OUTPUT"
           echo "version_code=$NEXT_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name_target=$VERSION_NAME_TARGET" >> "$GITHUB_OUTPUT"
-          echo "Allocated persistent monotonic versionCode=$NEXT_CODE versionName=$VERSION_NAME_TARGET (run_number=$GITHUB_RUN_NUMBER, prev_published=${PREV_CODE:-none})"
+          echo "Allocated persistent monotonic versionCode=$NEXT_CODE versionName=$VERSION_NAME_TARGET (run_number=$GITHUB_RUN_NUMBER, manual_floor=$MANUAL_CODE, prev_max=${PREV_CODE:-none})"
       - name: Preflight release API authentication (fail fast before build)
         if: github.event.inputs.mode == 'apk'
         env:

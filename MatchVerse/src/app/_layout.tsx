@@ -13,6 +13,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 
 import { COLORS } from '@/constants/mockData';
 import { AuthProvider, useAuth } from '@/providers/AuthProvider';
+import { OtaUpdateProvider } from '@/providers/OtaUpdateProvider';
 
 if (Platform.OS !== 'web')
   Notifications.setNotificationHandler({
@@ -99,17 +100,21 @@ export default function RootLayout() {
   if (!loaded && !error && !fontWaitExpired) return null;
   return (
     <SafeAreaProvider>
-      <AuthProvider><ConfigProvider>
-        <StatusBar style="dark" />
-        <AuthGate>
-          <Stack
-            screenOptions={{
-              headerShown: false,
-              contentStyle: { backgroundColor: COLORS.white },
-            }}
-          />
-        </AuthGate>
-      </ConfigProvider></AuthProvider>
+      <AuthProvider>
+        <OtaUpdateProvider>
+          <ConfigProvider>
+            <StatusBar style="dark" />
+            <AuthGate>
+              <Stack
+                screenOptions={{
+                  headerShown: false,
+                  contentStyle: { backgroundColor: COLORS.white },
+                }}
+              />
+            </AuthGate>
+          </ConfigProvider>
+        </OtaUpdateProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 }

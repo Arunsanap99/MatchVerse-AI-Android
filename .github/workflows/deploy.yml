@@ -1,0 +1,1164 @@
+name: MatchVerse Auto CI/CD & OTA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Deployment mode (auto detects from git diff; rollback-ota and disable-apk are manual rollbacks)"
+        required: true
+        type: choice
+        default: auto
+        options:
+          - auto
+          - ota-only
+          - apk-draft
+          - rollback-ota
+          - disable-apk
+      message:
+        description: "Optional message/reason override for OTA, draft APK, or rollback"
+        required: false
+        type: string
+      target_group_id:
+        description: "For rollback-ota: previous EAS update group UUID, or 'embedded' to revert to built-in APK bundle"
+        required: false
+        type: string
+      target_version_code:
+        description: "For disable-apk: versionCode to disable in backend mv_releases"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: matchverse-android-release
+  cancel-in-progress: false
+
+env:
+  EAS_BUILD_PROFILE: production-apk
+  EXPO_PUBLIC_ADMIN_API: https://matchverse-ai-android.onrender.com
+  EXPO_PUBLIC_API_BASE_URL: https://matchverse-ai-android.onrender.com
+  EXPO_PUBLIC_EAS_PROJECT_ID: efa3e35b-ea91-4c67-9d19-b145d88668aa
+  EXPO_PUBLIC_SUPABASE_URL: https://ietgafgooxnaljtfsado.supabase.co
+
+jobs:
+  classify:
+    name: Classify changes & release metadata
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      action_hint: ${{ steps.cls.outputs.action_hint }}
+      has_mobile_changes: ${{ steps.cls.outputs.has_mobile_changes }}
+      has_script_changes: ${{ steps.cls.outputs.has_script_changes }}
+      force_native_reasons: ${{ steps.cls.outputs.force_native_reasons }}
+      classify_reasons: ${{ steps.cls.outputs.reasons }}
+      active_runtime_version: ${{ steps.meta.outputs.active_runtime_version }}
+      active_code: ${{ steps.meta.outputs.active_code }}
+      active_tag: ${{ steps.meta.outputs.active_tag }}
+      max_existing_code: ${{ steps.meta.outputs.max_existing_code }}
+      next_version_code: ${{ steps.meta.outputs.next_version_code }}
+      duplicate_draft_tag: ${{ steps.meta.outputs.duplicate_draft_tag }}
+      duplicate_draft_url: ${{ steps.meta.outputs.duplicate_draft_url }}
+      sha12: ${{ steps.info.outputs.sha12 }}
+      commit_subject: ${{ steps.info.outputs.commit_subject }}
+      force_mode: ${{ steps.info.outputs.force_mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 50
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Compute commit info & dispatch mode
+        id: info
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          FULL_SHA: ${{ github.sha }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+          INPUT_MSG: ${{ github.event.inputs.message }}
+        run: |
+          set -euo pipefail
+          SHA12="${FULL_SHA:0:12}"
+          FORCE_MODE="auto"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_MODE:-}" ]; then
+            FORCE_MODE="$INPUT_MODE"
+          fi
+          RAW_SUBJECT="${INPUT_MSG:-}"
+          if [ -z "$RAW_SUBJECT" ]; then
+            RAW_SUBJECT=$(git log -1 --pretty=%s "$FULL_SHA" 2>/dev/null || printf '%s' "${HEAD_MSG:-Automated update}")
+          fi
+          SUBJECT=$(printf '%s' "$RAW_SUBJECT" | tr '\r\n' ' ' | sed 's/  */ /g' | cut -c1-160)
+          echo "sha12=$SHA12" >> "$GITHUB_OUTPUT"
+          echo "force_mode=$FORCE_MODE" >> "$GITHUB_OUTPUT"
+          MARKER="EOF_$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+          {
+            echo "commit_subject<<${MARKER}"
+            echo "$SUBJECT"
+            echo "${MARKER}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve active runtimeVersion & monotonic versionCode
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh api --paginate --slurp "repos/$REPO/releases?per_page=100" > /tmp/releases_pages.json; then
+            echo "::warning::Failed to list GitHub releases via gh api; defaulting to empty list."
+            echo "[]" > /tmp/releases.json
+          else
+            node -e "
+              const fs = require('fs');
+              const pages = JSON.parse(fs.readFileSync('/tmp/releases_pages.json', 'utf8'));
+              const flat = Array.isArray(pages) ? pages.flat() : [];
+              fs.writeFileSync('/tmp/releases.json', JSON.stringify(flat));
+            "
+          fi
+
+          git fetch --tags --quiet 2>/dev/null || true
+          git tag -l > /tmp/tags.txt || : > /tmp/tags.txt
+
+          RELEASE_WF_RUN_NUM=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=1" --jq '.workflow_runs[0].run_number // 0' 2>/dev/null || echo "0")
+          if ! [[ "$RELEASE_WF_RUN_NUM" =~ ^[0-9]+$ ]]; then RELEASE_WF_RUN_NUM=0; fi
+
+          node MatchVerse/scripts/release-meta.mjs resolve-version \
+            --releases-file /tmp/releases.json \
+            --tags-file /tmp/tags.txt \
+            --release-wf-run-number "$RELEASE_WF_RUN_NUM" \
+            --floor-code 38 \
+            --sha "$FULL_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Detect changed files & classify deployment type
+        id: cls
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          FORCE_MODE: ${{ steps.info.outputs.force_mode }}
+        run: |
+          set -euo pipefail
+          if [ "$FORCE_MODE" = "rollback-ota" ] || [ "$FORCE_MODE" = "disable-apk" ]; then
+            echo "action_hint=$FORCE_MODE" >> "$GITHUB_OUTPUT"
+            echo "has_mobile_changes=false" >> "$GITHUB_OUTPUT"
+            echo "has_script_changes=false" >> "$GITHUB_OUTPUT"
+            echo "force_native_reasons=[]" >> "$GITHUB_OUTPUT"
+            echo "reasons=Manual rollback mode: $FORCE_MODE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE="$BEFORE_SHA"
+          if [ "$EVENT_NAME" != "push" ] || [ -z "$BASE" ] || [[ "$BASE" =~ ^0+$ ]]; then
+            BASE=$(git rev-parse "${AFTER_SHA}~1" 2>/dev/null || echo "")
+          fi
+          if [ -n "$BASE" ] && ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=50 origin "$BASE" 2>/dev/null || git fetch --unshallow --no-tags origin 2>/dev/null || true
+          fi
+
+          : > /tmp/changed_files.txt
+          if [ -n "$BASE" ] && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "Diffing $BASE..$AFTER_SHA"
+            git diff --no-renames --name-only "$BASE" "$AFTER_SHA" > /tmp/changed_files.txt
+          else
+            echo "::warning::Base commit unavailable; falling back to single-commit diff-tree."
+            BASE=""
+            git diff-tree --no-commit-id --no-renames --name-only -r "$AFTER_SHA" > /tmp/changed_files.txt
+          fi
+
+          echo "=== Changed files ==="
+          cat /tmp/changed_files.txt || true
+
+          node MatchVerse/scripts/classify-changes.mjs \
+            --files-file /tmp/changed_files.txt \
+            --base-ref "$BASE" \
+            --head-ref "$AFTER_SHA" \
+            --force-mode "$FORCE_MODE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Write classification summary
+        env:
+          ACTION_HINT: ${{ steps.cls.outputs.action_hint }}
+          REASONS: ${{ steps.cls.outputs.reasons }}
+          ACTIVE_TAG: ${{ steps.meta.outputs.active_tag }}
+          ACTIVE_CODE: ${{ steps.meta.outputs.active_code }}
+          ACTIVE_RV: ${{ steps.meta.outputs.active_runtime_version }}
+          NEXT_CODE: ${{ steps.meta.outputs.next_version_code }}
+          DUP_DRAFT: ${{ steps.meta.outputs.duplicate_draft_tag }}
+          SHA12: ${{ steps.info.outputs.sha12 }}
+          FORCE_MODE: ${{ steps.info.outputs.force_mode }}
+        run: |
+          {
+            echo "## MatchVerse Auto CI/CD Classification"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Event / Mode | \`${{ github.event_name }}\` / \`${FORCE_MODE}\` |"
+            echo "| Commit | \`${SHA12}\` |"
+            echo "| Action Hint | \`${ACTION_HINT}\` |"
+            echo "| Reasons | ${REASONS} |"
+            echo "| Active Production APK | \`${ACTIVE_TAG:-none}\` (versionCode \`${ACTIVE_CODE:-0}\`) |"
+            echo "| Active Runtime Version | \`${ACTIVE_RV:-unknown}\` |"
+            echo "| Next Monotonic versionCode | \`${NEXT_CODE}\` |"
+            if [ -n "${DUP_DRAFT:-}" ]; then
+              echo "| Existing Draft for Commit | \`${DUP_DRAFT}\` |"
+            fi
+            echo ""
+            if [ "$ACTION_HINT" = "skip" ]; then
+              echo "> Skipping mobile validation, OTA publish, and APK build. Render auto-deploys for backend/Web Admin remain untouched."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary metadata files
+        if: always()
+        run: rm -f /tmp/releases_pages.json /tmp/releases.json /tmp/tags.txt /tmp/changed_files.txt
+
+  validate-scripts:
+    name: Validate CI scripts & workflows
+    needs: classify
+    if: needs.classify.outputs.has_script_changes == 'true' || needs.classify.outputs.action_hint == 'validate-only'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Run script & policy unit tests
+        run: |
+          node --test \
+            MatchVerse/scripts/release-check.test.mjs \
+            MatchVerse/scripts/classify-changes.test.mjs \
+            MatchVerse/scripts/release-meta.test.mjs \
+            MatchVerse/scripts/ota-policy.test.mjs
+      - name: Validate workflow YAML syntax
+        run: |
+          python3 -c "
+          import glob, sys
+          try:
+              import yaml
+          except ImportError:
+              print('PyYAML unavailable; skipping YAML parse check')
+              sys.exit(0)
+          for f in sorted(glob.glob('.github/workflows/*.yml')):
+              with open(f, 'r', encoding='utf-8') as fh:
+                  yaml.safe_load(fh)
+              print('YAML OK:', f)
+          "
+
+  validate-and-deploy-ota:
+    name: Validate mobile app & publish OTA (or route to draft APK)
+    needs: classify
+    if: needs.classify.outputs.action_hint == 'ota-candidate' || needs.classify.outputs.action_hint == 'apk-draft'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MatchVerse
+    outputs:
+      final_action: ${{ steps.route.outputs.action }}
+      runtime_version: ${{ steps.fp.outputs.runtime_version }}
+      build_apk_draft: ${{ steps.outcome.outputs.build_apk_draft }}
+      ota_status: ${{ steps.outcome.outputs.ota_status }}
+      ota_group_id: ${{ steps.outcome.outputs.ota_group_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - name: Install mobile dependencies
+        run: npm ci
+
+      - name: Validate public config & materialize temporary Firebase client config
+        env:
+          SUPA_PUB_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPA_PUB_KEY:-}" ]; then
+            echo "::error::Missing secret EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+            exit 1
+          fi
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing secret GOOGLE_SERVICES_JSON_BASE64 (required to match EAS runtime fingerprint)"
+            exit 1
+          fi
+          node -e "
+            const k = process.env.SUPA_PUB_KEY || '';
+            if (/^sb_secret_/i.test(k)) { console.error('ERROR: Refusing Supabase secret key in EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY'); process.exit(1); }
+            const parts = k.split('.');
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                if (payload.role && payload.role !== 'anon') {
+                  console.error('ERROR: Expected anon/publishable JWT role, got: ' + payload.role);
+                  process.exit(1);
+                }
+              } catch {}
+            }
+            console.log('Verified EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY is not a service-role key (value hidden).');
+          "
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const s = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            if (s.private_key || s.type === 'service_account') { console.error('ERROR: Refusing service account JSON'); process.exit(1); }
+            if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
+            console.log('Validated Firebase Android client config (contents hidden).');
+          "
+
+      - name: Verify Expo Updates & production channel config
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/verify-release-env.mjs
+          node -e "
+            const fs = require('fs');
+            const app = JSON.parse(fs.readFileSync('app.json', 'utf8')).expo;
+            const eas = JSON.parse(fs.readFileSync('eas.json', 'utf8'));
+            const expectedId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
+            if (app.runtimeVersion?.policy !== 'fingerprint') throw Error('Expected runtimeVersion.policy === fingerprint');
+            if (app.updates?.url !== 'https://u.expo.dev/' + expectedId) throw Error('Unexpected updates.url: ' + app.updates?.url);
+            if (app.extra?.eas?.projectId !== expectedId) throw Error('Unexpected extra.eas.projectId');
+            if (app.android?.package !== 'ai.matchverse.careers') throw Error('Unexpected android.package');
+            if (eas.build?.production?.channel !== 'production') throw Error('Expected eas.json production channel');
+            console.log('Verified Expo Updates URL, fingerprint policy, package ID, and production channel.');
+          "
+
+      - name: Typecheck & unit tests
+        run: |
+          set -euo pipefail
+          npx tsc --noEmit
+          node --test \
+            scripts/release-check.test.mjs \
+            scripts/classify-changes.test.mjs \
+            scripts/release-meta.test.mjs \
+            scripts/ota-policy.test.mjs
+
+      - name: Advisory ESLint check (non-blocking for pre-existing debt)
+        continue-on-error: true
+        run: |
+          if ! npm run lint; then
+            echo "::warning::ESLint reported issues (see log). New CI/OTA files should remain clean."
+          fi
+
+      - name: Compute Android runtime fingerprint
+        id: fp
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          HASH=$(node -e "
+            const fp = require('@expo/fingerprint');
+            fp.createFingerprintAsync(process.cwd(), { platforms: ['android'] })
+              .then((r) => { console.log(r.hash); })
+              .catch((e) => { console.error(e); process.exit(1); });
+          ")
+          if ! [[ "$HASH" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "::error::Invalid computed runtimeVersion fingerprint: $HASH"
+            exit 1
+          fi
+          echo "runtime_version=$HASH" >> "$GITHUB_OUTPUT"
+          echo "Computed Android runtimeVersion=$HASH"
+
+      - name: Verify runtime compatibility & decide OTA vs draft APK
+        id: route
+        env:
+          ACTION_HINT: ${{ needs.classify.outputs.action_hint }}
+          FORCE_NATIVE_REASONS: ${{ needs.classify.outputs.force_native_reasons }}
+          COMPUTED_FP: ${{ steps.fp.outputs.runtime_version }}
+          ACTIVE_RV: ${{ needs.classify.outputs.active_runtime_version }}
+          FORCE_MODE: ${{ needs.classify.outputs.force_mode }}
+        run: |
+          set -euo pipefail
+          node scripts/classify-changes.mjs \
+            --mode decide \
+            --action-hint "$ACTION_HINT" \
+            --force-native-reasons "$FORCE_NATIVE_REASONS" \
+            --computed-fingerprint "$COMPUTED_FP" \
+            --active-runtime-version "$ACTIVE_RV" \
+            --force-mode "$FORCE_MODE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Check duplicate OTA publication on production branch
+        id: dup
+        if: steps.route.outputs.action == 'ota'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          SHA12: ${{ needs.classify.outputs.sha12 }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EXPO_TOKEN:-}" ]; then
+            echo "::error::Missing secret EXPO_TOKEN required for Expo EAS Update"
+            exit 1
+          fi
+          if npx --yes eas-cli@latest update:list --branch production --platform android --limit 20 --json --non-interactive > /tmp/ota_list.json 2>/tmp/ota_list.err; then
+            node scripts/release-meta.mjs check-ota-duplicate \
+              --list-file /tmp/ota_list.json \
+              --sha12 "$SHA12" \
+              --runtime-version "$RUNTIME_VERSION" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Could not query eas update:list for duplicate check; proceeding with publish."
+            cat /tmp/ota_list.err || true
+            echo "is_duplicate=false" >> "$GITHUB_OUTPUT"
+            echo "check_status=unavailable" >> "$GITHUB_OUTPUT"
+            echo "matched_group_id=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Android production bundle (expo export)
+        if: steps.route.outputs.action == 'ota' && steps.dup.outputs.is_duplicate != 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          rm -rf .expo-export-validate
+          npx expo export --platform android --output-dir .expo-export-validate --non-interactive
+          test -f .expo-export-validate/metadata.json || { echo "::error::expo export did not produce metadata.json"; exit 1; }
+          echo "Android bundle export validation succeeded."
+
+      - name: Publish compatible OTA update to production branch
+        id: publish
+        if: steps.route.outputs.action == 'ota' && steps.dup.outputs.is_duplicate != 'true'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          COMMIT_SUBJECT: ${{ needs.classify.outputs.commit_subject }}
+          SHA12: ${{ needs.classify.outputs.sha12 }}
+        run: |
+          set -euo pipefail
+          OTA_MESSAGE="${COMMIT_SUBJECT} [sha:${SHA12}]"
+          npx --yes eas-cli@latest update \
+            --platform android \
+            --branch production \
+            --environment production \
+            --skip-bundler \
+            --input-dir .expo-export-validate \
+            --message "$OTA_MESSAGE" \
+            --json \
+            --non-interactive > /tmp/ota_publish.json
+          node -e "
+            const fs = require('fs');
+            const text = fs.readFileSync('/tmp/ota_publish.json', 'utf8');
+            let groupId = '';
+            let updateId = '';
+            let rv = '';
+            try {
+              const raw = JSON.parse(text);
+              const item = Array.isArray(raw) ? raw[0] : raw;
+              groupId = String(item?.group || item?.groupId || '');
+              updateId = String(item?.id || '');
+              rv = String(item?.runtimeVersion || '');
+            } catch {
+              const gm = text.match(/\"group\"\s*:\s*\"([a-f0-9-]{36})\"/i);
+              const im = text.match(/\"id\"\s*:\s*\"([a-f0-9-]{36})\"/i);
+              if (gm) groupId = gm[1];
+              if (im) updateId = im[1];
+              console.warn('Could not strictly parse eas update --json output; extracted IDs best-effort.');
+            }
+            console.log('Published OTA:', JSON.stringify({ groupId, updateId, runtimeVersion: rv }));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'group_id=' + groupId + '\nupdate_id=' + updateId + '\n');
+          "
+
+      - name: Record deployment outcome & write logs
+        id: outcome
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          FINAL_ACTION: ${{ steps.route.outputs.action }}
+          ROUTE_REASONS: ${{ steps.route.outputs.reasons }}
+          IS_DUP_OTA: ${{ steps.dup.outputs.is_duplicate }}
+          MATCHED_GROUP: ${{ steps.dup.outputs.matched_group_id }}
+          PUBLISHED_GROUP: ${{ steps.publish.outputs.group_id }}
+          PUBLISHED_UPDATE: ${{ steps.publish.outputs.update_id }}
+          DUP_DRAFT_TAG: ${{ needs.classify.outputs.duplicate_draft_tag }}
+          DUP_DRAFT_URL: ${{ needs.classify.outputs.duplicate_draft_url }}
+          FORCE_MODE: ${{ needs.classify.outputs.force_mode }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          ACTIVE_RV: ${{ needs.classify.outputs.active_runtime_version }}
+          SHA12: ${{ needs.classify.outputs.sha12 }}
+        run: |
+          set -euo pipefail
+          BUILD_DRAFT="false"
+          OTA_STATUS="failed-before-deploy"
+          GROUP_ID=""
+
+          if [ "${JOB_STATUS:-}" = "success" ]; then
+            if [ "${FINAL_ACTION:-}" = "ota" ]; then
+              if [ "${IS_DUP_OTA:-false}" = "true" ]; then
+                OTA_STATUS="duplicate-skipped"
+                GROUP_ID="${MATCHED_GROUP:-}"
+              else
+                OTA_STATUS="published"
+                GROUP_ID="${PUBLISHED_GROUP:-}"
+              fi
+            elif [ "${FINAL_ACTION:-}" = "apk-draft" ]; then
+              if [ -n "${DUP_DRAFT_TAG:-}" ] && [ "${FORCE_MODE:-auto}" != "apk-draft" ]; then
+                BUILD_DRAFT="false"
+                OTA_STATUS="draft-apk-duplicate-skipped"
+              else
+                BUILD_DRAFT="true"
+                OTA_STATUS="routed-to-draft-apk"
+              fi
+            else
+              OTA_STATUS="skipped"
+            fi
+          fi
+
+          export BUILD_DRAFT OTA_STATUS GROUP_ID
+
+          echo "build_apk_draft=$BUILD_DRAFT" >> "$GITHUB_OUTPUT"
+          echo "ota_status=$OTA_STATUS" >> "$GITHUB_OUTPUT"
+          echo "ota_group_id=$GROUP_ID" >> "$GITHUB_OUTPUT"
+
+          mkdir -p /tmp/deploy-log
+          node -e "
+            const fs = require('fs');
+            fs.writeFileSync('/tmp/deploy-log/deploy-summary.json', JSON.stringify({
+              timestamp: new Date().toISOString(),
+              repository: process.env.GITHUB_REPOSITORY,
+              runId: process.env.GITHUB_RUN_ID,
+              jobStatus: process.env.JOB_STATUS || null,
+              sha12: process.env.SHA12,
+              finalAction: process.env.FINAL_ACTION || null,
+              otaStatus: process.env.OTA_STATUS,
+              groupId: process.env.GROUP_ID || null,
+              updateId: process.env.PUBLISHED_UPDATE || null,
+              runtimeVersion: process.env.RUNTIME_VERSION || null,
+              activeRuntimeVersion: process.env.ACTIVE_RV || null,
+              buildApkDraft: process.env.BUILD_DRAFT === 'true',
+              pushNotificationsSent: false,
+              reasons: process.env.ROUTE_REASONS || null,
+            }, null, 2));
+          "
+
+          {
+            echo "## Mobile Validation & OTA Deployment Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Job Status | \`${JOB_STATUS:-unknown}\` |"
+            echo "| Final Route | \`${FINAL_ACTION:-none}\` |"
+            echo "| Status | \`${OTA_STATUS}\` |"
+            echo "| Commit | \`${SHA12}\` |"
+            echo "| Active Production Runtime | \`${ACTIVE_RV:-unknown}\` |"
+            echo "| Computed Android Runtime | \`${RUNTIME_VERSION:-unknown}\` |"
+            echo "| Reasons | ${ROUTE_REASONS:-See step logs above} |"
+            echo "| Push Notifications Sent | \`false\` (automatic pushes disabled) |"
+            if [ -n "$GROUP_ID" ]; then
+              echo "| EAS Update Group ID | \`${GROUP_ID}\` |"
+            fi
+            if [ -n "${PUBLISHED_UPDATE:-}" ]; then
+              echo "| EAS Update ID | \`${PUBLISHED_UPDATE}\` |"
+            fi
+            if [ "$OTA_STATUS" = "published" ]; then
+              echo ""
+              echo "> To roll back this OTA update, run **MatchVerse Auto CI/CD & OTA** manually with \`mode=rollback-ota\` and \`target_group_id=<previous-group-uuid>\` (or \`embedded\`)."
+            elif [ "$OTA_STATUS" = "draft-apk-duplicate-skipped" ]; then
+              echo ""
+              echo "> Draft APK \`${DUP_DRAFT_TAG}\` already exists for commit \`${SHA12}\` (${DUP_DRAFT_URL}). Skipping duplicate build."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment log artifact (sanitized, no secrets)
+        if: always() && steps.outcome.outputs.ota_status != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: matchverse-ota-log-${{ needs.classify.outputs.sha12 }}-${{ github.run_id }}
+          path: /tmp/deploy-log/deploy-summary.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Clean up temporary files
+        if: always()
+        run: rm -rf google-services.json .expo-export-validate /tmp/ota_list.json /tmp/ota_list.err /tmp/ota_publish.json /tmp/deploy-log
+
+  build-draft-apk:
+    name: Build signed draft APK (no activation, no push)
+    needs: [classify, validate-and-deploy-ota]
+    if: needs.validate-and-deploy-ota.outputs.build_apk_draft == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        working-directory: MatchVerse
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=1g -Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Verify preinstalled Android SDK & install required packages
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Preinstalled Android SDK not found at $SDK_ROOT"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+          PLAT_37=""
+          if [ -d "$SDK_ROOT/platforms/android-37" ] || [ -d "$SDK_ROOT/platforms/android-37.0" ]; then
+            ls -d "$SDK_ROOT/platforms/android-37"*
+          else
+            PLAT_37=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | sort -V | tail -n 1 || true)
+            if [ -z "$PLAT_37" ]; then
+              echo "::error::Could not find Android 37 platform package in sdkmanager --list"
+              exit 1
+            fi
+          fi
+
+          PKGS=("platform-tools" "build-tools;37.0.0" "platforms;android-36" "ndk;27.1.12297006")
+          if [ -n "$PLAT_37" ]; then PKGS+=("$PLAT_37"); fi
+          "$SDKMANAGER" --install "${PKGS[@]}"
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('MatchVerse/package-lock.json') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Validate secrets & allocate monotonic draft versionCode
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FULL_SHA: ${{ github.sha }}
+          SUPA_PUB_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          for name in SUPA_PUB_KEY KEYSTORE_B64 KEYSTORE_PW KEY_ALIAS KEY_PW GS_B64 CERT_SHA256; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub Actions secret for native APK build ($name)"
+              exit 1
+            fi
+          done
+          node -e "
+            const k = process.env.SUPA_PUB_KEY || '';
+            if (/^sb_secret_/i.test(k)) { console.error('ERROR: Refusing Supabase secret key'); process.exit(1); }
+            const parts = k.split('.');
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                if (payload.role && payload.role !== 'anon') { console.error('ERROR: Expected anon role'); process.exit(1); }
+              } catch {}
+            }
+          "
+
+          if ! gh api --paginate --slurp "repos/$REPO/releases?per_page=100" > /tmp/releases_pages.json; then
+            echo "::error::Cannot read GitHub releases to guarantee monotonic versionCode"
+            exit 1
+          fi
+          node -e "
+            const fs = require('fs');
+            const pages = JSON.parse(fs.readFileSync('/tmp/releases_pages.json', 'utf8'));
+            fs.writeFileSync('/tmp/releases.json', JSON.stringify(Array.isArray(pages) ? pages.flat() : []));
+          "
+          git fetch --tags --quiet 2>/dev/null || true
+          git tag -l > /tmp/tags.txt || : > /tmp/tags.txt
+          RELEASE_WF_RUN_NUM=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?per_page=1" --jq '.workflow_runs[0].run_number // 0' 2>/dev/null || echo "0")
+          if ! [[ "$RELEASE_WF_RUN_NUM" =~ ^[0-9]+$ ]]; then RELEASE_WF_RUN_NUM=0; fi
+
+          node scripts/release-meta.mjs resolve-version \
+            --releases-file /tmp/releases.json \
+            --tags-file /tmp/tags.txt \
+            --release-wf-run-number "$RELEASE_WF_RUN_NUM" \
+            --floor-code 38 \
+            --sha "$FULL_SHA" \
+            --github-output "$GITHUB_OUTPUT"
+
+          NEXT_CODE=$(grep '^next_version_code=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2)
+          PREV_MAX=$(grep '^max_existing_code=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2)
+          if [ "$NEXT_CODE" -le "$PREV_MAX" ] || [ "$NEXT_CODE" -le 38 ]; then
+            echo "::error::Allocated versionCode ($NEXT_CODE) must exceed max existing ($PREV_MAX)"
+            exit 1
+          fi
+          echo "version_name_target=1.0.$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "draft_tag=apk-draft-$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "Allocated monotonic draft versionCode=$NEXT_CODE (prev_max=$PREV_MAX)"
+
+      - name: Materialize Firebase Android client config (temporary)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const s = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            if (s.private_key || s.type === 'service_account') { console.error('ERROR: Refusing service account JSON'); process.exit(1); }
+            if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
+          "
+
+      - name: Compute runtime fingerprint dynamically
+        id: fp
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          HASH=$(node -e "
+            const fp = require('@expo/fingerprint');
+            fp.createFingerprintAsync(process.cwd(), { platforms: ['android'] })
+              .then((r) => { console.log(r.hash); })
+              .catch((e) => { console.error(e); process.exit(1); });
+          ")
+          if ! [[ "$HASH" =~ ^[a-f0-9]{40}$ ]]; then echo "::error::Invalid runtime fingerprint"; exit 1; fi
+          echo "runtime_version=$HASH" >> "$GITHUB_OUTPUT"
+
+      - name: Run Expo prebuild (android)
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+        run: npx expo prebuild --platform android --no-install --non-interactive
+
+      - name: Configure Expo Updates manifest & release signing
+        env:
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          VERSION_CODE: ${{ steps.meta.outputs.next_version_code }}
+          VERSION_NAME_TARGET: ${{ steps.meta.outputs.version_name_target }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KS_PATH="$RUNNER_TEMP/matchverse-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS_PATH"
+          if [ ! -s "$KS_PATH" ]; then echo "::error::Decoded keystore file is empty"; exit 1; fi
+
+          node << 'EOF'
+          const fs = require('fs');
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          let m = fs.readFileSync(manifestPath, 'utf8');
+          const ensureMeta = (name, value) => {
+            const esc = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+            const re = new RegExp('<meta-data[^>]*android:name="' + name.replace(/\./g, '\\.') + '"[^>]*/>');
+            const tag = '<meta-data android:name="' + name + '" android:value="' + esc + '"/>';
+            if (re.test(m)) m = m.replace(re, tag);
+            else m = m.replace('</application>', '    ' + tag + '\n  </application>');
+          };
+          ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
+          ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', process.env.RUNTIME_VERSION);
+          ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', JSON.stringify({ 'expo-channel-name': 'production' }));
+          fs.writeFileSync(manifestPath, m);
+
+          const gradlePath = 'android/app/build.gradle';
+          let g = fs.readFileSync(gradlePath, 'utf8');
+          if (!/versionCode\s+\d+/.test(g)) { console.error('versionCode anchor missing'); process.exit(1); }
+          g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.VERSION_CODE);
+          if (!/versionName\s+"[^"]*"/.test(g)) { console.error('versionName anchor missing'); process.exit(1); }
+          g = g.replace(/versionName\s+"[^"]*"/, 'versionName "' + process.env.VERSION_NAME_TARGET + '"');
+
+          const signingBlock = [
+            '        release {',
+            '            storeFile file(System.getenv("MV_KEYSTORE_PATH"))',
+            '            storePassword System.getenv("MV_KEYSTORE_PASSWORD")',
+            '            keyAlias System.getenv("MV_KEY_ALIAS")',
+            '            keyPassword System.getenv("MV_KEY_PASSWORD")',
+            '        }',
+          ].join('\n');
+
+          if (!/signingConfigs\s*\{/.test(g)) { console.error('signingConfigs block missing'); process.exit(1); }
+          g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
+
+          const btIdx = g.indexOf('buildTypes');
+          if (btIdx === -1) { console.error('buildTypes block missing'); process.exit(1); }
+          const head = g.slice(0, btIdx);
+          const tail = g.slice(btIdx);
+          const relMatch = tail.match(/\brelease\s*\{/);
+          if (!relMatch) { console.error('buildTypes.release block missing'); process.exit(1); }
+          const relStart = relMatch.index;
+          const btHead = tail.slice(0, relStart);
+          let relTail = tail.slice(relStart);
+          if (/signingConfig\s+signingConfigs\.debug/.test(relTail)) {
+            relTail = relTail.replace(/signingConfig\s+signingConfigs\.debug/, 'signingConfig signingConfigs.release');
+          } else if (!/signingConfig\s+signingConfigs\.release/.test(relTail)) {
+            relTail = relTail.replace(/\brelease\s*\{/, 'release {\n            signingConfig signingConfigs.release');
+          }
+          if (!/signingConfig\s+signingConfigs\.release/.test(relTail)) {
+            console.error('Failed to wire signingConfigs.release');
+            process.exit(1);
+          }
+          g = head + btHead + relTail;
+          fs.writeFileSync(gradlePath, g);
+          EOF
+
+      - name: Compile signed release APK with Gradle
+        working-directory: MatchVerse/android
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          MV_KEYSTORE_PATH: ${{ runner.temp }}/matchverse-release.jks
+          MV_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          MV_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          MV_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPO_UPDATES_FINGERPRINT_OVERRIDE: ${{ steps.fp.outputs.runtime_version }}
+        run: ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --no-daemon --stacktrace
+
+      - name: Verify package ID, ABI, versionCode, Updates manifest, signing cert & SHA-256
+        id: verify
+        env:
+          EXPECTED_CODE: ${{ steps.meta.outputs.next_version_code }}
+          EXPECTED_VERSION_NAME: ${{ steps.meta.outputs.version_name_target }}
+          PREV_MAX: ${{ steps.meta.outputs.max_existing_code }}
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+        run: |
+          set -euo pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk MatchVerse-arm64.apk
+
+          APK_BYTES=$(stat -c%s MatchVerse-arm64.apk)
+          echo "APK size: $APK_BYTES bytes"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging MatchVerse-arm64.apk)
+          echo "$BADGING" | grep -E "^package:|^native-code:"
+          echo "$BADGING" | grep -q "name='ai.matchverse.careers'" || { echo "::error::Package ID mismatch"; exit 1; }
+          NATIVE_LINE=$(echo "$BADGING" | grep -E "^native-code:" || true)
+          echo "$NATIVE_LINE" | grep -q "'arm64-v8a'" || { echo "::error::Missing arm64-v8a ABI"; exit 1; }
+          for bad_abi in armeabi-v7a x86 x86_64; do
+            if echo "$NATIVE_LINE" | grep -q "'$bad_abi'"; then
+              echo "::error::Unexpected ABI in ARM64-only APK: $bad_abi"
+              exit 1
+            fi
+          done
+
+          VERSION_CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n 1)
+          VERSION_NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          if [ "$VERSION_CODE" != "$EXPECTED_CODE" ]; then echo "::error::versionCode mismatch"; exit 1; fi
+          if [ "$VERSION_NAME" != "$EXPECTED_VERSION_NAME" ]; then echo "::error::versionName mismatch"; exit 1; fi
+          if [ "$VERSION_CODE" -le "$PREV_MAX" ]; then echo "::error::versionCode must exceed previous max"; exit 1; fi
+
+          XMLTREE=$("$BUILD_TOOLS/aapt2" dump xmltree MatchVerse-arm64.apk --file AndroidManifest.xml)
+          echo "$XMLTREE" | grep -q "https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa" || { echo "::error::Missing EXPO_UPDATE_URL"; exit 1; }
+          echo "$XMLTREE" | grep -q "$RUNTIME_VERSION" || { echo "::error::Missing EXPO_RUNTIME_VERSION"; exit 1; }
+          echo "$XMLTREE" | grep -q "expo-channel-name" || { echo "::error::Missing UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY"; exit 1; }
+          echo "$XMLTREE" | grep -q "production" || { echo "::error::Missing production channel"; exit 1; }
+
+          "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
+          ACTUAL_CERT=$(grep -i "SHA-256 digest:" certs.txt | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          DEBUG_CERT="fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+          if [ -z "$ACTUAL_CERT" ] || [ "$ACTUAL_CERT" = "$DEBUG_CERT" ]; then echo "::error::Invalid/debug signing certificate"; exit 1; fi
+          NORM_EXPECTED=$(echo "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+          if [ "$ACTUAL_CERT" != "$NORM_EXPECTED" ]; then echo "::error::Signing cert mismatch"; exit 1; fi
+
+          SHA256=$(sha256sum MatchVerse-arm64.apk | awk '{print $1}')
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$APK_BYTES" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$ACTUAL_CERT" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub DRAFT release & register disabled draft in mv_releases
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FULL_SHA: ${{ github.sha }}
+          SHA12: ${{ needs.classify.outputs.sha12 }}
+          COMMIT_SUBJECT: ${{ needs.classify.outputs.commit_subject }}
+          TAG: ${{ steps.meta.outputs.draft_tag }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          APK_BYTES: ${{ steps.verify.outputs.size_bytes }}
+          ACTUAL_CERT: ${{ steps.verify.outputs.cert_sha256 }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          IMMUTABLE_URL="https://github.com/$REPO/releases/download/$TAG/MatchVerse-arm64.apk"
+          DRAFT_NOTES="${COMMIT_SUBJECT} [DRAFT - review and publish on GitHub before activating in Admin; no push notifications sent]"
+          BODY="${DRAFT_NOTES}"$'\n\n'"commit: \`${FULL_SHA}\`"$'\n'"versionCode: ${VERSION_CODE}"$'\n'"runtimeVersion: \`${RUNTIME_VERSION}\`"$'\n'"SHA-256: \`${SHA256}\`"$'\n'"Cert SHA-256: \`${ACTUAL_CERT}\`"$'\n\n'"**Status:** Draft only (not activated, no push notifications sent)."
+
+          DRAFT_URL=$(gh release create "$TAG" MatchVerse-arm64.apk \
+            --draft \
+            --title "MatchVerse Draft v${VERSION_NAME} (build ${VERSION_CODE})" \
+            --notes "$BODY")
+          echo "Created GitHub draft release: $DRAFT_URL"
+          echo "draft_url=$DRAFT_URL" >> "$GITHUB_OUTPUT"
+
+          BACKEND_STATUS="skipped-missing-secrets"
+          if [ -n "${ADMIN_API_URL:-}" ] && [ -n "${ADMIN_TOKEN:-}" ]; then
+            MIN_CODE=15
+            if [ "$MIN_CODE" -gt "$VERSION_CODE" ]; then MIN_CODE="$VERSION_CODE"; fi
+            PAYLOAD=$(node -e "console.log(JSON.stringify({version:process.argv[1],code:Number(process.argv[2]),minimum:Number(process.argv[3]),url:process.argv[4],sha256:process.argv[5],notes:process.argv[6],sizeBytes:Number(process.argv[7]),runtimeVersion:process.argv[8],certSha256:process.argv[9]}))" \
+              "$VERSION_NAME" "$VERSION_CODE" "$MIN_CODE" "$IMMUTABLE_URL" "$SHA256" "$DRAFT_NOTES" "$APK_BYTES" "$RUNTIME_VERSION" "$ACTUAL_CERT")
+            OK=0
+            for attempt in 1 2 3 4; do
+              HTTP_CODE=$(curl -sS -o /tmp/rel_resp.txt -w "%{http_code}" \
+                -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases" \
+                -H "Authorization: Bearer $ADMIN_TOKEN" \
+                -H "Content-Type: application/json" \
+                -d "$PAYLOAD" || echo "000")
+              echo "Draft registration attempt $attempt HTTP status: $HTTP_CODE"
+              if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "201" ]; then
+                OK=1
+                BACKEND_STATUS="registered-draft-disabled"
+                break
+              fi
+              if [ "$HTTP_CODE" = "400" ] || [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ] || [ "$HTTP_CODE" = "409" ]; then
+                BACKEND_STATUS="failed-http-$HTTP_CODE"
+                break
+              fi
+              sleep $((attempt * 5))
+            done
+            cat /tmp/rel_resp.txt || true
+            if [ "$OK" != "1" ]; then
+              echo "::error::GitHub draft APK created at $DRAFT_URL, but backend draft registration failed ($BACKEND_STATUS). Register later using release.yml mode=register-existing activate=false."
+              echo "backend_status=$BACKEND_STATUS" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          else
+            echo "::warning::MATCHVERSE_API_URL or ADMIN_RELEASE_TOKEN missing; GitHub draft APK saved at $DRAFT_URL without backend draft registration."
+          fi
+          export DRAFT_URL BACKEND_STATUS
+          echo "backend_status=$BACKEND_STATUS" >> "$GITHUB_OUTPUT"
+
+          mkdir -p /tmp/deploy-log
+          node -e "
+            const fs = require('fs');
+            fs.writeFileSync('/tmp/deploy-log/draft-apk-summary.json', JSON.stringify({
+              timestamp: new Date().toISOString(),
+              runId: process.env.GITHUB_RUN_ID,
+              sha12: process.env.SHA12,
+              tag: process.env.TAG,
+              versionName: process.env.VERSION_NAME,
+              versionCode: Number(process.env.VERSION_CODE),
+              runtimeVersion: process.env.RUNTIME_VERSION,
+              sha256: process.env.SHA256,
+              certSha256: process.env.ACTUAL_CERT,
+              sizeBytes: Number(process.env.APK_BYTES),
+              draftUrl: process.env.DRAFT_URL,
+              backendStatus: process.env.BACKEND_STATUS,
+              activated: false,
+              pushNotificationsSent: false,
+            }, null, 2));
+          "
+
+          {
+            echo "## Signed Draft APK Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Draft Tag | \`${TAG}\` |"
+            echo "| Version | \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`) |"
+            echo "| Runtime Version | \`${RUNTIME_VERSION}\` |"
+            echo "| SHA-256 | \`${SHA256}\` |"
+            echo "| Signing Cert SHA-256 | \`${ACTUAL_CERT}\` |"
+            echo "| Size | \`${APK_BYTES}\` bytes |"
+            echo "| Backend mv_releases | \`${BACKEND_STATUS}\` |"
+            echo "| Activated | \`false\` (draft only) |"
+            echo "| Push Notifications Sent | \`false\` |"
+            echo "| GitHub Draft Release | ${DRAFT_URL} |"
+            echo ""
+            echo "> This APK was built automatically due to native changes, verified against the production keystore, and saved as a **draft**. Publish the GitHub draft release and activate it in MatchVerse Admin when ready."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload draft APK log artifact (sanitized, no secrets)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: matchverse-draft-apk-log-${{ needs.classify.outputs.sha12 }}-${{ github.run_id }}
+          path: /tmp/deploy-log/draft-apk-summary.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Clean up temporary secrets & build artifacts
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf google-services.json certs.txt MatchVerse-arm64.apk /tmp/rel_resp.txt /tmp/releases_pages.json /tmp/releases.json /tmp/tags.txt
+          rm -rf /tmp/deploy-log
+          rm -f "$RUNNER_TEMP/matchverse-release.jks"
+
+  rollback-ota:
+    name: Roll back production OTA update
+    needs: classify
+    if: needs.classify.outputs.action_hint == 'rollback-ota'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: MatchVerse
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - run: npm ci
+      - name: Materialize temporary Firebase client config
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${EXPO_TOKEN:-}" ] || [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::Missing EXPO_TOKEN or GOOGLE_SERVICES_JSON_BASE64"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+      - name: Execute non-interactive OTA rollback on production branch
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          TARGET_GROUP: ${{ github.event.inputs.target_group_id }}
+          ROLLBACK_MSG: ${{ github.event.inputs.message }}
+          ACTIVE_RV: ${{ needs.classify.outputs.active_runtime_version }}
+        run: |
+          set -euo pipefail
+          TARGET="${TARGET_GROUP:-}"
+          MSG="${ROLLBACK_MSG:-Manual OTA rollback}"
+          if [ -z "$TARGET" ]; then
+            echo "::error::target_group_id is required ('embedded' or a valid EAS update group UUID)."
+            exit 1
+          fi
+          if [ "$TARGET" = "embedded" ]; then
+            if ! [[ "${ACTIVE_RV:-}" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "::error::Active production runtimeVersion could not be resolved for embedded rollback."
+              exit 1
+            fi
+            npx --yes eas-cli@latest update:roll-back-to-embedded \
+              --branch production \
+              --platform android \
+              --runtime-version "$ACTIVE_RV" \
+              --message "$MSG" \
+              --force-end-active-rollout \
+              --json \
+              --non-interactive > /tmp/rollback.json
+          else
+            if ! [[ "$TARGET" =~ ^[a-f0-9A-F]{8}-([a-f0-9A-F]{4}-){3}[a-f0-9A-F]{12}$ ]]; then
+              echo "::error::Invalid target_group_id UUID: $TARGET"
+              exit 1
+            fi
+            npx --yes eas-cli@latest update:republish \
+              --group "$TARGET" \
+              --destination-branch production \
+              --platform android \
+              --message "$MSG" \
+              --json \
+              --non-interactive > /tmp/rollback.json
+          fi
+          cat /tmp/rollback.json
+          mkdir -p /tmp/deploy-log
+          cp /tmp/rollback.json /tmp/deploy-log/rollback-summary.json
+          {
+            echo "## OTA Rollback Completed"
+            echo ""
+            echo "- Target: \`${TARGET}\`"
+            echo "- Branch: \`production\` (\`android\`)"
+            echo "- Active Runtime: \`${ACTIVE_RV:-unknown}\`"
+            echo "- Message: ${MSG}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload rollback log artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: matchverse-ota-rollback-${{ github.run_id }}
+          path: /tmp/deploy-log/rollback-summary.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Clean up temporary files
+        if: always()
+        run: rm -rf google-services.json /tmp/rollback.json /tmp/deploy-log
+
+  disable-apk:
+    name: Disable APK release in backend
+    needs: classify
+    if: needs.classify.outputs.action_hint == 'disable-apk'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call backend emergency rollback endpoint
+        env:
+          TARGET_CODE: ${{ github.event.inputs.target_version_code }}
+          ADMIN_API_URL: ${{ secrets.MATCHVERSE_API_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "${TARGET_CODE:-}" =~ ^[0-9]+$ ]] || [ "$TARGET_CODE" -le 0 ]; then
+            echo "::error::Valid positive integer target_version_code is required."
+            exit 1
+          fi
+          if [ -z "${ADMIN_API_URL:-}" ] || [ -z "${ADMIN_TOKEN:-}" ]; then
+            echo "::error::Missing MATCHVERSE_API_URL or ADMIN_RELEASE_TOKEN."
+            exit 1
+          fi
+          HTTP_CODE=$(curl -sS -o /tmp/disable_resp.txt -w "%{http_code}" \
+            -X POST "${ADMIN_API_URL%/}/api/v1/admin/releases/${TARGET_CODE}/disable" \
+            -H "Authorization: Bearer $ADMIN_TOKEN" || echo "000")
+          echo "Disable HTTP status: $HTTP_CODE"
+          cat /tmp/disable_resp.txt || true
+          echo ""
+          if [ "$HTTP_CODE" != "200" ]; then exit 1; fi
+          {
+            echo "## APK Rollback (Disabled)"
+            echo ""
+            echo "- Disabled versionCode: \`${TARGET_CODE}\`"
+            echo "- Backend HTTP status: \`${HTTP_CODE}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up temp files
+        if: always()
+        run: rm -f /tmp/disable_resp.txt
