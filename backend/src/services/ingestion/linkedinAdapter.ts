@@ -170,6 +170,30 @@ export async function extractLinkedInCardsFromPage(
 }
 
 /**
+ * Extracts a numeric LinkedIn job ID from a URN (`urn:li:jobPosting:1234567890`)
+ * or a job posting URL (`/jobs/view/software-engineer-1234567890` or `?currentJobId=1234567890`).
+ */
+export function extractLinkedInJobId(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const urnMatch = /urn:li:jobPosting:(\d{6,15})/i.exec(trimmed);
+  if (urnMatch) return urnMatch[1];
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.toLowerCase();
+    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
+      const pathMatch = /\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{6,15})\/?$/i.exec(u.pathname);
+      if (pathMatch) return pathMatch[1];
+      const qId = u.searchParams.get('currentJobId');
+      if (qId && /^\d{6,15}$/.test(qId)) return qId;
+    }
+  } catch {
+    // not a URL
+  }
+  return null;
+}
+
+/**
  * Pure parser & normalizer for LinkedIn search cards (used by both the live
  * browser runner and deterministic unit/extraction tests).
  */
@@ -200,7 +224,10 @@ export function parseLinkedInJobCards(cards: LinkedInCardInput[], nowMs = Date.n
       continue;
     }
     const location = String(c.location ?? 'India').trim() || 'India';
-    const externalId = String(c.externalId ?? `${normalizedCompany}::${title.toLowerCase()}::${location.toLowerCase()}`).trim();
+    const jobId = extractLinkedInJobId(c.externalId) ?? extractLinkedInJobId(c.href);
+    const externalId = jobId
+      ? `urn:li:jobPosting:${jobId}`
+      : String(c.externalId ?? `${normalizedCompany}::${title.toLowerCase()}::${location.toLowerCase()}`).trim();
     if (seen.has(externalId)) continue;
     seen.add(externalId);
 
@@ -211,8 +238,9 @@ export function parseLinkedInJobCards(cards: LinkedInCardInput[], nowMs = Date.n
       descriptionText: c.descriptionText ?? null,
     });
     const skills = extractSkillsFromText(`${title} ${c.descriptionText ?? ''}`);
-    const sourceUrl =
-      typeof c.href === 'string' && /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\/jobs\//i.test(c.href)
+    const sourceUrl = jobId
+      ? `https://www.linkedin.com/jobs/view/${jobId}`
+      : typeof c.href === 'string' && /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\/jobs\//i.test(c.href)
         ? c.href.split('?')[0]
         : null;
 

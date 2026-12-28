@@ -60,6 +60,7 @@ import { getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
+import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { normalizeJobApplicationUrls } from './directApply.js';
 import { resolveUniversalDestination } from './universalResolver.js';
 import { classifyVacancyFromSignals } from './activeVacancyVerifier.js';
@@ -468,7 +469,7 @@ export async function persistJobs(
   >();
   for (const job of jobs) {
     const slug = slugify(job.companyName);
-    const resolvedLogo = job.companyLogoUrl;
+    const resolvedLogo = resolveJobCompanyLogoFallback(job.companyLogoUrl, job.applyUrl);
     const existingEntry = uniqueCompanies.get(slug);
     if (!existingEntry) {
       uniqueCompanies.set(slug, {

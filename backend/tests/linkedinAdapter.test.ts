@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   checkLinkedInAuthorization,
+  extractLinkedInJobId,
   parseLinkedInJobCards,
   runLinkedInDiscovery,
 } from '../src/services/ingestion/linkedinAdapter.js';
@@ -88,4 +89,30 @@ test('rejects expired written permission date', () => {
     if (prevE === undefined) delete process.env.LINKEDIN_PERMISSION_EXPIRES_AT;
     else process.env.LINKEDIN_PERMISSION_EXPIRES_AT = prevE;
   }
+});
+
+test('extractLinkedInJobId parses URNs, canonical view URLs, slugged URLs, and query IDs', () => {
+  assert.equal(extractLinkedInJobId('urn:li:jobPosting:4123456789'), '4123456789');
+  assert.equal(
+    extractLinkedInJobId('https://www.linkedin.com/jobs/view/software-engineer-4123456789?trk=public'),
+    '4123456789',
+  );
+  assert.equal(
+    extractLinkedInJobId('https://www.linkedin.com/jobs/search/?keywords=node&currentJobId=4987654321'),
+    '4987654321',
+  );
+  assert.equal(extractLinkedInJobId('https://www.linkedin.com/jobs/search/?keywords=node'), null);
+  assert.equal(extractLinkedInJobId('https://example.com/jobs/view/4123456789'), null);
+
+  const parsed = parseLinkedInJobCards([
+    {
+      title: 'Backend Engineer',
+      companyName: 'Acme Corp',
+      location: 'Bengaluru, India',
+      href: 'https://www.linkedin.com/jobs/view/backend-engineer-4123456789?trackingId=xyz',
+    },
+  ]);
+  assert.equal(parsed.valid.length, 1);
+  assert.equal(parsed.valid[0].externalId, 'urn:li:jobPosting:4123456789');
+  assert.equal(parsed.valid[0].sourceUrl, 'https://www.linkedin.com/jobs/view/4123456789');
 });

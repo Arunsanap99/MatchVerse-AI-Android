@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { extractEmployerDomainFromUrl } from '../src/services/ingestion/companyLogos.js';
 import {
   extractVerifiedDomain,
   isRasterLogoUrl,
@@ -71,6 +72,10 @@ test('never treats shared ATS hosts or aggregators as official employer domains'
   assert.equal(isSharedNonEmployerHost('jobs.lever.co'), true);
   assert.equal(isSharedNonEmployerHost('devsunite.com'), true);
   assert.equal(isSharedNonEmployerHost('arbeitnow.fr'), true);
+  assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.nl/jobs/companies/example/role-123'), null);
+  assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.ch/jobs/companies/example/role-456'), null);
+  assert.equal(extractEmployerDomainFromUrl('https://www.arbeitnow.fr/jobs/companies/example/role-789'), null);
+  assert.equal(extractEmployerDomainFromUrl('https://careers.coinbase.com/positions/8232211'), 'coinbase.com');
   assert.equal(isRasterLogoUrl('https://devsunite.com/devsunite-logo-icon-dark-theme.png'), false);
   assert.equal(isRasterLogoUrl('https://www.google.com/s2/favicons?sz=128&domain=arbeitnow.nl'), false);
   assert.equal(isRasterLogoUrl('https://www.google.com/s2/favicons?sz=128&domain=stripe.com'), true);

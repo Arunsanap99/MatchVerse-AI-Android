@@ -5,6 +5,7 @@ import {
   classifyJobUrl,
   deriveCompanyCareersUrl,
   deriveCompanyWebsiteUrl,
+  extractDirectApplyUrlFromHtml,
   normalizeJobApplicationUrls,
   upgradeToDirectApplyEndpoint,
 } from '../src/services/ingestion/directApply.js';
@@ -89,4 +90,21 @@ test('scraped employer homepage stays separate from the application link', () =>
   assert.equal(normalize('https://acme.se/about').applyUrl, applyUrl + '/apply');
   assert.equal(normalize('https://www.linkedin.com/company/acme').companyWebsiteUrl, null);
   assert.equal(normalize('https://127.0.0.1').companyWebsiteUrl, null);
+});
+
+test('extractDirectApplyUrlFromHtml extracts employer/ATS links and blocks aggregators and policy paths', () => {
+  const escapedNext = String.raw`{\"applicationLink\":\"https:\/\/jobs.lever.co\/fampay\/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234?utm_source=agg\"}`;
+  assert.equal(
+    extractDirectApplyUrlFromHtml(escapedNext),
+    'https://jobs.lever.co/fampay/b11c81ce-fe5c-4eb6-a3e1-d268dd3a1234/apply',
+  );
+
+  const aggregatorOnly = '{"applyUrl":"https://hiredoor.in/jobs/fake-123","externalUrl":"https://www.linkedin.com/jobs/view/1234567890"}';
+  assert.equal(extractDirectApplyUrlFromHtml(aggregatorOnly), null);
+
+  const policyPath = '{"applyUrl":"https://acme.com/careers/applicant-privacy-notice"}';
+  assert.equal(extractDirectApplyUrlFromHtml(policyPath), null);
+
+  const validEmployer = '{"directApplyUrl":"https://www.coinbase.com/careers/positions/8232211"}';
+  assert.equal(extractDirectApplyUrlFromHtml(validEmployer), 'https://www.coinbase.com/careers/positions/8232211');
 });

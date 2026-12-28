@@ -433,3 +433,42 @@ export async function resolvePermittedRedirect(
   redirectCache.set(start, { finalUrl: current, status: lastStatus, ok, expiresAt: Date.now() + REDIRECT_CACHE_TTL_MS });
   return { finalUrl: current, status: lastStatus, ok };
 }
+
+function decodeSerializedJsonField(value: string): string {
+  return value
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\\//g, '/')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\')
+    .trim();
+}
+
+const NON_APPLICATION_PATH_RE =
+  /\/(privacy|policy|benefits|notice|notices|terms|cookie|cookies|accessibility|eeo|diversity|inclusion|culture|blog|about|faq|life-at|applicant-privacy|candidate-privacy|candidate-notices|equal-opportunity)/i;
+
+/**
+ * Extracts a direct employer or ATS application URL from raw HTML or serialized
+ * Next.js/React JSON payloads (applicationLink, applyUrl, externalApplyUrl,
+ * directApplyUrl, externalUrl). Rejects aggregator hosts and policy/non-vacancy URLs.
+ */
+export function extractDirectApplyUrlFromHtml(html: string | null | undefined): string | null {
+  if (!html || typeof html !== 'string') return null;
+  const fieldRe =
+    /\\*"(?:applicationLink|applyUrl|externalApplyUrl|directApplyUrl|externalUrl)\\*"\s*:\s*\\*"((?:\\.|[^"\\])*?)(?:\\*"|")/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fieldRe.exec(html)) !== null) {
+    const raw = decodeSerializedJsonField(match[1] ?? '');
+    const clean = sanitizeHttpUrl(raw);
+    if (!clean) continue;
+    try {
+      const u = new URL(clean);
+      if (isAggregatorListingHost(u.hostname)) continue;
+      if (NON_APPLICATION_PATH_RE.test(u.pathname)) continue;
+      const cls = classifyJobUrl(clean);
+      if (cls === 'direct') return upgradeToDirectApplyEndpoint(clean).applyUrl;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}

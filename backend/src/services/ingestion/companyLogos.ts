@@ -152,7 +152,10 @@ export function extractEmployerDomainFromUrl(rawUrl: string | null | undefined):
       return `${zohoMatch[1].toLowerCase()}.com`;
     }
 
-    if (NON_EMPLOYER_HOSTS.some((bad) => host === bad || host.endsWith(`.${bad}`) || (bad.endsWith('.') && host.includes(bad)))) {
+    if (
+      /(^|\.)arbeitnow\./i.test(host) ||
+      NON_EMPLOYER_HOSTS.some((bad) => host === bad || host.endsWith(`.${bad}`) || (bad.endsWith('.') && host.includes(bad)))
+    ) {
       return null;
     }
 
