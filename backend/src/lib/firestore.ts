@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { JWT } from 'google-auth-library';
 
 export type FirestoreValue =
@@ -176,6 +176,90 @@ export class FirestoreQuotaGuard {
     this.writes = 0;
     this.deletes = 0;
   }
+}
+
+export type QuotaSubsystem = 'migration' | 'ingestion' | 'discovery' | 'enrichment' | 'url_resolution';
+
+const SUBSYSTEM_WRITE_SHARE: Record<QuotaSubsystem, number> = {
+  ingestion: 0.2,
+  discovery: 0.1,
+  enrichment: 0.15,
+  url_resolution: 0.1,
+  migration: 0.45,
+};
+
+export interface SharedQuotaState {
+  dayUtc: string;
+  reads: number;
+  writes: number;
+  deletes: number;
+  bySubsystem: Partial<Record<QuotaSubsystem, { reads: number; writes: number }>>;
+}
+
+const DEFAULT_QUOTA_LEDGER_PATH = resolve(
+  process.env.FIRESTORE_QUOTA_STATE_PATH?.trim() || resolve(process.cwd(), '../artifacts/firestore-quota-ledger.json'),
+);
+
+/**
+ * Shared cross-process quota coordinator backed by a JSON ledger file.
+ * Keeps migration, ingestion, discovery, enrichment, and URL resolution
+ * within the Spark free-tier daily limits (50k reads / 20k writes / 20k deletes).
+ */
+export function loadSharedQuotaLedger(filePath = DEFAULT_QUOTA_LEDGER_PATH, now = new Date()): SharedQuotaState {
+  const today = pacificDayKey(now);
+  if (existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as SharedQuotaState;
+      if (parsed.dayUtc === today) {
+        return {
+          dayUtc: today,
+          reads: Math.max(0, parsed.reads ?? 0),
+          writes: Math.max(0, parsed.writes ?? 0),
+          deletes: Math.max(0, parsed.deletes ?? 0),
+          bySubsystem: parsed.bySubsystem ?? {},
+        };
+      }
+    } catch {
+      // fall through to fresh daily ledger
+    }
+  }
+  return { dayUtc: today, reads: 0, writes: 0, deletes: 0, bySubsystem: {} };
+}
+
+export function saveSharedQuotaLedger(state: SharedQuotaState, filePath = DEFAULT_QUOTA_LEDGER_PATH): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  writeFileSync(filePath, JSON.stringify(state, null, 2));
+}
+
+export function getSubsystemRemainingWrites(
+  subsystem: QuotaSubsystem,
+  guard = firestoreQuota,
+  filePath = DEFAULT_QUOTA_LEDGER_PATH,
+  now = new Date(),
+): number {
+  const snap = guard.snapshot(now);
+  const ledger = loadSharedQuotaLedger(filePath, now);
+  const globalRemaining = Math.max(0, snap.writeLimit - Math.max(snap.writes, ledger.writes));
+  const shareCap = Math.floor(snap.writeLimit * SUBSYSTEM_WRITE_SHARE[subsystem]);
+  const usedBySubsystem = ledger.bySubsystem[subsystem]?.writes ?? 0;
+  return Math.max(0, Math.min(globalRemaining, shareCap - usedBySubsystem));
+}
+
+export function recordSubsystemQuotaUsage(
+  subsystem: QuotaSubsystem,
+  usage: { reads?: number; writes?: number },
+  filePath = DEFAULT_QUOTA_LEDGER_PATH,
+  now = new Date(),
+): SharedQuotaState {
+  const ledger = loadSharedQuotaLedger(filePath, now);
+  const r = Math.max(0, usage.reads ?? 0);
+  const w = Math.max(0, usage.writes ?? 0);
+  ledger.reads += r;
+  ledger.writes += w;
+  const prev = ledger.bySubsystem[subsystem] ?? { reads: 0, writes: 0 };
+  ledger.bySubsystem[subsystem] = { reads: prev.reads + r, writes: prev.writes + w };
+  saveSharedQuotaLedger(ledger, filePath);
+  return ledger;
 }
 
 export const firestoreQuota = new FirestoreQuotaGuard();

@@ -4,6 +4,9 @@ import {
   FirestoreQuotaGuard,
   FirestoreQuotaError,
   fromFirestoreFields,
+  getSubsystemRemainingWrites,
+  loadSharedQuotaLedger,
+  recordSubsystemQuotaUsage,
   toFirestoreFields,
 } from '../src/lib/firestore.js';
 import {
@@ -457,5 +460,37 @@ test('scanOnceFirestoreOnly completes full scan, dedup, and persistence with Sup
     assert.equal(Array.from(store.keys()).filter((k) => k.startsWith('companies/')).length, 1);
   } finally {
     if (prevSbKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSbKey;
+  }
+});
+
+test('Shared quota ledger coordinates subsystem budgets across restarts and resets on Pacific day change', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = mkdtempSync(path.join(tmpdir(), 'mv-quota-'));
+  const ledgerPath = path.join(dir, 'ledger.json');
+  try {
+    const guard = new FirestoreQuotaGuard({ readLimit: 1000, writeLimit: 100, deleteLimit: 100 });
+    const day1 = new Date('2026-12-28T20:00:00.000Z');
+    const day2 = new Date('2026-12-29T09:00:00.000Z'); // Next Pacific day (PST reset at 08:00 UTC)
+
+    // Initially migration share (45%) = 45 writes, ingestion share (20%) = 20 writes
+    assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day1), 45);
+    assert.equal(getSubsystemRemainingWrites('ingestion', guard, ledgerPath, day1), 20);
+
+    recordSubsystemQuotaUsage('migration', { writes: 40, reads: 10 }, ledgerPath, day1);
+    assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day1), 5);
+    // Ingestion still has its own full 20-write share preserved
+    assert.equal(getSubsystemRemainingWrites('ingestion', guard, ledgerPath, day1), 20);
+
+    // Reload from disk simulates separate process / restart
+    const reloaded = loadSharedQuotaLedger(ledgerPath, day1);
+    assert.equal(reloaded.writes, 40);
+    assert.equal(reloaded.reads, 10);
+
+    // Pacific day rollover resets shared ledger cleanly
+    assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day2), 45);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

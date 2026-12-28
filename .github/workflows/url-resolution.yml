@@ -1,0 +1,61 @@
+name: Direct URL Resolution & Spill Replay (Quota-Aware)
+
+on:
+  schedule:
+    # Runs daily at 09:15 UTC (after migration and company enrichment)
+    - cron: '15 9 * * *'
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Max jobs to scan per run for aggregator-to-direct URL resolution'
+        required: false
+        default: '100'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: url-resolution-and-replay
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+      FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+      FIRESTORE_DAILY_WRITE_LIMIT: '18000'
+      FIRESTORE_DAILY_READ_LIMIT: '45000'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Restore URL resolution checkpoint
+        uses: actions/cache@v4
+        with:
+          path: |
+            artifacts/url-resolution-checkpoint.json
+            artifacts/firestore-spill-queue.jsonl
+          key: url-resolution-${{ github.run_id }}
+          restore-keys: |
+            url-resolution-
+
+      - name: Drain any pending Firestore spill queue items
+        working-directory: backend
+        run: npx tsx src/scripts/drainFirestoreSpillQueue.ts
+
+      - name: Resolve aggregator jobs to verified direct employer/ATS URLs
+        working-directory: backend
+        run: |
+          LIMIT="${{ github.event.inputs.limit || '100' }}"
+          npx tsx src/scripts/resolveUnresolvedAggregatorUrls.ts --limit="$LIMIT"
