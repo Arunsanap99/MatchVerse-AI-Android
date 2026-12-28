@@ -8,7 +8,6 @@ import { revalidatePublishedJobs } from './urlVerifier.js';
 import {
   getHireDoorConfig,
   getHireDoorStatus,
-  queueHireDoorScanForWorker,
   startHireDoorScan,
 } from './adapters/hiredoor.js';
 import { getTurboHireStatus, startTurboHireScan } from './adapters/turbohire.js';
@@ -292,20 +291,12 @@ async function runJobBody(scheduleId: string): Promise<{
       };
     }
     const cfg = getHireDoorConfig();
-    const scanOpts = {
-      category: 'both' as const,
-      mode: 'incremental' as const,
+    startHireDoorScan({
+      category: 'both',
+      mode: 'incremental',
       limit: cfg.maxJobsPerScan,
       maxPages: cfg.maxPages,
-    };
-    const delegateToWorker =
-      Boolean(process.env.RENDER_GIT_COMMIT) && process.env.HIREDOOR_RUN_ON_RENDER !== 'true';
-    if (delegateToWorker) {
-      await queueHireDoorScanForWorker(scanOpts);
-    } else {
-      startHireDoorScan(scanOpts);
-    }
-    // Wait up to 15 minutes for completion so execution history reflects real counts
+    });
     const deadline = Date.now() + 15 * 60_000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 3_000));
@@ -324,6 +315,7 @@ async function runJobBody(scheduleId: string): Promise<{
           meta: {
             pages: s.totalPagesScanned,
             duplicates: s.duplicateCount,
+            skippedNoApplyUrl: s.skippedNoApplyCount,
             jobsPerMinute: s.jobsPerMinute,
             durationMs: s.durationMs,
           },

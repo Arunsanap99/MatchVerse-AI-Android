@@ -2,103 +2,121 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  dispatchHireDoorWorkflow,
-  extractDirectApplyUrlFromHtml,
-  extractHireDoorLinksFromHtml,
-  normalizeHireDoorOptions,
-  queueHireDoorScanForWorker,
-  resumeHireDoorScanRemote,
-  runHireDoorWorkerTask,
-  startHireDoorScan,
+  cleanApplyUrl,
+  extractDirectApplyLinkFromHtml,
+  extractHireDoorJobLinksFromHtml,
+  isHireDoorRobotsAllowed,
+  isValidHireDoorJobUrl,
+  mapHireDoorDetailToCandidate,
+  maskEmail,
+  normalizeHireDoorJobUrl,
+  parseRelativePostedAt,
+  sanitizeHireDoorText,
 } from '../src/services/ingestion/adapters/hiredoor.js';
-import { isApprovedPublicFeedUrl } from '../src/services/ingestion/urlVerifier.js';
+import { validateAndNormalizeJobWithReason } from '../src/services/ingestion/validator.js';
 
-test('extractHireDoorLinksFromHtml filters out categories and keeps job hashes', () => {
+test('maskEmail redacts local part safely', () => {
+  assert.equal(maskEmail('alice.example@gmail.com'), 'al*****@gmail.com');
+  assert.equal(maskEmail('a@b.co'), 'a**@b.co');
+  assert.equal(maskEmail(''), null);
+});
+
+test('isValidHireDoorJobUrl accepts only hashed job detail slugs', () => {
+  assert.equal(isValidHireDoorJobUrl('https://hiredoor.in/jobs/software-engineer-45ea59'), true);
+  assert.equal(isValidHireDoorJobUrl('https://hiredoor.in/jobs/data-analyst-ab12cd34'), true);
+  assert.equal(isValidHireDoorJobUrl('https://hiredoor.in/jobs/internships'), false);
+  assert.equal(isValidHireDoorJobUrl('https://hiredoor.in/jobs/jobs-in-bangalore'), false);
+  assert.equal(isValidHireDoorJobUrl('https://hiredoor.in/jobs/'), false);
+  assert.equal(isValidHireDoorJobUrl('https://example.com/jobs/software-engineer-45ea59'), false);
+  assert.equal(
+    normalizeHireDoorJobUrl('https://hiredoor.in/jobs/Software-Engineer-45EA59/?ref=home#top'),
+    'https://hiredoor.in/jobs/software-engineer-45ea59',
+  );
+});
+
+test('extractHireDoorJobLinksFromHtml deduplicates and filters invalid slugs', () => {
   const html = `
-    <a href="/jobs">All</a>
     <a href="/jobs/internships">Internships</a>
-    <a href="/jobs/jobs-in-bangalore">Bangalore</a>
-    <a href="/jobs/software-engineer-amts-45ea59">SDE</a>
-    <a href="https://hiredoor.in/jobs/product-analyst-9f0c12">Product Analyst</a>
-    <a href="/jobs/software-engineer-amts-45ea59">Duplicate</a>
+    <a href="/jobs/backend-dev-12ab34">Job 1</a>
+    <a href="https://hiredoor.in/jobs/backend-dev-12ab34?utm=1">Job 1 dup</a>
+    <a href="https://hiredoor.in/jobs/product-manager-98fe76/">Job 2</a>
+    <a href="/jobs/jobs-in-pune">Pune</a>
   `;
-  const links = extractHireDoorLinksFromHtml(html, 'https://hiredoor.in');
-  assert.deepEqual(links, [
-    'https://hiredoor.in/jobs/software-engineer-amts-45ea59',
-    'https://hiredoor.in/jobs/product-analyst-9f0c12',
+  assert.deepEqual(extractHireDoorJobLinksFromHtml(html), [
+    'https://hiredoor.in/jobs/backend-dev-12ab34',
+    'https://hiredoor.in/jobs/product-manager-98fe76',
   ]);
 });
 
-test('extractDirectApplyUrlFromHtml extracts external ATS and unwraps Google redirects', () => {
-  const html1 = `<script>self.__next_f.push([1,"{\\"applicationLink\\":\\"https:\\\\/\\\\/boards.greenhouse.io\\\\/acme\\\\/jobs\\\\/12345\\"}"])</script>`;
+test('cleanApplyUrl and extractDirectApplyLinkFromHtml enforce official external URLs', () => {
+  assert.equal(cleanApplyUrl('https://hiredoor.in/jobs/test-1234'), null);
+  assert.equal(cleanApplyUrl('http://localhost:3000/apply'), null);
+  assert.equal(cleanApplyUrl('mailto:hr@company.com'), null);
+  assert.equal(cleanApplyUrl('https://boards.greenhouse.io/acme/jobs/12345'), 'https://boards.greenhouse.io/acme/jobs/12345');
   assert.equal(
-    extractDirectApplyUrlFromHtml(html1),
-    'https://boards.greenhouse.io/acme/jobs/12345',
+    cleanApplyUrl('https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fdocs.google.com%2Fforms%2Fd%2Fabc123'),
+    'https://docs.google.com/forms/d/abc123',
   );
 
-  const html2 = `<script>{"applyUrl":"https://hiredoor.in/apply/123"}</script>`;
-  assert.equal(extractDirectApplyUrlFromHtml(html2), null);
+  const nextPayload = `self.__next_f.push([1,"{\\"applicationLink\\":\\"https:\\/\\/jobs.lever.co\\/acme\\/role-1\\"}"])`;
+  assert.equal(extractDirectApplyLinkFromHtml(nextPayload), 'https://jobs.lever.co/acme/role-1');
 
-  const html3 = `Apply via https://docs.google.com/forms/d/e/1FAIpQLScExample/viewform`;
+  const gformHtml = `<p>Apply via https://docs.google.com/forms/d/e/1FAIpQLScValidFormId123/viewform</p>`;
   assert.equal(
-    extractDirectApplyUrlFromHtml(html3),
-    'https://docs.google.com/forms/d/e/1FAIpQLScExample/viewform',
+    extractDirectApplyLinkFromHtml(gformHtml),
+    'https://docs.google.com/forms/d/e/1FAIpQLScValidFormId123/viewform',
   );
 });
 
-test('isApprovedPublicFeedUrl accepts external URLs for hiredoor and rejects hiredoor/localhost', () => {
-  assert.equal(isApprovedPublicFeedUrl('hiredoor', 'https://boards.greenhouse.io/acme/jobs/1'), true);
-  assert.equal(isApprovedPublicFeedUrl('hiredoor', 'https://hiredoor.in/jobs/foo-123456'), false);
-  assert.equal(isApprovedPublicFeedUrl('hiredoor', 'http://localhost:3000/apply'), false);
+test('isHireDoorRobotsAllowed matches hiredoor.in robots policy', () => {
+  const robots = `
+User-Agent: *
+Allow: /
+Disallow: /admin
+Disallow: /admin/
+Disallow: /api/
+`;
+  assert.equal(isHireDoorRobotsAllowed(robots, '/'), true);
+  assert.equal(isHireDoorRobotsAllowed(robots, '/jobs'), true);
+  assert.equal(isHireDoorRobotsAllowed(robots, '/non-tech'), true);
+  assert.equal(isHireDoorRobotsAllowed(robots, '/admin'), false);
+  assert.equal(isHireDoorRobotsAllowed(robots, '/api/apply/123'), false);
 });
 
-test('startHireDoorScan, queue, resume, and worker enforce authorization gate', async () => {
-  const prev = process.env.HIREDOOR_AUTOMATION_APPROVED;
-  delete process.env.HIREDOOR_AUTOMATION_APPROVED;
-  try {
-    assert.throws(() => startHireDoorScan(), /HireDoor authorization required/);
-    await assert.rejects(() => queueHireDoorScanForWorker(), /HireDoor authorization required/);
-    await assert.rejects(() => resumeHireDoorScanRemote(), /HireDoor authorization required/);
-    await assert.rejects(() => runHireDoorWorkerTask(), /HireDoor authorization required/);
-    const norm = normalizeHireDoorOptions({ category: 'Tech', mode: 'pages', limit: 9999, pages: [3, 1, 3, -1] });
-    assert.deepEqual(norm, { category: 'Tech', mode: 'pages', limit: 500, maxPages: 25, pages: [1, 3] });
-  } finally {
-    if (prev !== undefined) process.env.HIREDOOR_AUTOMATION_APPROVED = prev;
-  }
+test('sanitizeHireDoorText and parseRelativePostedAt normalize output', () => {
+  assert.equal(sanitizeHireDoorText('Apply on https://hiredoor.in/jobs/foo via HireDoor'), 'Apply on via');
+  const now = new Date('2026-12-28T10:00:00.000Z');
+  assert.equal(parseRelativePostedAt('5h ago', now), '2026-12-28T05:00:00.000Z');
+  assert.equal(parseRelativePostedAt('2d ago', now), '2026-12-26T10:00:00.000Z');
 });
 
-test('dispatchHireDoorWorkflow handles missing token and dispatches workflow_dispatch payload safely', async () => {
-  const prevToken = process.env.GITHUB_WORKFLOW_TOKEN;
-  const origFetch = globalThis.fetch;
-  try {
-    delete process.env.GITHUB_WORKFLOW_TOKEN;
-    const opts = normalizeHireDoorOptions({ category: 'Tech', mode: 'full', limit: 50, maxPages: 5 });
-    const waiting = await dispatchHireDoorWorkflow('run-123', opts);
-    assert.equal(waiting.dispatched, false);
-    assert.equal(waiting.status, 'awaiting_worker');
-
-    process.env.GITHUB_WORKFLOW_TOKEN = 'ghp_test_placeholder';
-    let capturedUrl = '';
-    let capturedBody = '';
-    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      capturedUrl = String(url);
-      capturedBody = String(init?.body || '');
-      return new Response(null, { status: 204 });
-    }) as typeof fetch;
-
-    const sent = await dispatchHireDoorWorkflow('run-456', opts);
-    assert.equal(sent.dispatched, true);
-    assert.equal(sent.status, 'dispatched');
-    assert.match(capturedUrl, /actions\/workflows\/hiredoor-worker\.yml\/dispatches$/);
-    const parsed = JSON.parse(capturedBody) as { ref: string; inputs: Record<string, string> };
-    assert.equal(parsed.inputs.scan_run_id, 'run-456');
-    assert.equal(parsed.inputs.category, 'Tech');
-    assert.equal(parsed.inputs.mode, 'full');
-    assert.equal(parsed.inputs.limit, '50');
-    assert.equal(parsed.inputs.max_pages, '5');
-  } finally {
-    globalThis.fetch = origFetch;
-    if (prevToken === undefined) delete process.env.GITHUB_WORKFLOW_TOKEN;
-    else process.env.GITHUB_WORKFLOW_TOKEN = prevToken;
-  }
+test('mapHireDoorDetailToCandidate integrates cleanly with validator', () => {
+  const candidate = mapHireDoorDetailToCandidate(
+    {
+      title: 'Software Engineer Intern',
+      companyName: 'Acme Labs',
+      location: 'Bengaluru, India',
+      workMode: 'Remote',
+      jobType: 'Internship',
+      salary: '₹25,000/month',
+      eligibleBatch: '2026',
+      experience: '0-1 years',
+      description: 'Build TypeScript APIs and React UI.',
+      responsibilities: ['Ship features', 'Write tests'],
+      requirements: ['TypeScript', 'SQL'],
+      tags: ['TypeScript', 'Node.js', 'React'],
+      postedTime: '3h ago',
+    },
+    'https://hiredoor.in/jobs/software-engineer-intern-abc123',
+    'Tech',
+    'https://boards.greenhouse.io/acmelabs/jobs/99999',
+    new Date('2026-12-28T10:00:00.000Z'),
+  );
+  const validated = validateAndNormalizeJobWithReason(candidate);
+  assert.ok(validated.job);
+  assert.equal(validated.job.sourceId, 'hiredoor');
+  assert.equal(validated.job.remote, true);
+  assert.equal(validated.job.applyUrl, 'https://boards.greenhouse.io/acmelabs/jobs/99999');
+  assert.ok(validated.job.skills.includes('Tech'));
+  assert.ok(validated.job.skills.includes('TypeScript'));
 });

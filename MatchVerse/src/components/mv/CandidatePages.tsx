@@ -1147,7 +1147,7 @@ export function Filters() {
         {title('Job Function')}
         <TextInput style={ui.field} value={q} onChangeText={set} placeholder="Job title or skill" />
         <View style={ui.wrap}>
-          {['Design', 'Product', 'Engineering', 'Data Science', 'Marketing'].map((x) => (
+          {['Design', 'Product', 'Engineering', 'Data Science', 'Marketing', 'Non-Tech'].map((x) => (
             <Pressable key={x} onPress={() => set(x)}>
               <Tags green={q === x} items={[x]} />
             </Pressable>
