@@ -2518,5 +2518,23 @@
     "slug": "blinkux",
     "name": "Blink UX",
     "evidence": "https://api.lever.co/v0/postings/blinkux?mode=json"
+  },
+  {
+    "type": "greenhouse",
+    "slug": "aegisventures",
+    "name": "Aegis Ventures",
+    "evidence": "https://boards-api.greenhouse.io/v1/boards/aegisventures"
+  },
+  {
+    "type": "ashby",
+    "slug": "tourlane",
+    "name": "Tourlane",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/tourlane"
+  },
+  {
+    "type": "ashby",
+    "slug": "bitstack",
+    "name": "Bitstack",
+    "evidence": "https://api.ashbyhq.com/posting-api/job-board/bitstack"
   }
 ]
