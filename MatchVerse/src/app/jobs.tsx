@@ -321,7 +321,7 @@ export default function Jobs() {
           </View>
         )}
         <Text style={ui.muted}>
-          {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} Â· Verified official links
+          {busy ? 'Checking live jobs...' : total.toLocaleString('en-IN') + ' openings'} · Verified official links
         </Text>
       </View>
       {!!error && (
