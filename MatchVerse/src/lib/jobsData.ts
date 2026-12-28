@@ -1,3 +1,4 @@
+import { cleanPosting } from '@/components/mv/cleanPosting';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 export interface LiveJob {
@@ -51,19 +52,23 @@ export function clearJobsDataCache(): void {
   countsCache = null;
 }
 
+function decodeField(v: unknown): string {
+  return typeof v === 'string' && v.includes('&') ? cleanPosting(v) : String(v ?? '');
+}
+
 function mapJob(r: Record<string, unknown>): LiveJob {
   return {
     id: String(r.id),
     minYears: Number(r.min_years) || 0,
-    title: String(r.title ?? ''),
+    title: decodeField(r.title),
     companyId: typeof r.company_id === 'string' ? r.company_id : null,
-    companyName: String(r.company_name ?? ''),
-    location: typeof r.location === 'string' ? r.location : null,
-    country: typeof r.country === 'string' ? r.country : null,
+    companyName: decodeField(r.company_name),
+    location: typeof r.location === 'string' ? decodeField(r.location) : null,
+    country: typeof r.country === 'string' ? decodeField(r.country) : null,
     remote: Boolean(r.remote),
-    employmentType: typeof r.employment_type === 'string' ? r.employment_type : null,
-    experienceLevel: typeof r.experience_level === 'string' ? r.experience_level : null,
-    salaryText: typeof r.salary_text === 'string' ? r.salary_text : null,
+    employmentType: typeof r.employment_type === 'string' ? decodeField(r.employment_type) : null,
+    experienceLevel: typeof r.experience_level === 'string' ? decodeField(r.experience_level) : null,
+    salaryText: typeof r.salary_text === 'string' ? decodeField(r.salary_text) : null,
     descriptionText: typeof r.description_text === 'string' ? r.description_text : null,
     applyUrl: String(r.apply_url ?? ''),
     sourceId: typeof r.source_id === 'string' ? r.source_id : null,

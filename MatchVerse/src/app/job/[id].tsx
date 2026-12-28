@@ -219,8 +219,15 @@ export default function JobDetailScreen() {
 
           <SalaryLabel value={job.salaryText} />
           <Text style={styles.meta}>
-            {job.employmentType || 'Role'} • {job.remote ? 'Remote' : 'Onsite / Hybrid'} • Posted{' '}
-            {formatRelativeDate(job.postedAt)}
+            {[
+              job.employmentType ? job.employmentType.replace(/[_-]+/g, ' ') : '',
+              job.experienceLevel ? job.experienceLevel.replace(/[_-]+/g, ' ') : '',
+              job.minYears && job.minYears > 0 ? `${job.minYears}+ yrs` : '',
+              job.remote ? 'Remote' : job.location ? '' : 'Onsite / Hybrid',
+              `Posted ${formatRelativeDate(job.postedAt)}`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </Text>
         </View>
 
@@ -398,44 +405,27 @@ export default function JobDetailScreen() {
       </ScrollView>
 
       <StickyFooter>
-        <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+        <View style={styles.footerRow}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={saved ? 'Remove saved job' : 'Save job'}
             onPress={() => void handleToggleSave()}
-            style={({ pressed }) => ({
-              width: 48,
-              height: 48,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: '#E2E8F0',
-              backgroundColor: COLORS.white,
-              alignItems: 'center',
-              justifyContent: 'center',
-              opacity: pressed ? 0.75 : 1,
-            })}
+            style={styles.footerBookmark}
           >
             <Bookmark size={20} color={saved ? '#2563EB' : COLORS.navy} fill={saved ? '#2563EB' : 'none'} strokeWidth={1.9} />
           </Pressable>
-          <View style={{ flex: 1 }}>
+          <View style={styles.footerApplyWrap}>
             {canApply ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Apply Now"
                 onPress={handleOpenApply}
-                style={({ pressed }) => ({
-                  height: 48,
-                  borderRadius: 10,
-                  backgroundColor: '#2563EB',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  opacity: pressed ? 0.88 : 1,
-                })}
+                style={styles.footerApply}
               >
-                <Text style={{ color: COLORS.white, fontSize: 15, fontWeight: '600', letterSpacing: -0.1 }}>Apply Now</Text>
+                <Text style={styles.footerApplyText}>Apply Now</Text>
               </Pressable>
             ) : (
-              <Text style={{ textAlign: 'center', color: COLORS.slateText }}>Application unavailable</Text>
+              <Text style={styles.footerUnavailable}>Application unavailable</Text>
             )}
           </View>
         </View>
@@ -493,4 +483,25 @@ const styles = StyleSheet.create({
   },
   sourceName: { fontSize: 13, fontWeight: '700', color: COLORS.navy },
   sourceUrl: { fontSize: 11.5, color: COLORS.slateText },
+  footerRow: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  footerBookmark: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerApplyWrap: { flex: 1, minWidth: 0 },
+  footerApply: {
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  footerApplyText: { color: COLORS.white, fontSize: 15, fontWeight: '600', letterSpacing: -0.1 },
+  footerUnavailable: { textAlign: 'center', color: COLORS.slateText, fontSize: 13 },
 });

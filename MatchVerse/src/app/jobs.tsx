@@ -1,12 +1,14 @@
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform } from 'react-native';
+import { Bookmark } from 'lucide-react-native';
+import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark, Tags } from '@/components/mv/Guide';
+import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
 import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
@@ -31,10 +33,16 @@ const regions: { key: 'all' | 'india' | 'international' | 'remote'; label: strin
 const formatMeta = (j: LiveJob) => {
   const emp = j.employmentType ? j.employmentType.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
   const exp = j.experienceLevel ? j.experienceLevel.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+  const yrs = j.minYears && j.minYears > 0 ? `${j.minYears}+ yrs` : '';
   const loc = [j.location, j.country && !j.location?.toLowerCase().includes(j.country.toLowerCase()) ? j.country : '']
     .filter(Boolean)
     .join(', ');
-  return [loc, j.remote ? 'Remote' : '', emp, exp].filter(Boolean).join(' · ') || 'See employer details';
+  const remoteLabel = j.remote && !/remote/i.test(loc) ? 'Remote' : '';
+  const parts: string[] = [];
+  for (const part of [loc, remoteLabel, emp, exp, yrs]) {
+    if (part && !parts.some((p) => p.toLowerCase() === part.toLowerCase())) parts.push(part);
+  }
+  return parts.join(' · ') || 'See employer details';
 };
 export default function Jobs() {
   const params = useLocalSearchParams<{ category: string; q: string; company: string }>();
@@ -51,8 +59,42 @@ export default function Jobs() {
     [busy, setBusy] = useState(true),
     [error, fail] = useState(''),
     [items, list] = useState<LiveJob[]>([]),
-    [total, count] = useState(0);
+    [total, count] = useState(0),
+    [savedIds, setSavedIds] = useState<string[]>([]);
   const sequence = useRef(0);
+  useEffect(() => {
+    if (!user) {
+      setSavedIds([]);
+      return;
+    }
+    let active = true;
+    void listSavedJobs(user.id)
+      .then((rows) => {
+        if (active) setSavedIds(rows.map((r) => r.job_id));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user]);
+  const toggleSave = useCallback(
+    async (jobId: string) => {
+      if (!user) {
+        router.push('/auth');
+        return;
+      }
+      const isSaved = savedIds.includes(jobId);
+      setSavedIds((prev) => (isSaved ? prev.filter((id) => id !== jobId) : [...prev, jobId]));
+      try {
+        if (isSaved) await unsaveJobForUser(user.id, jobId);
+        else await saveJobForUser(user.id, jobId);
+      } catch {
+        setSavedIds((prev) => (isSaved ? [...prev, jobId] : prev.filter((id) => id !== jobId)));
+        Alert.alert('Unable to save', 'Could not update saved job. Please retry.');
+      }
+    },
+    [user, savedIds],
+  );
   const load = useCallback(
     async (offset = 0) => {
       const seq = ++sequence.current;
@@ -117,65 +159,63 @@ export default function Jobs() {
   const renderItem = useCallback(
     ({ item: j }: { item: LiveJob }) => {
       const available = verifiedJobUrl(j);
+      const isSaved = savedIds.includes(j.id);
       return (
         <Pressable
-          style={[
-            ui.box,
-            {
-              borderRadius: 12,
-              borderColor: '#E5E7EB',
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              gap: 10,
-              shadowColor: '#0F172A',
-              shadowOpacity: 0.04,
-              shadowRadius: 6,
-              shadowOffset: { width: 0, height: 2 },
-              elevation: 1,
-            },
-          ]}
+          style={cardStyles.card}
           onPress={() => router.push(('/job/' + j.id) as never)}
         >
-          <View style={[ui.row, { alignItems: 'flex-start', gap: 11 }]}>
+          <View style={cardStyles.topRow}>
             <Mark name={j.companyName} size={40} />
             <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 }} numberOfLines={2}>{j.title}</Text>
-              <Text style={{ fontSize: 12.5, fontWeight: '400', color: '#64748B' }} numberOfLines={1}>{j.companyName}</Text>
+              <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
+              <Text style={cardStyles.company} numberOfLines={1}>{j.companyName}</Text>
             </View>
           </View>
-          <Text style={{ fontSize: 12, fontWeight: '400', color: '#64748B', lineHeight: 16 }} numberOfLines={2}>{formatMeta(j)}</Text>
+          <Text style={cardStyles.meta} numberOfLines={2}>{formatMeta(j)}</Text>
           <SalaryLabel value={j.salaryText} />
           {!!j.skills.length && <Tags items={j.skills.slice(0, 4)} />}
-          <View style={[ui.row, { justifyContent: 'space-between', marginTop: 2 }]}>
-            <Text style={{ fontSize: 12, color: '#64748B' }}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
-            {available ? (
+          <View style={cardStyles.footerRow}>
+            <Text style={cardStyles.time}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+            <View style={cardStyles.actions}>
+              {available ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Apply Now to ${j.title}`}
+                  onPress={(e) => {
+                    e.stopPropagation?.();
+                    void openDirectApply(j);
+                  }}
+                  style={cardStyles.applyBtn}
+                >
+                  <Text style={cardStyles.applyText}>Apply Now</Text>
+                </Pressable>
+              ) : (
+                <Text style={cardStyles.time}>Unavailable</Text>
+              )}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Apply Now to ${j.title}`}
+                accessibilityLabel={isSaved ? 'Remove saved job' : 'Save job'}
                 onPress={(e) => {
                   e.stopPropagation?.();
-                  void openDirectApply(j);
+                  void toggleSave(j.id);
                 }}
-                style={({ pressed }) => ({
-                  backgroundColor: '#2563EB',
-                  height: 34,
-                  paddingHorizontal: 16,
-                  borderRadius: 8,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  opacity: pressed ? 0.88 : 1,
-                })}
+                style={cardStyles.bookmarkBtn}
+                hitSlop={6}
               >
-                <Text style={{ color: 'white', fontWeight: '600', fontSize: 13, letterSpacing: -0.1 }}>Apply Now</Text>
+                <Bookmark
+                  size={17}
+                  color={isSaved ? '#2563EB' : '#0F172A'}
+                  fill={isSaved ? '#2563EB' : 'none'}
+                  strokeWidth={1.9}
+                />
               </Pressable>
-            ) : (
-              <Text style={[ui.muted, { fontSize: 12 }]}>Application unavailable</Text>
-            )}
+            </View>
           </View>
         </Pressable>
       );
     },
-    [openDirectApply],
+    [openDirectApply, savedIds, toggleSave],
   );
   const chip = (s: string, active: boolean, action: () => void) => (
     <Pressable
@@ -310,3 +350,46 @@ export default function Jobs() {
     </SafeAreaView>
   );
 }
+
+const cardStyles = StyleSheet.create({
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 10,
+    shadowColor: '#0F172A',
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  topRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
+  title: { fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 },
+  company: { fontSize: 12.5, fontWeight: '400', color: '#64748B' },
+  meta: { fontSize: 12, fontWeight: '400', color: '#64748B', lineHeight: 16 },
+  footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
+  time: { fontSize: 12, color: '#64748B' },
+  actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  applyBtn: {
+    backgroundColor: '#2563EB',
+    height: 34,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  applyText: { color: '#FFFFFF', fontWeight: '600', fontSize: 13, letterSpacing: -0.1 },
+  bookmarkBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
