@@ -305,10 +305,17 @@ const curated = [
 ] as const;
 type Board = readonly [typeof curated[number][0], string, string];
 export const boards: Board[] = [...curated];
+const CONFIRMED_ALLOWED_TYPES = new Set<Board[0]>([
+  'greenhouse',
+  'smartrecruiters',
+  'ashby',
+  'lever',
+  'workable',
+]);
 for (const entry of confirmed as Array<{type:string;slug:string;name:string}>) {
-  if ((entry.type === 'greenhouse' || entry.type === 'smartrecruiters') &&
+  if (CONFIRMED_ALLOWED_TYPES.has(entry.type as Board[0]) &&
       !boards.some(([type, slug]) => type === entry.type && slug === entry.slug)) {
-    boards.push([entry.type, entry.slug, entry.name]);
+    boards.push([entry.type as Board[0], entry.slug, entry.name]);
   }
 }
 const hosts: Record<string, string[]> = {
