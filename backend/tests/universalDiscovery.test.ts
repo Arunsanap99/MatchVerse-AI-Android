@@ -7,6 +7,7 @@ import {
   isSafePublicFetchUrl,
   resolveUniversalDestination,
 } from '../src/services/ingestion/universalResolver.js';
+import { PersistentDiscoveryQueue } from '../src/services/ingestion/discoveryQueue.js';
 
 test('ActiveVacancyVerifier differentiates all key lifecycle states accurately', () => {
   const now = Date.parse('2026-12-28T12:00:00Z');
@@ -115,4 +116,50 @@ test('UniversalApplicationUrlResolver prioritizes official > ATS > exact LinkedI
   assert.equal(isSafePublicFetchUrl('http://localhost/jobs'), false);
   assert.equal(isSafePublicFetchUrl('https://user:pass@stripe.com/jobs/1'), false);
   assert.equal(isSafePublicFetchUrl('https://stripe.com/jobs/search?gh_jid=8358823'), true);
+});
+
+test('PersistentDiscoveryQueue handles positive/negative cache, cooldowns, and retry backoff', () => {
+  const q = new PersistentDiscoveryQueue(null);
+  const t0 = Date.parse('2026-12-28T12:00:00Z');
+
+  // Positive cache hit & expiry
+  q.setPositiveCache('company:stripe', 'https://stripe.com', 60_000, t0);
+  assert.deepEqual(q.getCached('company:stripe', t0 + 10_000), {
+    hit: true,
+    value: 'https://stripe.com',
+    negative: false,
+  });
+  assert.deepEqual(q.getCached('company:stripe', t0 + 70_000), { hit: false });
+
+  // Domain cooldown
+  q.setDomainCooldown('workday:disney:wd5:disneycareer', 15 * 60_000, t0);
+  assert.equal(q.isDomainCoolingDown('workday:disney:wd5:disneycareer', t0 + 60_000), true);
+  assert.equal(q.isDomainCoolingDown('workday:disney:wd5:disneycareer', t0 + 16 * 60_000), false);
+
+  // Enqueue, retry backoff, and exhaustion -> negative cache
+  q.enqueue('logo:unknown-co', 'company_logo', { companyName: 'Unknown Co', maxAttempts: 2, nowMs: t0 });
+  assert.equal(q.dueItems(10, t0).length, 1);
+
+  const r1 = q.scheduleRetry('logo:unknown-co', 'HTTP 404', t0);
+  assert.equal(r1?.status, 'pending');
+  assert.equal(r1?.attempts, 1);
+  assert.equal(q.dueItems(10, t0 + 1000).length, 0);
+
+  const r2 = q.scheduleRetry('logo:unknown-co', 'HTTP 404', t0 + 20 * 60_000);
+  assert.equal(r2?.status, 'exhausted');
+  assert.deepEqual(q.getCached('logo:unknown-co', t0 + 21 * 60_000), {
+    hit: true,
+    value: null,
+    negative: true,
+  });
+
+  // Resolve updates both queue & positive cache
+  q.enqueue('domain:acme', 'company_domain', { companyName: 'Acme', nowMs: t0 });
+  q.markResolved('domain:acme', 'https://acme.com', t0);
+  assert.equal(q.stats(t0).resolved, 1);
+  assert.deepEqual(q.getCached('domain:acme', t0 + 1000), {
+    hit: true,
+    value: 'https://acme.com',
+    negative: false,
+  });
 });

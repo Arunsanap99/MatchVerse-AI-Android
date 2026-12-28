@@ -7,7 +7,13 @@ import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
-import { fetchAtsBoard, type SupportedAtsType } from './adapters/ats.js';
+import {
+  fetchAtsBoard,
+  fetchWorkdayBoardResumable,
+  getWorkdayTenantCooldownUntil,
+  type SupportedAtsType,
+} from './adapters/ats.js';
+import { sharedDiscoveryQueue } from './discoveryQueue.js';
 import {
   API_KEY_SOURCE_IDS,
   fetchApiKeySource,
@@ -159,7 +165,7 @@ export async function fetchRawFromSource(
   config?: Record<string, unknown>,
   pageDone: (rows: number, rejected?: number) => Promise<void> = async () => {},
   consumeBoard?: (rows:RawJobCandidate[])=>Promise<void>,
-): Promise<{ jobs: RawJobCandidate[]; errors: string[] }> {
+): Promise<{ jobs: RawJobCandidate[]; errors: string[]; scanComplete?: boolean }> {
   if (!supportedSource(sourceId)) throw Error('Source has no authorized adapter');
   if(sourceId==='company_careers_jsonld'&&!process.env.APPROVED_EMPLOYER_ORIGINS?.trim())throw Error('Employer allowlist missing');
   if (sourceId === 'jsearch') {
@@ -257,22 +263,38 @@ export async function fetchRawFromSource(
     // Controlled parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
     const BOARD_CONCURRENCY = sourceId === 'jazzhr' || sourceId === 'workday' ? 1 : process.env.RENDER_GIT_COMMIT ? 2 : 4;
     const BATCH_GAP_MS = sourceId === 'workday' ? 800 : 150;
+    let scanComplete = true;
     for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
       if (i) await new Promise((resolve) => setTimeout(resolve, BATCH_GAP_MS));
       const batch = validTargets.slice(i, i + BOARD_CONCURRENCY);
       await Promise.all(
         batch.map(async ({ identifier, companyName }) => {
           try {
-            const boardJobs = await withRetry(
-              () =>
-                fetchAtsBoard({
-                  atsType: sourceId as SupportedAtsType,
-                  identifier,
-                  companyName,
-                }),
-              sourceId === 'workday' ? 3 : 2,
-              sourceId === 'workday' ? 1500 : 500,
-            );
+            let boardJobs: RawJobCandidate[];
+            if (sourceId === 'workday') {
+              const cdKey = `workday:${identifier}`;
+              if (getWorkdayTenantCooldownUntil(identifier) || sharedDiscoveryQueue.isDomainCoolingDown(cdKey)) {
+                scanComplete = false;
+                return;
+              }
+              const wdRes = await fetchWorkdayBoardResumable(identifier, companyName);
+              boardJobs = wdRes.jobs;
+              if (!wdRes.complete) scanComplete = false;
+              if (wdRes.rateLimited) {
+                sharedDiscoveryQueue.setDomainCooldown(cdKey, 15 * 60 * 1000);
+              }
+            } else {
+              boardJobs = await withRetry(
+                () =>
+                  fetchAtsBoard({
+                    atsType: sourceId as SupportedAtsType,
+                    identifier,
+                    companyName,
+                  }),
+                2,
+                500,
+              );
+            }
             let invalid = 0;
             const accepted = boardJobs.filter((j) => {
                 const verified = boardFor(sourceId, j.companyName || '', j.applyUrl || '');
@@ -287,13 +309,15 @@ export async function fetchRawFromSource(
             else jobs.push(...accepted);
             await pageDone(boardJobs.length, invalid);
           } catch (err) {
+            scanComplete = false;
             errors.push(`${sourceId}/${identifier}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }),
       );
     }
     jobs.sort((a, b) => priority(b) - priority(a));
-    return { jobs, errors };
+    sharedDiscoveryQueue.flush();
+    return { jobs, errors, scanComplete };
   }
   if (sourceId === 'company_careers_jsonld') {
     const rawUrls = Array.isArray(config?.urls) ? config.urls : [];
@@ -901,7 +925,10 @@ async function scanOnce(sourceId: string): Promise<ScanSummary> {
     if(fetched.jobs.length)await ingest(fetched.jobs.sort((a,b)=>priority(b)-priority(a)));
     errors.push(...fetched.errors);
 
-    if (!errors.length && acceptedCount) jobsExpired = await runExpirySweep(sourceId);
+    // Never expire jobs based on incomplete or rate-limited scans
+    if (!errors.length && acceptedCount && fetched.scanComplete !== false) {
+      jobsExpired = await runExpirySweep(sourceId);
+    }
 
     if (errors.length > 0) status = 'failed';
   } catch (err) {
