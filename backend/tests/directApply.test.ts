@@ -69,9 +69,17 @@ test('normalizeJobApplicationUrls separates all four fields and labels fallback 
     sourceId: 'himalayas',
   });
   assert.equal(listing.applyUrlKind, 'listing');
-  assert.equal(listing.applyLabel, 'Apply Now');
+  assert.equal(listing.applyLabel, 'Unavailable');
   assert.equal(listing.jobDetailsUrl, 'https://himalayas.app/companies/acme/jobs/backend-dev');
   assert.equal(listing.companyCareersUrl, null);
+
+  const devsunite = normalizeJobApplicationUrls({
+    applyUrl: 'https://devsunite.com/jobs/spark-backend',
+    sourceId: 'devsunite',
+  });
+  assert.equal(devsunite.applyUrlKind, 'listing');
+  assert.equal(devsunite.applyLabel, 'Unavailable');
+  assert.equal(devsunite.jobDetailsUrl, 'https://devsunite.com/jobs/spark-backend');
 });
 
 test('scraped employer homepage stays separate from the application link', () => {

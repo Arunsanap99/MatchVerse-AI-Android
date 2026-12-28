@@ -56,6 +56,14 @@ const AGGREGATOR_LISTING_HOSTS = new Set([
   'internshala.com',
   'unstop.com',
   'wellfound.com',
+  'jobgether.com',
+  'www.jobgether.com',
+  'foundit.in',
+  'www.foundit.in',
+  'glassdoor.com',
+  'www.glassdoor.com',
+  'glassdoor.co.in',
+  'www.glassdoor.co.in',
 ]);
 
 const BARE_CAREER_PATH_RE = /^\/(?:en\/?)?(?:careers?|jobs?|openings?|opportunities|positions|join-us|work-with-us)?\/?$/i;
@@ -333,7 +341,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl: jobDetailsUrl || upgraded.applyUrl,
       applyUrl: upgraded.applyUrl,
       applyUrlKind: 'listing',
-      applyLabel: 'Apply Now',
+      applyLabel: 'Unavailable',
     };
   }
   if (jobDetailsUrl) {
@@ -343,7 +351,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl,
       applyUrl: jobDetailsUrl,
       applyUrlKind: detailsClass === 'direct' ? 'direct' : 'listing',
-      applyLabel: 'Apply Now',
+      applyLabel: detailsClass === 'direct' ? 'Apply Now' : 'Unavailable',
     };
   }
   return {

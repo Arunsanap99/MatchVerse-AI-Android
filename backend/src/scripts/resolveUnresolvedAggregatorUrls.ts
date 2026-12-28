@@ -11,9 +11,29 @@ import {
   updateFirestoreDoc,
 } from '../lib/firestore.js';
 import type { FirestoreJobRecord } from '../services/catalog/catalogSchema.js';
-import { isAggregatorListingHost } from '../services/ingestion/directApply.js';
+import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
 import { resolveLeadWithEvidence, type VerifiedCatalogJob } from '../services/ingestion/leadResolver.js';
 import { resolveUniversalDestination } from '../services/ingestion/universalResolver.js';
+
+function extractDirectApplyUrlFromDescription(desc: string | null | undefined, sourceId: string | null | undefined): string | null {
+  if (!desc) return null;
+  const urls = desc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+  for (const raw of urls) {
+    const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
+    if (!clean) continue;
+    try {
+      const host = new URL(clean).hostname.toLowerCase();
+      if (isAggregatorListingHost(host)) continue;
+      const dest = resolveUniversalDestination({ atsUrl: clean, sourceId });
+      if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+        return dest.selectedUrl;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
 
 const LOCAL_CP_PATH = resolve(process.cwd(), '../artifacts/url-resolution-checkpoint.json');
 
@@ -157,15 +177,21 @@ async function main() {
     if (!currentIsAggregator) continue;
     aggregatorSeen++;
 
-    const match = resolveLeadWithEvidence(
-      {
-        companyName: j.company_name,
-        title: j.title,
-        location: j.location,
-        postedAt: j.posted_at,
-      },
-      verifiedPool,
-    );
+    // Stage 1: AlloteMeTech-style extraction of permitted direct/ATS links embedded in job description
+    const embeddedDirect = extractDirectApplyUrlFromDescription(j.description_text, j.source_id);
+
+    // Stage 2: Independent employer ATS vacancy match via verified catalog pool
+    const match = embeddedDirect
+      ? { matched: true, applyUrl: embeddedDirect, matchedSourceId: j.source_id }
+      : resolveLeadWithEvidence(
+          {
+            companyName: j.company_name,
+            title: j.title,
+            location: j.location,
+            postedAt: j.posted_at,
+          },
+          verifiedPool,
+        );
 
     if (!match.matched || !match.applyUrl) {
       unchanged++;

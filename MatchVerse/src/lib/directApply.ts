@@ -55,6 +55,14 @@ const AGGREGATOR_HOSTS = new Set([
   'internshala.com',
   'unstop.com',
   'wellfound.com',
+  'jobgether.com',
+  'www.jobgether.com',
+  'foundit.in',
+  'www.foundit.in',
+  'glassdoor.com',
+  'www.glassdoor.com',
+  'glassdoor.co.in',
+  'www.glassdoor.co.in',
 ]);
 
 const BARE_CAREER_PATH_RE = /^\/(?:en\/?)?(?:careers?|jobs?|openings?|opportunities|positions|join-us|work-with-us)?\/?$/i;
@@ -220,25 +228,42 @@ export function resolveApplyTarget(job: {
 
   const chosen = rawApply || rawDetails!;
   const upgraded = upgradeDirectEndpoint(chosen);
-  const kind: ApplyUrlKind = job.applyUrlKind === 'direct' || job.applyUrlKind === 'listing'
-    ? job.applyUrlKind
-    : classifyUrl(upgraded.applyUrl);
-
-  let host: string | null = null;
+  let rawHost: string | null = null;
   try {
-    host = new URL(upgraded.applyUrl).hostname.replace(/^www\./, '');
+    rawHost = new URL(upgraded.applyUrl).hostname.toLowerCase();
   } catch {
-    host = null;
+    rawHost = null;
   }
 
-  if (kind === 'unavailable') {
+  // Never redirect Apply Now to DevsUnite, HireDoor, or other aggregators.
+  // Keep original listing URL preserved in jobDetailsUrl for attribution only.
+  if (!rawHost || isAggregatorHost(rawHost)) {
     return {
       url: null,
       kind: 'unavailable',
       label: 'Unavailable',
       isDirect: false,
       host: null,
-      jobDetailsUrl: rawDetails,
+      jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,
+      companyWebsiteUrl,
+      companyCareersUrl,
+    };
+  }
+
+  const kind: ApplyUrlKind = job.applyUrlKind === 'direct' || job.applyUrlKind === 'listing'
+    ? job.applyUrlKind
+    : classifyUrl(upgraded.applyUrl);
+
+  const host = rawHost.replace(/^www\./, '');
+
+  if (kind !== 'direct') {
+    return {
+      url: null,
+      kind: 'unavailable',
+      label: 'Unavailable',
+      isDirect: false,
+      host: null,
+      jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,
       companyWebsiteUrl,
       companyCareersUrl,
     };
@@ -248,7 +273,7 @@ export function resolveApplyTarget(job: {
     url: upgraded.applyUrl,
     kind,
     label: 'Apply Now',
-    isDirect: kind === 'direct',
+    isDirect: true,
     host,
     jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,
     companyWebsiteUrl,
