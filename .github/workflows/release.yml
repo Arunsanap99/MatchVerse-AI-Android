@@ -50,6 +50,13 @@ concurrency:
 
 jobs:
   ota-update:
+    env:
+      EAS_BUILD_PROFILE: production-apk
+      EXPO_PUBLIC_ADMIN_API: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_API_BASE_URL: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_EAS_PROJECT_ID: efa3e35b-ea91-4c67-9d19-b145d88668aa
+      EXPO_PUBLIC_SUPABASE_URL: https://ietgafgooxnaljtfsado.supabase.co
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
     if: github.event.inputs.mode == 'ota'
     runs-on: ubuntu-latest
     defaults:
@@ -82,8 +89,12 @@ jobs:
             console.log('Validated Firebase Android client config (contents hidden).');
           "
       - name: Publish OTA update to production branch
-        run: npx eas-cli@latest update --branch production --environment production --message "${{ inputs.message }}" --non-interactive
+        run: |
+          set -euo pipefail
+          node -e "require('@expo/fingerprint').createFingerprintAsync(process.cwd(), {platforms:['android']}).then(r=>{if(r.hash!=='4364634885457e41b1922ab7e8a40f55081ff7f7')throw Error('Different native runtime: '+r.hash)})"
+          npx eas-cli@latest update --platform android --branch production --environment production --message "$UPDATE_MESSAGE" --non-interactive
         env:
+          UPDATE_MESSAGE: ${{ inputs.message }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           GOOGLE_SERVICES_JSON: ./google-services.json
       - name: Clean up temporary Firebase config
