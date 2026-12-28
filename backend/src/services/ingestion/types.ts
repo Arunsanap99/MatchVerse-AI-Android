@@ -9,6 +9,7 @@ export interface NormalizedJob {
   fingerprint: string;
   canonicalKey: string;
   companyName: string;
+  companyLogoUrl?: string | null;
   title: string;
   location: string | null;
   country: string | null;
@@ -29,6 +30,7 @@ export interface NormalizedJob {
 
 export interface RawJobCandidate {
   companyName?: string | null;
+  companyLogoUrl?: string | null;
   title?: string | null;
   location?: string | null;
   country?: string | null;

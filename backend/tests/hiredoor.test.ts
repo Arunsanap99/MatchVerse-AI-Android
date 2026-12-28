@@ -13,7 +13,7 @@ import {
   parseRelativePostedAt,
   sanitizeHireDoorText,
 } from '../src/services/ingestion/adapters/hiredoor.js';
-import { validateAndNormalizeJobWithReason } from '../src/services/ingestion/validator.js';
+import { isValidCompanyLogoUrl, validateAndNormalizeJobWithReason } from '../src/services/ingestion/validator.js';
 
 test('maskEmail redacts local part safely', () => {
   assert.equal(maskEmail('alice.example@gmail.com'), 'al*****@gmail.com');
@@ -119,4 +119,10 @@ test('mapHireDoorDetailToCandidate integrates cleanly with validator', () => {
   assert.equal(validated.job.applyUrl, 'https://boards.greenhouse.io/acmelabs/jobs/99999');
   assert.ok(validated.job.skills.includes('Tech'));
   assert.ok(validated.job.skills.includes('TypeScript'));
+
+  assert.equal(isValidCompanyLogoUrl('https://cdn.example.com/companies/acme-logo.png'), true);
+  assert.equal(isValidCompanyLogoUrl('https://hiredoor.in/images/logos/hiredoor-logo.png'), false);
+  assert.equal(isValidCompanyLogoUrl('https://www.google.com/s2/favicons?sz=16&domain=acme.com'), false);
+  assert.equal(isValidCompanyLogoUrl('data:image/png;base64,abc'), false);
+  assert.equal(isValidCompanyLogoUrl('http://insecure.example.com/logo.png'), false);
 });

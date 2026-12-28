@@ -7,6 +7,7 @@ import { persistJobs } from '../runner.js';
 import { MASTER_SOURCE_CATALOG } from '../sourceCatalog.js';
 import type { NormalizedJob, RawJobCandidate } from '../types.js';
 import {
+  isValidCompanyLogoUrl,
   makeFingerprint,
   stripHtml,
   validateAndNormalizeJobWithReason,
@@ -176,6 +177,7 @@ interface QueuedJobTarget {
 interface ScrapedJobDetail {
   title: string;
   companyName: string;
+  companyLogo?: string;
   location: string;
   workMode: string;
   jobType: string;
@@ -484,6 +486,7 @@ export function mapHireDoorDetailToCandidate(
     sourceId: HIREDOOR_SOURCE_ID,
     externalId: extractHireDoorSlug(jobUrl),
     companyName,
+    companyLogoUrl: isValidCompanyLogoUrl(detail.companyLogo) ? detail.companyLogo.trim() : null,
     title,
     location,
     country,
@@ -1049,6 +1052,23 @@ async function scrapeJobDetail(
         companyName = compEl ? (compEl.innerText || '').trim() : '';
       }
 
+      // Extract company logo strictly from the job header container (never social icons, avatars, or recommendation cards)
+      let companyLogo = '';
+      const h1El = document.querySelector('h1');
+      const headerBox = h1El?.closest('header, section, div.grid, div.flex, div[class*="header"], div[class*="hero"], div[class*="banner"]') || h1El?.parentElement?.parentElement;
+      if (headerBox) {
+        const imgs = Array.from(headerBox.querySelectorAll('img'));
+        const picked = imgs.find((img) => {
+          const src = (img.src || '').toLowerCase();
+          const alt = (img.alt || '').toLowerCase();
+          if (!src || src.startsWith('data:') || !src.startsWith('https://')) return false;
+          if (src.includes('hiredoor-logo') || src.includes('hiredoor_logo') || src.includes('googleusercontent') || src.includes('avatar')) return false;
+          if (/linkedin|instagram|whatsapp|facebook|twitter|youtube|discord|telegram/.test(src) || /linkedin|instagram|whatsapp|facebook|twitter|youtube|discord|telegram/.test(alt)) return false;
+          return src.includes('/companies/') || src.includes('/company/') || src.includes('/employers/') || alt.includes('logo') || src.includes('logo');
+        });
+        if (picked) companyLogo = picked.src;
+      }
+
       const bodyText = document.body?.innerText || '';
       function getSection(heading) {
         const els = Array.from(document.querySelectorAll('h2, h3, h4, div, span'));
@@ -1082,6 +1102,7 @@ async function scrapeJobDetail(
       return {
         title,
         companyName,
+        companyLogo,
         location,
         workMode,
         jobType,

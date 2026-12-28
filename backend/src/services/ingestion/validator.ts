@@ -50,6 +50,26 @@ export function makeFingerprint(sourceId: string, applyUrl: string, externalId?:
   return crypto.createHash('sha256').update(basis).digest('hex').slice(0, 32);
 }
 
+export function isValidCompanyLogoUrl(raw: string | null | undefined): raw is string {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    const low = u.href.toLowerCase();
+    if (!host.includes('.') || /(^|\.)(localhost|local|internal)$/i.test(host)) return false;
+    if (low.includes('hiredoor-logo') || low.includes('hiredoor_logo') || low.includes('avatar')) return false;
+    if (low.includes('google.com/s2/favicons') && low.includes('sz=16')) return false;
+    if (/(^|\.)(linkedin|instagram|whatsapp|facebook|twitter|youtube|discord|telegram)\./i.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isValidApplyUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
   try {
@@ -119,6 +139,7 @@ export function validateAndNormalizeJobWithReason(
       fingerprint: makeFingerprint(raw.sourceId, raw.applyUrl, raw.externalId),
       canonicalKey: makeCanonicalKey(companyName, title, location, remote),
       companyName,
+      companyLogoUrl: isValidCompanyLogoUrl(raw.companyLogoUrl) ? raw.companyLogoUrl.trim() : null,
       title,
       location,
       country: raw.country?.trim() || null,

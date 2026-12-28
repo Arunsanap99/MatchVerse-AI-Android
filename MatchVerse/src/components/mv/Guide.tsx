@@ -4,6 +4,17 @@ import { Image, View, Pressable, ScrollView } from 'react-native';
 import { COLORS as C } from '@/constants/mockData';
 import { ui } from './ui';
 export { ui } from './ui';
+const MARK_PALETTE = [
+  { bg: '#DBEAFE', fg: '#1D4ED8' },
+  { bg: '#DCFCE7', fg: '#15803D' },
+  { bg: '#FEF3C7', fg: '#B45309' },
+  { bg: '#FCE7F3', fg: '#BE185D' },
+  { bg: '#E0E7FF', fg: '#4338CA' },
+  { bg: '#CCFBF1', fg: '#0F766E' },
+  { bg: '#FEE2E2', fg: '#B91C1C' },
+  { bg: '#F3E8FF', fg: '#7E22CE' },
+] as const;
+
 export function Mark({ name, size = 36, company }: {
   name: string;
   size?: number;
@@ -11,7 +22,8 @@ export function Mark({ name, size = 36, company }: {
 }) {
   const [failed, setFailed] = React.useState<string>();
 
-  const key = name.trim().toLowerCase();
+  const cleanName = name.trim();
+  const key = cleanName.toLowerCase();
   const logo =
     key === 'google'
       ? require('../../../assets/google.png')
@@ -34,11 +46,35 @@ export function Mark({ name, size = 36, company }: {
           borderColor: C.slateBorder,
         }}
       >
-        <Image resizeMode="contain" accessibilityLabel={name} onError={() => setFailed(remote)} source={logo || { uri: remote }} style={{ height: size * 0.76, width: size * 0.76 }} />
+        <Image resizeMode="contain" accessibilityLabel={cleanName} onError={() => setFailed(remote)} source={logo || { uri: remote }} style={{ height: size * 0.76, width: size * 0.76 }} />
       </View>
     );
 
-  return null;
+  const letterMatch = /[A-Za-z0-9]/.exec(cleanName);
+  const letter = (letterMatch?.[0] ?? '?').toUpperCase();
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  const tone = MARK_PALETTE[hash % MARK_PALETTE.length];
+
+  return (
+    <View
+      accessibilityLabel={cleanName}
+      style={{
+        height: size,
+        width: size,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 7,
+        backgroundColor: tone.bg,
+        borderWidth: 1,
+        borderColor: C.slateBorder,
+      }}
+    >
+      <Text style={{ fontSize: Math.max(12, Math.round(size * 0.44)), fontWeight: '700', color: tone.fg }}>
+        {letter}
+      </Text>
+    </View>
+  );
 }
 export function Role({ name, company, sub }: { name: string; company: string; sub?: string | null }) {
   return (

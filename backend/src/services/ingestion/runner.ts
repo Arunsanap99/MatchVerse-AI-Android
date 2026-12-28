@@ -368,12 +368,20 @@ export async function persistJobs(
 
   if (jobs.length === 0) return { inserted, updated, skipped, errors };
 
-  // 1. Batch-upsert unique companies in one roundtrip
-  const uniqueCompanies = new Map<string, { slug: string; name: string; location: string | null }>();
+  // 1. Batch-upsert unique companies in one roundtrip (preserving existing logo_url when already set)
+  const uniqueCompanies = new Map<string, { slug: string; name: string; location: string | null; logo_url?: string }>();
   for (const job of jobs) {
     const slug = slugify(job.companyName);
-    if (!uniqueCompanies.has(slug)) {
-      uniqueCompanies.set(slug, { slug, name: job.companyName, location: job.location });
+    const existingEntry = uniqueCompanies.get(slug);
+    if (!existingEntry) {
+      uniqueCompanies.set(slug, {
+        slug,
+        name: job.companyName,
+        location: job.location,
+        ...(job.companyLogoUrl ? { logo_url: job.companyLogoUrl } : {}),
+      });
+    } else if (!existingEntry.logo_url && job.companyLogoUrl) {
+      existingEntry.logo_url = job.companyLogoUrl;
     }
   }
   const companyMap = new Map<string, string>();
@@ -390,9 +398,23 @@ export async function persistJobs(
       for (const row of data ?? []) companyMap.set(String(row.slug), String(row.id));
       const missing=chunk.filter(row=>!companyMap.has(row.slug)).map(row=>row.slug);
       if(missing.length){
-        const existing=await admin.from('companies').select('id,slug').in('slug',missing);
+        const existing=await admin.from('companies').select('id,slug,logo_url').in('slug',missing);
         if(existing.error)throw Error('Company lookup failed');
-        for(const row of existing.data)companyMap.set(row.slug,row.id);
+        const logoBackfills: Array<{ id: string; logo_url: string }> = [];
+        for(const row of existing.data){
+          companyMap.set(row.slug,row.id);
+          const candidateLogo = uniqueCompanies.get(row.slug)?.logo_url;
+          if((!row.logo_url || !String(row.logo_url).trim()) && candidateLogo){
+            logoBackfills.push({ id: String(row.id), logo_url: candidateLogo });
+          }
+        }
+        for (let b = 0; b < logoBackfills.length; b += 10) {
+          await Promise.all(
+            logoBackfills.slice(b, b + 10).map((item) =>
+              admin.from('companies').update({ logo_url: item.logo_url }).eq('id', item.id),
+            ),
+          );
+        }
       }
     }
   }
