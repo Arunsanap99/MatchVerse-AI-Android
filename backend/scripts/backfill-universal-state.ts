@@ -59,7 +59,7 @@ if (!supabaseUrl || !supabaseKey) {
 
 const sb = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } });
 const PAGE_SIZE = 500;
-const CONCURRENCY = 24;
+const CONCURRENCY = 6;
 
 interface JobRow {
   id: string;
