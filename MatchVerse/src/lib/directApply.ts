@@ -3,7 +3,7 @@ export type ApplyUrlKind = 'direct' | 'listing' | 'unavailable';
 export interface ApplyTarget {
   url: string | null;
   kind: ApplyUrlKind;
-  label: 'Apply Now' | 'View Job & Apply' | 'Unavailable';
+  label: 'Apply Now' | 'View Original Listing' | 'Unavailable';
   isDirect: boolean;
   host: string | null;
   jobDetailsUrl: string | null;
@@ -18,6 +18,12 @@ const AGGREGATOR_HOSTS = new Set([
   'www.arbeitnow.com',
   'arbeitnow.co.uk',
   'arbeitnow.de',
+  'arbeitnow.nl',
+  'www.arbeitnow.nl',
+  'arbeitnow.fr',
+  'www.arbeitnow.fr',
+  'arbeitnow.ch',
+  'www.arbeitnow.ch',
   'devsunite.com',
   'www.devsunite.com',
   'jobicy.com',
@@ -68,11 +74,16 @@ export function safeExternalHttpsUrl(raw: string | null | undefined): string | n
   }
 }
 
+function isAggregatorHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return AGGREGATOR_HOSTS.has(h) || /(^|\.)arbeitnow\./i.test(h);
+}
+
 function deriveCareersFallback(url: string): string | null {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
-    if (AGGREGATOR_HOSTS.has(host)) return null;
+    if (isAggregatorHost(host)) return null;
     if (host.endsWith('greenhouse.io')) {
       const m = /^\/([^/]+)\/jobs\//i.exec(u.pathname);
       if (m) return `${u.origin}/${m[1]}`;
@@ -126,7 +137,7 @@ function classifyUrl(url: string): 'direct' | 'listing' | 'unavailable' {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
     const path = u.pathname;
-    if (AGGREGATOR_HOSTS.has(host)) {
+    if (isAggregatorHost(host)) {
       return BARE_CAREER_PATH_RE.test(path) && !u.search ? 'unavailable' : 'listing';
     }
     if (BARE_CAREER_PATH_RE.test(path) && !u.search) return 'unavailable';
@@ -236,7 +247,7 @@ export function resolveApplyTarget(job: {
   return {
     url: upgraded.applyUrl,
     kind,
-    label: kind === 'direct' ? 'Apply Now' : 'View Job & Apply',
+    label: kind === 'direct' ? 'Apply Now' : 'View Original Listing',
     isDirect: kind === 'direct',
     host,
     jobDetailsUrl: rawDetails || upgraded.jobDetailsUrl,

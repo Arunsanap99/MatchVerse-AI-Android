@@ -27,6 +27,9 @@ test('classifyJobUrl distinguishes direct, listing, homepage, aggregator, and in
   assert.equal(classifyJobUrl('https://www.coinbase.com/careers/positions/8232211'), 'direct');
   assert.equal(classifyJobUrl('https://himalayas.app/companies/acme/jobs/dev'), 'listing');
   assert.equal(classifyJobUrl('https://www.arbeitnow.com/jobs/companies/emil/staff'), 'listing');
+  assert.equal(classifyJobUrl('https://www.arbeitnow.nl/jobs/companies/example/role-1'), 'listing');
+  assert.equal(classifyJobUrl('https://www.arbeitnow.fr/jobs/companies/example/role-2'), 'listing');
+  assert.equal(classifyJobUrl('https://www.arbeitnow.ch/jobs/companies/example/role-3'), 'listing');
   assert.equal(classifyJobUrl('https://devsunite.com/jobs/spark-backend'), 'listing');
   assert.equal(classifyJobUrl('https://acme.com/careers'), 'homepage');
   assert.equal(classifyJobUrl('https://hiredoor.in/jobs/test-1234'), 'invalid');
@@ -66,7 +69,7 @@ test('normalizeJobApplicationUrls separates all four fields and labels fallback 
     sourceId: 'himalayas',
   });
   assert.equal(listing.applyUrlKind, 'listing');
-  assert.equal(listing.applyLabel, 'View Job & Apply');
+  assert.equal(listing.applyLabel, 'View Original Listing');
   assert.equal(listing.jobDetailsUrl, 'https://himalayas.app/companies/acme/jobs/backend-dev');
   assert.equal(listing.companyCareersUrl, null);
 });

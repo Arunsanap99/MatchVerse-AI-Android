@@ -9,7 +9,7 @@ export interface NormalizedApplicationUrls {
   jobDetailsUrl: string | null;
   applyUrl: string;
   applyUrlKind: ApplyUrlKind;
-  applyLabel: 'Apply Now' | 'View Job & Apply' | 'Unavailable';
+  applyLabel: 'Apply Now' | 'View Original Listing' | 'Unavailable';
 }
 
 const AGGREGATOR_LISTING_HOSTS = new Set([
@@ -19,6 +19,12 @@ const AGGREGATOR_LISTING_HOSTS = new Set([
   'www.arbeitnow.com',
   'arbeitnow.co.uk',
   'arbeitnow.de',
+  'arbeitnow.nl',
+  'www.arbeitnow.nl',
+  'arbeitnow.fr',
+  'www.arbeitnow.fr',
+  'arbeitnow.ch',
+  'www.arbeitnow.ch',
   'devsunite.com',
   'www.devsunite.com',
   'jobicy.com',
@@ -118,6 +124,11 @@ function isKnownAtsJobPath(host: string, pathname: string, search: string): bool
   return false;
 }
 
+export function isAggregatorListingHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return AGGREGATOR_LISTING_HOSTS.has(h) || /(^|\.)arbeitnow\./i.test(h);
+}
+
 export function classifyJobUrl(raw: string | null | undefined, sourceId?: string | null): RawUrlClass {
   const clean = sanitizeHttpUrl(raw);
   if (!clean) return 'invalid';
@@ -125,7 +136,7 @@ export function classifyJobUrl(raw: string | null | undefined, sourceId?: string
     const u = new URL(clean);
     const host = u.hostname.toLowerCase();
     const path = u.pathname;
-    if (AGGREGATOR_LISTING_HOSTS.has(host)) {
+    if (isAggregatorListingHost(host)) {
       if (BARE_CAREER_PATH_RE.test(path) && !u.search) return 'aggregator';
       return 'listing';
     }
@@ -223,7 +234,7 @@ export function deriveCompanyCareersUrl(rawUrl: string | null | undefined): stri
   try {
     const u = new URL(clean);
     const host = u.hostname.toLowerCase();
-    if (AGGREGATOR_LISTING_HOSTS.has(host)) return null;
+    if (isAggregatorListingHost(host)) return null;
 
     if (host.endsWith('greenhouse.io')) {
       const m = /^\/([^/]+)\/jobs\//i.exec(u.pathname);
@@ -318,7 +329,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl: jobDetailsUrl || upgraded.applyUrl,
       applyUrl: upgraded.applyUrl,
       applyUrlKind: 'listing',
-      applyLabel: 'View Job & Apply',
+      applyLabel: 'View Original Listing',
     };
   }
   if (jobDetailsUrl) {
@@ -328,7 +339,7 @@ export function normalizeJobApplicationUrls(input: {
       jobDetailsUrl,
       applyUrl: jobDetailsUrl,
       applyUrlKind: detailsClass === 'direct' ? 'direct' : 'listing',
-      applyLabel: detailsClass === 'direct' ? 'Apply Now' : 'View Job & Apply',
+      applyLabel: detailsClass === 'direct' ? 'Apply Now' : 'View Original Listing',
     };
   }
   return {
