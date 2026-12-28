@@ -271,7 +271,7 @@ function AIJobMatchesScreen() {
             return (
               <Pressable key={job.id} style={styles.card} onPress={() => router.push(`/job/${job.id}`)}>
                 <View style={styles.cardTop}>
-                  <Mark name={job.companyName} size={36} />
+                  <Mark name={job.companyName} size={40} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.jobTitle} numberOfLines={2}>
                       {job.title}
@@ -407,18 +407,19 @@ const styles = StyleSheet.create({
   retryText: { color: COLORS.white, fontSize: 12, fontWeight: '700' },
   card: {
     backgroundColor: COLORS.white,
-    borderRadius: 10,
+    borderRadius: 12,
     elevation: 1,
     shadowColor: '#0F172A',
-    shadowOpacity: 0.045,
-    shadowRadius: 5,
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
-    padding: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     borderWidth: 1,
-    borderColor: COLORS.slateBorder,
-    gap: 8,
+    borderColor: '#E5E7EB',
+    gap: 10,
   },
-  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  cardTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   logoTile: {
     width: 40,
     height: 40,
@@ -428,17 +429,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   logoLetter: { fontSize: 16, fontWeight: '800', color: COLORS.blue },
-  jobTitle: { fontSize: 14.5, fontWeight: '700', color: COLORS.navy },
-  jobSub: { fontSize: 12, color: COLORS.slateText, marginTop: 2 },
-  salary: { fontSize: 13.5, fontWeight: '700', color: COLORS.navy },
-  matchLine: { fontSize: 12, color: COLORS.blue, fontWeight: '600' },
+  jobTitle: { fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 },
+  jobSub: { fontSize: 12.5, fontWeight: '400', color: '#64748B', marginTop: 2 },
+  salary: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
+  matchLine: { fontSize: 12, color: '#64748B', fontWeight: '400', lineHeight: 16 },
   cardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 2,
   },
-  time: { fontSize: 11.5, color: COLORS.slateText },
+  time: { fontSize: 12, color: '#64748B' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   applyBtn: {
     backgroundColor: '#2563EB',
@@ -448,7 +449,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  applyText: { fontSize: 12.5, fontWeight: '600', color: COLORS.white, letterSpacing: -0.1 },
+  applyText: { fontSize: 13, fontWeight: '600', color: COLORS.white, letterSpacing: -0.1 },
   bookmarkBtn: {
     width: 34,
     height: 34,
