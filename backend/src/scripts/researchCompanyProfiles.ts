@@ -64,7 +64,9 @@ async function main() {
   const dryRun = process.argv.includes('--dry-run');
   const reset = process.argv.includes('--reset-checkpoint');
   const batchSize = Math.min(200, Math.max(10, Number.parseInt(getArg('--batch-size=') || '50', 10) || 50));
-  const maxBatches = Math.max(0, Number.parseInt(getArg('--max-batches=') || '4', 10) || 4); // 0 = unlimited
+  const rawMaxBatches = getArg('--max-batches=');
+  const parsedMaxBatches = rawMaxBatches !== undefined ? Number.parseInt(rawMaxBatches, 10) : 4;
+  const maxBatches = Number.isFinite(parsedMaxBatches) && parsedMaxBatches >= 0 ? parsedMaxBatches : 4; // 0 = unlimited
   const concurrency = Math.min(5, Math.max(1, Number.parseInt(getArg('--concurrency=') || '3', 10) || 3));
   const t0 = Date.now();
 
