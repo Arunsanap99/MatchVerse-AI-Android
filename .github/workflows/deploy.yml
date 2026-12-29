@@ -861,7 +861,7 @@ jobs:
       - name: Compile signed release APK with Gradle
         working-directory: MatchVerse/android
         env:
-          GOOGLE_SERVICES_JSON: ../google-services.json
+          GOOGLE_SERVICES_JSON: ./google-services.json
           EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           MV_KEYSTORE_PATH: ${{ runner.temp }}/matchverse-release.jks
           MV_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   EXPECTED_UPDATE_URL,
   verifyApkUpdatesMetadata,
 } from './verify-apk-updates.mjs';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const FP = '43e4327dcada7b45572766d34ae080292b3dd605';
 
@@ -71,4 +79,23 @@ test('verifyApkUpdatesMetadata accepts literal Raw runtimeVersion and rejects mi
   });
   assert.equal(bad.ok, false);
   assert.match(bad.errors[0], /EXPO_RUNTIME_VERSION mismatch/);
+});
+
+test('CI workflows never set GOOGLE_SERVICES_JSON relative to android/ (must resolve from MatchVerse/)', () => {
+  for (const wf of ['deploy.yml', 'release.yml']) {
+    const content = readFileSync(path.join(REPO_ROOT, '.github/workflows', wf), 'utf8');
+    assert.equal(
+      /GOOGLE_SERVICES_JSON:\s*\.\.\/google-services\.json/.test(content),
+      false,
+      `${wf} must not use ../google-services.json because app.config.js resolves relative to MatchVerse/`,
+    );
+    assert.equal(
+      /GOOGLE_SERVICES_JSON:\s*\.\/google-services\.json/.test(content),
+      true,
+      `${wf} must use ./google-services.json`,
+    );
+  }
+  const appConfig = readFileSync(path.join(REPO_ROOT, 'MatchVerse/app.config.js'), 'utf8');
+  assert.match(appConfig, /path\.resolve\(__dirname,\s*google\)/);
+  assert.equal(typeof require(path.join(REPO_ROOT, 'MatchVerse/app.config.js')), 'function');
 });
