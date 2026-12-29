@@ -1,0 +1,125 @@
+import { isExactCanonicalLinkedInJobUrl, isAggregatorListingHost, sanitizeHttpUrl } from '../ingestion/directApply.js';
+
+const BLOCKED_EMAIL_PREFIXES = /^(?:support|help|helpdesk|customerservice|customer-service|info|sales|billing|accounts|invoice|noreply|no-reply|donotreply|do-not-reply|privacy|legal|compliance|admin|webmaster|press|media|pr|marketing|abuse|security|dpo|feedback|contact|enquiries|inquiries|hello|hi|team|office)$/i;
+const RECRUITING_EMAIL_PREFIXES = /^(?:careers?|jobs?|hiring|hr|talent|recruit|recruiting|recruitment|people|peopleops|apply|applications?|intern|internships?|campus|university|earlycareers?|staffing|ta)$/i;
+const RECRUITING_CONTEXT_RE = /\b(?:hr|human\s+resources|recruit(?:er|ing|ment)?|hiring|talent|career(?:s)?|job(?:s)?|apply|application|interview|resume|cv)\b/i;
+const NON_RECRUITING_CONTEXT_RE = /\b(?:customer\s+support|technical\s+support|billing|refund|sales\s+inquiry|press\s+inquiry|media\s+inquiry|general\s+inquiries)\b/i;
+
+export function extractRecruitmentEmails(htmlOrText: string | null | undefined, verifiedDomain?: string | null): string[] {
+  if (!htmlOrText || typeof htmlOrText !== 'string') return [];
+  const text = htmlOrText.replace(/<[^>]+>/g, ' ');
+  const matches = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const domainLower = verifiedDomain?.trim().toLowerCase() || null;
+
+  for (const raw of matches) {
+    const email = raw.toLowerCase().replace(/[.,;:)>\]'"]+$/, '');
+    if (seen.has(email)) continue;
+    const atIdx = email.indexOf('@');
+    if (atIdx <= 0) continue;
+    const local = email.slice(0, atIdx);
+    const domain = email.slice(atIdx + 1);
+    if (/\.(?:png|jpg|jpeg|webp|gif|svg)$/i.test(domain)) continue;
+    if (BLOCKED_EMAIL_PREFIXES.test(local)) continue;
+    if (isAggregatorListingHost(domain)) continue;
+    if (domainLower && domain !== domainLower && !domain.endsWith(`.${domainLower}`)) continue;
+
+    if (!RECRUITING_EMAIL_PREFIXES.test(local)) {
+      const idx = text.toLowerCase().indexOf(email);
+      const window = text.slice(Math.max(0, idx - 80), Math.min(text.length, idx + email.length + 80));
+      if (!RECRUITING_CONTEXT_RE.test(window) || NON_RECRUITING_CONTEXT_RE.test(window)) continue;
+    }
+
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+export function extractRecruitmentPhones(htmlOrText: string | null | undefined): string[] {
+  if (!htmlOrText || typeof htmlOrText !== 'string') return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const segments = htmlOrText.split(/<\/(?:p|div|li|tr|h[1-6])>|<br\s*\/?>|\n/i);
+
+  for (const seg of segments) {
+    const segPlain = seg.replace(/<[^>]+>/g, ' ');
+    if (!RECRUITING_CONTEXT_RE.test(segPlain) || NON_RECRUITING_CONTEXT_RE.test(segPlain)) continue;
+
+    for (const m of seg.matchAll(/href=["']tel:([^"']+)["']/gi)) {
+      const cleaned = (m[1] ?? '').replace(/[^\d+]/g, '');
+      if (cleaned.replace(/\D/g, '').length >= 7 && cleaned.replace(/\D/g, '').length <= 15 && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        out.push(cleaned);
+      }
+    }
+
+    for (const m of segPlain.matchAll(/(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,5}\)?[\s.-]?){2,4}\d{2,5}/g)) {
+      const digits = m[0].replace(/\D/g, '');
+      if (digits.length < 10 || digits.length > 15) continue;
+      const normalized = m[0].trim().startsWith('+') ? `+${digits}` : digits;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    }
+  }
+  return out;
+}
+
+export type ApplicationChannel = 'official_apply' | 'linkedin_job' | 'email_apply' | 'contact_hr' | 'draft_retry';
+
+export interface ResolvedApplicationChannel {
+  channel: ApplicationChannel;
+  label: 'Apply Now' | 'Email Apply' | 'Contact HR' | 'Unavailable';
+  url: string | null;
+  shouldPublish: boolean;
+}
+
+/**
+ * Deterministic 5-tier application destination priority:
+ * 1. Verified official company/ATS vacancy URL -> Apply Now
+ * 2. Verified exact canonical LinkedIn job URL -> Apply Now
+ * 3. Verified recruitment email -> Email Apply
+ * 4. Verified recruitment phone -> Contact HR
+ * 5. Otherwise -> draft_retry (never published in public feeds)
+ */
+export function resolveApplicationChannel(input: {
+  officialOrAtsUrl?: string | null;
+  linkedinJobUrl?: string | null;
+  recruitmentEmail?: string | null;
+  recruitmentPhone?: string | null;
+}): ResolvedApplicationChannel {
+  const official = sanitizeHttpUrl(input.officialOrAtsUrl);
+  if (official) {
+    try {
+      const host = new URL(official).hostname;
+      if (!isAggregatorListingHost(host)) {
+        return { channel: 'official_apply', label: 'Apply Now', url: official, shouldPublish: true };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const linkedin = sanitizeHttpUrl(input.linkedinJobUrl);
+  if (linkedin && isExactCanonicalLinkedInJobUrl(linkedin)) {
+    return { channel: 'linkedin_job', label: 'Apply Now', url: linkedin, shouldPublish: true };
+  }
+
+  const email = input.recruitmentEmail?.trim().toLowerCase() ?? '';
+  if (email && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
+    const local = email.slice(0, email.indexOf('@'));
+    if (!BLOCKED_EMAIL_PREFIXES.test(local)) {
+      return { channel: 'email_apply', label: 'Email Apply', url: `mailto:${email}`, shouldPublish: true };
+    }
+  }
+
+  const phone = input.recruitmentPhone?.replace(/[^\d+]/g, '') ?? '';
+  if (phone.replace(/\D/g, '').length >= 7 && phone.replace(/\D/g, '').length <= 15) {
+    return { channel: 'contact_hr', label: 'Contact HR', url: `tel:${phone}`, shouldPublish: true };
+  }
+
+  return { channel: 'draft_retry', label: 'Unavailable', url: null, shouldPublish: false };
+}
