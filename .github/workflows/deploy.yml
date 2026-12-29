@@ -789,6 +789,19 @@ jobs:
 
           node << 'EOF'
           const fs = require('fs');
+          const stringsPath = 'android/app/src/main/res/values/strings.xml';
+          let s = fs.readFileSync(stringsPath, 'utf8');
+          const ensureString = (name, value) => {
+            const esc = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const re = new RegExp('<string[^>]*name="' + name + '"[^>]*>[\\s\\S]*?</string>');
+            const tag = '<string name="' + name + '" translatable="false">' + esc + '</string>';
+            if (re.test(s)) s = s.replace(re, tag);
+            else s = s.replace('</resources>', '  ' + tag + '\n</resources>');
+          };
+          ensureString('expo_runtime_version', process.env.RUNTIME_VERSION);
+          ensureString('expo_updates_request_headers', JSON.stringify({ 'expo-channel-name': 'production' }));
+          fs.writeFileSync(stringsPath, s);
+
           const manifestPath = 'android/app/src/main/AndroidManifest.xml';
           let m = fs.readFileSync(manifestPath, 'utf8');
           const ensureMeta = (name, value) => {
@@ -799,9 +812,10 @@ jobs:
             else m = m.replace('</application>', '    ' + tag + '\n  </application>');
           };
           ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
-          ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', process.env.RUNTIME_VERSION);
-          ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', JSON.stringify({ 'expo-channel-name': 'production' }));
+          ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', '@string/expo_runtime_version');
+          ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', '@string/expo_updates_request_headers');
           fs.writeFileSync(manifestPath, m);
+          console.log('Configured strings.xml and AndroidManifest.xml with @string/expo_runtime_version=' + process.env.RUNTIME_VERSION);
 
           const gradlePath = 'android/app/build.gradle';
           let g = fs.readFileSync(gradlePath, 'utf8');
@@ -847,7 +861,7 @@ jobs:
       - name: Compile signed release APK with Gradle
         working-directory: MatchVerse/android
         env:
-          GOOGLE_SERVICES_JSON: ./google-services.json
+          GOOGLE_SERVICES_JSON: ../google-services.json
           EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           MV_KEYSTORE_PATH: ${{ runner.temp }}/matchverse-release.jks
           MV_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -890,11 +904,12 @@ jobs:
           if [ "$VERSION_NAME" != "$EXPECTED_VERSION_NAME" ]; then echo "::error::versionName mismatch"; exit 1; fi
           if [ "$VERSION_CODE" -le "$PREV_MAX" ]; then echo "::error::versionCode must exceed previous max"; exit 1; fi
 
-          XMLTREE=$("$BUILD_TOOLS/aapt2" dump xmltree MatchVerse-arm64.apk --file AndroidManifest.xml)
-          echo "$XMLTREE" | grep -q "https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa" || { echo "::error::Missing EXPO_UPDATE_URL"; exit 1; }
-          echo "$XMLTREE" | grep -q "$RUNTIME_VERSION" || { echo "::error::Missing EXPO_RUNTIME_VERSION"; exit 1; }
-          echo "$XMLTREE" | grep -q "expo-channel-name" || { echo "::error::Missing UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY"; exit 1; }
-          echo "$XMLTREE" | grep -q "production" || { echo "::error::Missing production channel"; exit 1; }
+          "$BUILD_TOOLS/aapt2" dump xmltree MatchVerse-arm64.apk --file AndroidManifest.xml > /tmp/apk_xmltree.txt
+          "$BUILD_TOOLS/aapt2" dump resources MatchVerse-arm64.apk > /tmp/apk_resources.txt
+          node scripts/verify-apk-updates.mjs \
+            --xmltree-file /tmp/apk_xmltree.txt \
+            --resources-file /tmp/apk_resources.txt \
+            --expected-runtime-version "$RUNTIME_VERSION"
 
           "$BUILD_TOOLS/apksigner" verify --print-certs MatchVerse-arm64.apk | tee certs.txt
           ACTUAL_CERT=$(grep -i "SHA-256 digest:" certs.txt | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
