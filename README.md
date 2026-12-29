@@ -4,9 +4,12 @@
   <img src="docs/screenshots/hero-banner.jpg" alt="MatchVerse AI Hero Banner" width="100%" />
 </p>
 
-**MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **Vite + React Admin Dashboard**, and **Supabase (Postgres, Auth, Storage, Realtime)**.
+**MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **Vite + React Admin Dashboard**, **Supabase (Postgres, Auth, Storage, Realtime)**, and **Firebase Firestore** (quota-aware reliability & migration).
 
-> **Internal QA APK Download:** [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (28.55 MB · `ai.matchverse.careers` · ARM64 internal test build)
+> **Production URLs:**
+> - **Backend API:** `https://matchverse-ai-android.onrender.com` (health: `/health`)
+> - **Admin Dashboard:** `https://matchverse-admin.onrender.com`
+> - **Internal QA APK:** [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (28.55 MB · `ai.matchverse.careers` · ARM64 internal test build)
 
 ---
 
@@ -29,12 +32,13 @@
 - **Support:** Official contact [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com) with in-app support tickets and administrator replies.
 
 ### Backend & Ingestion Worker (`backend/`)
-- **126-Source Master Catalog (`sourceCatalog.ts`):**
-  - **12 live-verified enabled sources** (0 rejected, 0 errors on latest runs):
-    - Zero-key public API/RSS: `workingnomads`, `remotive`, `himalayas` (paginated), `jobicy`, `remoteok`, `weworkremotely`, `arbeitnow` (including official regional domains).
-    - Direct official ATS boards: `greenhouse`, `lever`, `ashby`, `smartrecruiters`, `workable`.
-  - **1,686 published verified jobs** stored in Supabase (strict official URL verification for ATS boards and approved public-domain verification for zero-key APIs).
-  - Restricted/partner-only platforms (LinkedIn, HireDoor, Naukri, Indeed, Internshala, Foundit, Wellfound, Unstop) remain disabled with explicit blocker notes — never bypassed.
+- **Direct Application URL & 5-Tier Contact Resolver (`backend/src/services/jobDiscovery/`):**
+  - Resolves and verifies applications in strict priority order: **Official company/ATS vacancy URL** → **Verified exact canonical LinkedIn job URL** → **Verified recruitment email (`Email Apply`)** → **Verified recruitment phone (`Contact HR`)** → **Recoverable `draft` queue** (never exposed in public feeds).
+  - Unresolved jobs are strictly filtered out of both Supabase (`.eq('apply_url_kind', 'direct')`) and Firestore (`j.apply_url_kind === 'direct'`) public job feeds.
+  - **Live production snapshot:** ~**44,393** published jobs, **5,727** recoverable drafts, **4,527** companies (**2,644 / 58.4%** with logos), and **220** cached/discovered ATS boards (`greenhouse`, `ashby`, `lever`, `workable`, `smartrecruiters`, `recruitee`, `rippling`, `workday`).
+  - **Firebase reliability (`0031_firestore_reliability.sql`):** Shared distributed quota ledger (`public.firestore_quota_daily`, Spark 18k/day soft cap split: `8,100` migration / `3,600` ingestion / `2,700` enrichment / `1,800` discovery / `1,800` URL resolution) and durable spill queue (`public.firestore_spill_queue`).
+  - **Auto Logo Finder Admin UI (`admin/src/AutoLogoFinderCard.tsx`):** Live polling, batch/max configuration, Start/Resume/Stop controls, progress counters, and verified logo previews (`/api/v1/admin/logos/status|start|stop`).
+  - Restricted/partner-only platforms (LinkedIn live scraping, HireDoor scraping, etc.) remain gated behind explicit authorization flags — never bypassed.
 - **Structured Live Terminal Logging & SSE Stream:**
   - Every scan emits sanitized `[HH:mm:ss] [Source] [scan:id]` logs covering auth mode, pages, fetched, inserted, updated, duplicates, rejected counts with explicit `rejectionReasons`, expired jobs, errors, and duration.
   - Endpoints: `GET /api/v1/admin/scans/logs` (ring buffer) and `GET /api/v1/admin/scans/logs/stream` (Server-Sent Events with heartbeat).
@@ -76,7 +80,7 @@ cd backend
 npm install
 # Configure backend/.env (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, etc.)
 npm run build
-npm test          # 62/62 tests passing
+npm test          # 212/212 tests passing
 npm run start     # Runs Express API (default port 5000)
 ```
 
