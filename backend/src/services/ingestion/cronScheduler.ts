@@ -6,11 +6,6 @@ import { queue, state as getScanControlState } from './control.js';
 import { expireDueFirestoreJobs, shouldUseFirestoreForCatalog } from '../catalog/catalogProvider.js';
 import { runExpirySweep } from './runner.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
-import {
-  getHireDoorConfig,
-  getHireDoorStatus,
-  startHireDoorScan,
-} from './adapters/hiredoor.js';
 
 export type CronScheduleKind = 'daily_ist' | 'interval';
 export type CronStatus = 'idle' | 'running' | 'completed' | 'partial' | 'failed' | 'skipped';
@@ -231,58 +226,14 @@ async function runJobBody(scheduleId: string): Promise<{
   meta?: Record<string, unknown>;
 }> {
   if (scheduleId === 'hiredoor_incremental') {
-    const hd = await getHireDoorStatus();
-    if (hd.state.isActive) {
-      return {
-        status: 'skipped',
-        jobsProcessed: 0,
-        jobsInserted: 0,
-        jobsUpdated: 0,
-        jobsExpired: 0,
-        errorCount: 0,
-        summary: 'Skipped because a HireDoor scan is already active.',
-      };
-    }
-    const cfg = getHireDoorConfig();
-    startHireDoorScan({
-      category: 'both',
-      mode: 'incremental',
-      limit: cfg.maxJobsPerScan,
-      maxPages: cfg.maxPages,
-    });
-    const deadline = Date.now() + 15 * 60_000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 3_000));
-      const latest = await getHireDoorStatus();
-      if (!latest.state.isActive) {
-        const s = latest.state;
-        return {
-          status: s.status === 'failed' ? 'failed' : s.errorsCount > 0 ? 'partial' : 'completed',
-          jobsProcessed: s.processedCount,
-          jobsInserted: s.savedCount,
-          jobsUpdated: s.updatedCount,
-          jobsExpired: 0,
-          errorCount: s.errorsCount,
-          summary: s.message,
-          errorMessage: s.lastError ?? undefined,
-          meta: {
-            pages: s.totalPagesScanned,
-            duplicates: s.duplicateCount,
-            skippedNoApplyUrl: s.skippedNoApplyCount,
-            jobsPerMinute: s.jobsPerMinute,
-            durationMs: s.durationMs,
-          },
-        };
-      }
-    }
     return {
-      status: 'partial',
+      status: 'skipped',
       jobsProcessed: 0,
       jobsInserted: 0,
       jobsUpdated: 0,
       jobsExpired: 0,
       errorCount: 0,
-      summary: 'HireDoor scan still running after 15m wait window.',
+      summary: 'Skipped because the HireDoor scraper has been removed.',
     };
   }
 
