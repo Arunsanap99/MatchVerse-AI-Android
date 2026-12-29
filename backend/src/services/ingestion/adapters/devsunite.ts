@@ -16,7 +16,11 @@ const HUB_FEEDS = [
   '/jobs-in-germany.md',
   '/jobs-in-australia.md',
 ];
-const MAX_JOBS = process.env.RENDER_GIT_COMMIT ? 120 : 200;
+const MAX_JOBS = (() => {
+  const raw = Number.parseInt(process.env.DEVSUNITE_MAX_JOBS ?? '', 10);
+  if (Number.isFinite(raw) && raw >= 0) return raw;
+  return 0; // 0 = no artificial cap; process all unseen sitemap entries
+})();
 const CONCURRENCY = 4;
 const BATCH_DELAY_MS = 200;
 const HEADERS = {
@@ -75,14 +79,15 @@ export function prioritizeDevsUniteEntries(
     const tb = b.lastmod ? Date.parse(b.lastmod) || 0 : 0;
     return tb - ta;
   });
-  const selected = unseen.slice(0, limit).map((e) => e.path);
-  if (selected.length >= limit) return selected;
+  const effectiveLimit = limit > 0 ? limit : unseen.length;
+  const selected = unseen.slice(0, effectiveLimit).map((e) => e.path);
+  if (limit <= 0 || selected.length >= effectiveLimit) return selected;
 
-  // Fallback to already-seen entries (newest first) only if sitemap has fewer unseen jobs than limit
+  // Fallback to already-seen entries (newest first) only if sitemap has fewer unseen jobs than explicit limit
   const seenPaths = entries
     .filter((e) => existingSlugs.has(e.path.split('/').pop() || ''))
     .sort((a, b) => (Date.parse(b.lastmod || '') || 0) - (Date.parse(a.lastmod || '') || 0))
-    .slice(0, limit - selected.length)
+    .slice(0, effectiveLimit - selected.length)
     .map((e) => e.path);
   return Array.from(new Set([...selected, ...seenPaths]));
 }

@@ -4,6 +4,11 @@ import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { emitScanLog } from './logStream.js';
 import { queue, state as getScanControlState } from './control.js';
 import { expireDueFirestoreJobs, shouldUseFirestoreForCatalog } from '../catalog/catalogProvider.js';
+import {
+  getHireDoorConfig,
+  startHireDoorScan,
+  waitForHireDoorScan,
+} from './adapters/hiredoor.js';
 import { runExpirySweep } from './runner.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
 
@@ -226,14 +231,53 @@ async function runJobBody(scheduleId: string): Promise<{
   meta?: Record<string, unknown>;
 }> {
   if (scheduleId === 'hiredoor_incremental') {
+    const cfg = getHireDoorConfig();
+    if (!cfg.dailyEnabled || !cfg.email || !cfg.password) {
+      return {
+        status: 'skipped',
+        jobsProcessed: 0,
+        jobsInserted: 0,
+        jobsUpdated: 0,
+        jobsExpired: 0,
+        errorCount: 0,
+        summary: !cfg.dailyEnabled
+          ? 'Skipped because HIREDOOR_DAILY_SCAN_ENABLED is not true.'
+          : 'Skipped because HireDoor credentials are not configured.',
+      };
+    }
+    const started = startHireDoorScan({
+      category: 'both',
+      mode: 'incremental',
+      limit: cfg.maxJobsPerScan,
+      maxPages: cfg.maxPages,
+      batchSize: cfg.batchSize,
+    });
+    if (!started.started) {
+      return {
+        status: 'skipped',
+        jobsProcessed: 0,
+        jobsInserted: 0,
+        jobsUpdated: 0,
+        jobsExpired: 0,
+        errorCount: 0,
+        summary: started.error || 'HireDoor scan could not be started.',
+      };
+    }
+    const finalState = await waitForHireDoorScan();
     return {
-      status: 'skipped',
-      jobsProcessed: 0,
-      jobsInserted: 0,
-      jobsUpdated: 0,
+      status: finalState.status === 'failed' ? 'failed' : finalState.errorsCount > 0 ? 'partial' : 'completed',
+      jobsProcessed: finalState.processedCount,
+      jobsInserted: finalState.savedCount,
+      jobsUpdated: finalState.updatedCount,
       jobsExpired: 0,
-      errorCount: 0,
-      summary: 'Skipped because the HireDoor backend scraper has been removed.',
+      errorCount: finalState.errorsCount,
+      summary: finalState.message,
+      errorMessage: finalState.lastError ?? undefined,
+      meta: {
+        pagesScanned: finalState.totalPagesScanned,
+        duplicates: finalState.duplicateCount,
+        skippedNoApply: finalState.skippedNoApplyCount,
+      },
     };
   }
 

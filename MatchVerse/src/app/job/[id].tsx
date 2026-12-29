@@ -408,7 +408,12 @@ export default function JobDetailScreen() {
         )}
 
         {tab==='Overview'&&canApply&&applyTarget?.url&&(()=>{
-          const origSrcUrl = job.sources.find((s) => typeof s?.applyUrl === 'string' && /^https:\/\//i.test(s.applyUrl) && s.applyUrl !== applyTarget.url)?.applyUrl || null;
+          const origSrcUrl = job.sources.find((s) => {
+            if (typeof s?.applyUrl !== 'string' || !/^https:\/\//i.test(s.applyUrl) || s.applyUrl === applyTarget.url) return false;
+            return !/(^|\.)(hiredoor\.in|hiredoor\.com|devsunite\.com|jobgether\.com|remoteok\.com|remotive\.com|arbeitnow\.com|himalayas\.app|jobicy\.com)$/i.test(
+              new URL(s.applyUrl).hostname,
+            );
+          })?.applyUrl || null;
           return (
             <View style={{ gap: 8 }}>
               <Pressable style={ui.box} onPress={handleOpenApply}>

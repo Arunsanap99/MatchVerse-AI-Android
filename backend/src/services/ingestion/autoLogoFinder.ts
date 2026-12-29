@@ -82,7 +82,7 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
         let query = admin
           .from('companies')
           .select('id, name, slug, website, careers_url, logo_url, description, headquarters, industry, founded_year, employee_size, company_type, linkedin_url, verified')
-          .is('logo_url', null)
+          .or('logo_url.is.null,logo_url.eq.,logo_url.ilike.%hiredoor%')
           .order('id', { ascending: true })
           .limit(limit);
         if (lastId) query = query.gt('id', lastId);
@@ -141,6 +141,7 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
 
             if (
               !chosenLogo ||
+              /hiredoor/i.test(chosenLogo) ||
               !isValidCompanyLogo(chosenLogo) ||
               !isRasterLogoUrl(chosenLogo) ||
               !isValidCompanyLogoUrl(chosenLogo)
@@ -159,7 +160,11 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
             };
             if (!r.website && inferredDomain) patch.website = `https://${inferredDomain}`;
 
-            const { error: upErr } = await admin.from('companies').update(patch).eq('id', id).is('logo_url', null);
+            const { error: upErr } = await admin
+              .from('companies')
+              .update(patch)
+              .eq('id', id)
+              .or('logo_url.is.null,logo_url.eq.,logo_url.ilike.%hiredoor%');
             if (upErr) {
               state.failed++;
               continue;

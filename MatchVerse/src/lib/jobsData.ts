@@ -244,10 +244,14 @@ export async function fetchPublishedJobs(params?: {
     query = query.eq('remote', true);
   } else if (params?.region === 'india') {
     query = query.or(
-      'country.ilike.%india%,country.eq.IN,location.ilike.%india%,location.ilike.%bangalore%,location.ilike.%bengaluru%,location.ilike.%hyderabad%,location.ilike.%pune%,location.ilike.%mumbai%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%',
+      'country.ilike.%india%,country.eq.IN,location.ilike.%india%,location.ilike.%bangalore%,location.ilike.%bengaluru%,location.ilike.%hyderabad%,location.ilike.%pune%,location.ilike.%mumbai%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,location.ilike.%kolkata%,location.ilike.%ahmedabad%,location.ilike.%jaipur%,location.ilike.%kochi%,location.ilike.%indore%,location.ilike.%chandigarh%,location.ilike.%maharashtra%,location.ilike.%karnataka%,location.ilike.%tamil nadu%,location.ilike.%telangana%,location.ilike.%gujarat%,location.ilike.%rajasthan%',
     );
   } else if (params?.region === 'international') {
     query = query.not('country', 'ilike', '%india%').neq('country', 'IN');
+  }
+  if (params?.region !== 'international') {
+    // Keep default feeds in English (exclude non-English regional boards like Sweden/Brazil)
+    query = query.not('source_id', 'in', '(jobtech_sweden,gupy)');
   }
   if (params?.location?.trim()) {
     query = query.ilike('location', `%${escapeLike(params.location.trim())}%`);
@@ -256,11 +260,18 @@ export async function fetchPublishedJobs(params?: {
     query = query.eq('company_id', params.companyId);
   }
 
+  const NON_ENGLISH_RE =
+    /\b(till|och|för|med|sverige|söker|vi\s+söker|tjänst|anställning|händig|tekniker|m\/w\/d|w\/m\/d|d\/m\/w|h\/f|f\/h|gesucht|für|und|desenvolvedor|analista\s+de|estágio|vaga\s+de|código\s+da\s+vaga|ingenieur|kaufmann|kauffrau|mitarbeiter)\b|[åäöÅÄÖ]/i;
   const run = (async () => {
     const { data, count, error } = await query;
     if (error) throw new Error(error.message);
+    const mapped = (data ?? []).map((r) => mapJob(r as Record<string, unknown>));
+    const items =
+      params?.region === 'international'
+        ? mapped
+        : mapped.filter((j) => !NON_ENGLISH_RE.test(`${j.title} ${j.location ?? ''}`));
     const result = {
-      items: (data ?? []).map((r) => mapJob(r as Record<string, unknown>)),
+      items,
       total: count ?? 0,
     };
     if (canCache) {

@@ -40,7 +40,7 @@ export default function Jobs() {
   const { user } = useAuth();
   const cardMatch = useCardMatch(user?.id);
   const [category, choose] = useState(params.category || categories[0]),
-    [region, setRegion] = useState<'all' | 'india' | 'international' | 'remote'>('all'),
+    [region, setRegion] = useState<'all' | 'india' | 'international' | 'remote'>('india'),
     [q, type] = useState(params.q || ''),
     [company, employer] = useState(params.company || ''),
     [location, city] = useState(''),

@@ -84,6 +84,38 @@ export function dueForScan(row:{config?:{intervalMinutes?:number}|null;last_scan
   const interval=row.config?.intervalMinutes;
   return !interval||!row.last_scan_at||Date.parse(row.last_scan_at)+interval*60000<=now;
 }
+const INDIA_FIRST_PRIORITY = [
+  'devsunite',
+  'greenhouse',
+  'lever',
+  'ashby',
+  'workday',
+  'smartrecruiters',
+  'oracle_cloud',
+  'successfactors',
+  'workable',
+  'bamboohr',
+  'recruitee',
+  'rippling',
+  'pinpoint',
+  'breezy',
+  'jazzhr',
+  'manatal',
+  'teamtailor',
+  'himalayas',
+  'himalayas_search',
+  'remoteok',
+  'remotive',
+  'jobicy',
+  'weworkremotely',
+  'workingnomads',
+  'arbeitnow',
+];
+const sourcePriorityRank = (id: string) => {
+  const idx = INDIA_FIRST_PRIORITY.indexOf(id);
+  return idx === -1 ? INDIA_FIRST_PRIORITY.length : idx;
+};
+
 export async function queue(id?: string, retry = false, scheduled = false) {
   const r = await db().from('job_sources').select('id,config,last_scan_at').eq('enabled', true).order('id');
   if (r.error) throw r.error;
@@ -94,7 +126,11 @@ export async function queue(id?: string, retry = false, scheduled = false) {
   const credentials = await db().from('source_credentials').select('source_id');
   if (credentials.error) throw credentials.error;
   const stored = new Set<string>(credentials.data.map(x => x.source_id));
-  const ids = r.data.filter(x=>!scheduled||dueForScan(x)).map((x) => String(x.id)).filter(i => !credentialBlocker(i, stored));
+  const ids = r.data
+    .filter(x => !scheduled || dueForScan(x))
+    .map((x) => String(x.id))
+    .filter(i => !credentialBlocker(i, stored))
+    .sort((a, b) => sourcePriorityRank(a) - sourcePriorityRank(b) || a.localeCompare(b));
   for (const row of r.data) {
     const reason = credentialBlocker(row.id, stored);
     if (reason)

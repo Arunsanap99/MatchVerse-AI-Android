@@ -44,7 +44,7 @@ export default function Home() {
         fail('');
         try {
           if (refresh) invalidateJobCache();
-          const jobs = await fetchPublishedJobs({ limit: 50 });
+          const jobs = await fetchPublishedJobs({ region: 'india', limit: 50 });
           if (!active) return;
           list(jobs.items);
           if (!user) return;
