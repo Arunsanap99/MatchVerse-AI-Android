@@ -841,16 +841,18 @@ export async function persistJobs(
     errors.push(...result.errors);
   }
   const writes = [...unique];
-  for (let i = 0; i < writes.length; i += 8) {
-    await Promise.all(writes.slice(i, i + 8).map(async ([id, patch]) => {
+  // Lower concurrency (3 instead of 8) and add backoff retries to avoid free-tier Postgres 57014 timeouts
+  // during large batch updates (e.g. Himalayas ~400 rows).
+  for (let i = 0; i < writes.length; i += 3) {
+    await Promise.all(writes.slice(i, i + 3).map(async ([id, patch]) => {
       for (let attempt = 0; ; attempt++) {
         const { error } = await admin.from('jobs').update(patch).eq('id', id);
         if (!error) { updated++; return; }
-        if (attempt >= 2 || !['57014', '40001', '40P01', '55P03'].includes(error.code)) {
+        if (attempt >= 4 || !['57014', '40001', '40P01', '55P03'].includes(error.code)) {
           errors.push('job update: ' + error.message);
           return;
         }
-        await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt + Math.random() * 250));
+        await new Promise(resolve => setTimeout(resolve, 600 * 2 ** attempt + Math.random() * 300));
       }
     }));
   }

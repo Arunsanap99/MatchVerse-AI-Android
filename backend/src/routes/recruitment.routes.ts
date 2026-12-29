@@ -6,6 +6,7 @@ import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
 import { loadFxRates } from '../services/fxRates.js';
+import { translateToEnglishCached } from '../services/translation.js';
 import {
   clearFirestoreCatalogCache,
   getFirestoreCatalogStats,
@@ -312,15 +313,16 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     if (source) query = query.eq('source_id', source);
     if (companyId) query = query.eq('company_id', companyId);
 
-    // Default to India + eligible remote roles on unfiltered feeds so non-English regional boards
-    // (such as Sweden's Platsbanken) never crowd out the top of Latest Hiring. International jobs
+    // Default to India + globally-eligible remote roles on unfiltered feeds so non-English
+    // regional boards (Sweden's Platsbanken) and country-locked foreign remote postings (e.g.
+    // "Remote, us", "Europe - Remote") never crowd out Latest Hiring. International jobs
     // remain accessible via explicit filters (location, source, company, q, or market=all).
     const hasExplicitMarketScope = Boolean(q || location || source || company || companyId || market === 'all');
     if (market === 'india' || (!hasExplicitMarketScope && !market)) {
       query = query
         .neq('source_id', 'jobtech_sweden')
         .or(
-          'country.ilike.%india%,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,remote.eq.true',
+          'country.ilike.%india%,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,location.ilike.%worldwide%,location.ilike.%anywhere%,location.ilike.%global%,location.ilike.%apac%',
         );
     }
     if (remote !== undefined) query = query.eq('remote', remote);
@@ -358,8 +360,21 @@ recruitmentRouter.get('/jobs', async (req, res) => {
 
     const { data, count, error } = await query;
     if (error) throw new Error('JOBS_QUERY_FAILED');
+    const items = (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>));
+    // Translate non-English job titles on demand with bounded LRU cache + 200/day free-tier cap.
+    const toTranslate = items.slice(0, 10);
+    await Promise.all(
+      toTranslate.map(async (item) => {
+        if (typeof item.title !== 'string') return;
+        const tr = await translateToEnglishCached(item.title);
+        if (tr.translated) {
+          (item as Record<string, unknown>).originalTitle = tr.originalText;
+          item.title = tr.text;
+        }
+      }),
+    );
     return {
-      items: (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>)),
+      items,
       total: count ?? 0,
       page,
       limit,

@@ -146,11 +146,21 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
   const rows: Record<string, unknown>[] = [];
   const seen = new Set<string>();
   const maxPages = 100;
+  let offset = 0;
+  let emptyRetries = 0;
   for (let page = 0; page < maxPages; page++) {
-    const data = await fetchJson<{content: Record<string,unknown>[]; totalFound:number}>(
+    const url =
       'https://api.smartrecruiters.com/v1/companies/' + encodeURIComponent(companyId) +
-      '/postings?limit=100&offset=' + rows.length);
+      '/postings?limit=100&offset=' + offset;
+    let data = await fetchJson<{content: Record<string,unknown>[]; totalFound:number}>(url);
     if (!Array.isArray(data.content) || !Number.isInteger(data.totalFound)) throw Error('Invalid postings feed');
+    if (!data.content.length && offset < data.totalFound && emptyRetries < 2) {
+      emptyRetries++;
+      await new Promise((r) => setTimeout(r, 800 * emptyRetries));
+      data = await fetchJson<{content: Record<string,unknown>[]; totalFound:number}>(url);
+      if (!Array.isArray(data.content) || !Number.isInteger(data.totalFound)) throw Error('Invalid postings feed');
+    }
+    const pageCount = data.content.length;
     for (const item of data.content) {
       const itemCompanyId = String((item.company as { identifier?: string })?.identifier ?? '');
       const itemId = String(item.id ?? '');
@@ -165,8 +175,14 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
       seen.add(itemId);
       rows.push(item);
     }
-    if (rows.length >= data.totalFound) break;
-    if (!data.content.length || page === maxPages - 1) throw Error('Incomplete postings feed');
+    offset += pageCount;
+    if (offset >= data.totalFound || rows.length >= data.totalFound) break;
+    if (!pageCount) {
+      const churnTolerance = Math.max(5, Math.ceil(data.totalFound * 0.02));
+      if (rows.length > 0 && data.totalFound - rows.length <= churnTolerance) break;
+      throw Error('Incomplete postings feed');
+    }
+    if (page === maxPages - 1) throw Error('Incomplete postings feed');
   }
   return rows.map((j) => {
     const loc = j.location as { city?: string; country?: string; remote?: boolean } | undefined;
