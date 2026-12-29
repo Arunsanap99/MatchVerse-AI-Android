@@ -65,6 +65,7 @@ const AGG_SOURCES = [
   'nodesk',
   'himalayas_search',
   'remotive',
+  'hiredoor',
 ];
 
 const NON_VACANCY_RE =
@@ -151,6 +152,46 @@ async function probeUnregisteredBoard(company: string): Promise<{ type: Supporte
         };
       }
     }
+    if (!knownBoardSet.has(`workable:${slug}`)) {
+      const d = await fetchJsonSafe(`https://apply.workable.com/api/v1/widget/accounts/${slug}?details=true`);
+      if (Array.isArray(d?.jobs) && d.jobs.length > 0 && normalizeCompanyName(d?.name ?? slug) === norm) {
+        return {
+          type: 'workable',
+          slug,
+          jobs: d.jobs.map((j: any) => ({ companyName: d?.name || company, title: j.title, location: [j.city, j.country].filter(Boolean).join(', ') || null, applyUrl: j.url || j.shortlink, sourceId: 'workable' })),
+        };
+      }
+    }
+    if (!knownBoardSet.has(`smartrecruiters:${slug}`)) {
+      const d = await fetchJsonSafe(`https://api.smartrecruiters.com/v1/companies/${slug}/postings?limit=50&offset=0`);
+      if (Array.isArray(d?.content) && d.content.length > 0 && normalizeCompanyName(d.content[0]?.company?.name ?? slug) === norm) {
+        return {
+          type: 'smartrecruiters',
+          slug,
+          jobs: d.content.map((j: any) => ({ companyName: company, title: j.name, location: [j.location?.city, j.location?.country].filter(Boolean).join(', ') || null, applyUrl: `https://jobs.smartrecruiters.com/${slug}/${j.id}`, sourceId: 'smartrecruiters' })),
+        };
+      }
+    }
+    if (!knownBoardSet.has(`recruitee:${slug}`)) {
+      const d = await fetchJsonSafe(`https://${slug}.recruitee.com/api/offers/`);
+      if (Array.isArray(d?.offers) && d.offers.length > 0 && normalizeCompanyName(slug) === norm) {
+        return {
+          type: 'recruitee',
+          slug,
+          jobs: d.offers.map((j: any) => ({ companyName: company, title: j.title, location: [j.city, j.country].filter(Boolean).join(', ') || null, applyUrl: j.careers_url || `https://${slug}.recruitee.com/o/${j.slug}`, sourceId: 'recruitee' })),
+        };
+      }
+    }
+    if (!knownBoardSet.has(`rippling:${slug}`)) {
+      const d = await fetchJsonSafe(`https://api.rippling.com/platform/api/ats/v1/board/${slug}/jobs`);
+      if (Array.isArray(d) && d.length > 0 && normalizeCompanyName(slug) === norm) {
+        return {
+          type: 'rippling',
+          slug,
+          jobs: d.map((j: any) => ({ companyName: company, title: j.name, location: j.workLocation ?? null, applyUrl: j.url || `https://ats.rippling.com/${slug}/jobs/${j.id}`, sourceId: 'rippling' })),
+        };
+      }
+    }
   }
   return null;
 }
@@ -165,6 +206,31 @@ async function main() {
   const cp = loadCheckpoint(reset);
   const admin = getSupabaseAdminClient();
   if (!admin) throw new Error('SUPABASE_SERVICE_ROLE_KEY required.');
+
+  // Load persisted companies.ats_type & companies.ats_identifier into the resolver (including boards discovered by company research)
+  const { data: dbAtsRows } = await admin
+    .from('companies')
+    .select('name, ats_type, ats_identifier')
+    .not('ats_type', 'is', null)
+    .not('ats_identifier', 'is', null)
+    .limit(2000);
+  let loadedDbBoards = 0;
+  for (const row of dbAtsRows ?? []) {
+    const type = String(row.ats_type || '').toLowerCase() as SupportedAtsType;
+    const slug = String(row.ats_identifier || '').trim();
+    const name = String(row.name || '').trim();
+    if (!type || !slug || !name) continue;
+    const key = `${type}:${slug.toLowerCase()}`;
+    if (knownBoardSet.has(key)) continue;
+    knownBoardSet.add(key);
+    const norm = normalizeCompanyName(name);
+    if (!norm) continue;
+    const list = knownBoardsByNorm.get(norm) ?? [];
+    list.push({ type, slug, name });
+    knownBoardsByNorm.set(norm, list);
+    loadedDbBoards++;
+  }
+  console.log(`[resolveSupabaseAggregatorUrls] loaded ${loadedDbBoards} persisted company ATS board(s) from Supabase`);
 
   const stats: Record<string, { scanned: number; alreadyDirect: number; upgradedDirect: number; stillUnresolved: number }> = {};
   const unresolvedByCompany = new Map<string, Array<{ id: string; source: string; company: string; title: string; location: string | null; apply_url: string; job_details_url: string | null }>>();

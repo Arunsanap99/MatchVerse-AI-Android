@@ -2,6 +2,7 @@ import {
   firestoreQuota,
   isFirestoreConfigured,
 } from '../../lib/firestore.js';
+import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../allotemetech/atsMatcher.js';
 import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
 import type { NormalizedJob } from '../ingestion/types.js';
 import { resolveJobCompanyLogoFallback } from '../ingestion/companyLogos.js';
@@ -185,6 +186,30 @@ export async function enrichJobsWithFreeUrlDiscovery(
         if (!options?.fetchJsonLd) {
           const livePool = await fetchLiveCompanyAtsPoolCached(j.companyName);
           if (livePool.length) {
+            const normCo = normalizeCompanyName(j.companyName);
+            const platform = livePool[0]?.sourceId || 'greenhouse';
+            const normTarget = tokenizeTitle(j.title).join(' ');
+            const cacheKey = `jobs:${normCo}:${platform === 'workday' ? normTarget : 'all'}`;
+            const alloteCache = new Map<string, unknown>([
+              [`co:${j.companyName.toLowerCase().replace(/[^a-z0-9]/g, '')}`, [{ _id: normCo, name: j.companyName, slug: normCo, platform } satisfies AlloteMeAtsCompany]],
+              [cacheKey, livePool.map((p) => ({
+                externalId: p.applyUrl ?? '',
+                title: p.title,
+                postedAt: new Date(),
+                applyLink: p.applyUrl ?? '',
+                location: p.location ?? '',
+                workMode: /remote/i.test(p.location ?? '') ? 'Remote' : 'On-site',
+                jobType: 'Full-time',
+                department: '',
+                description: '',
+              }))],
+            ]);
+            const alloteMatch = await findMatchingAtsApplyLink(j.companyName, j.title, j.location ?? '', alloteCache, async () => []);
+            if (alloteMatch?.applyLink && !isAggregatorListingHost(new URL(alloteMatch.applyLink).hostname)) {
+              console.log(`[allotemetech.atsMatcher] (firestore) ${j.companyName} - ${j.title} -> ${alloteMatch.applyLink}`);
+              out[idx] = { ...j, jobDetailsUrl: j.jobDetailsUrl ?? j.applyUrl, applyUrl: alloteMatch.applyLink };
+              return;
+            }
             const liveMatch = resolveLeadWithEvidence(
               { companyName: j.companyName, title: j.title, location: j.location, postedAt: j.postedAt },
               livePool,

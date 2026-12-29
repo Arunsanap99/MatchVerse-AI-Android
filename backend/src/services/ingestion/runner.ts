@@ -660,23 +660,29 @@ export async function persistJobs(
         normUrls.applyUrlKind !== 'direct' && job.descriptionText
           ? extractDirectApplyLinkFromHtml(job.descriptionText)
           : null;
-      if (extractedFromDesc) {
-        console.log(`[allotemetech.directApplyExtractor] ${job.companyName} - ${job.title} -> ${extractedFromDesc}`);
-      }
-      const effectiveApplyUrl = extractedFromDesc ?? normUrls.applyUrl;
-      const effectiveDirect = Boolean(extractedFromDesc) || normUrls.applyUrlKind === 'direct';
+      const candidateApplyUrl = extractedFromDesc ?? normUrls.applyUrl;
+      const candidateDirect =
+        normUrls.applyUrlKind === 'direct' ||
+        Boolean(extractedFromDesc && /^https?:\/\//i.test(extractedFromDesc));
       const resolvedDest = resolveUniversalDestination({
-        officialEmployerUrl: effectiveDirect ? effectiveApplyUrl : null,
-        atsUrl: effectiveDirect ? effectiveApplyUrl : null,
+        officialEmployerUrl: candidateDirect ? candidateApplyUrl : null,
+        atsUrl: candidateDirect ? candidateApplyUrl : null,
         originalSourceUrl: job.applyUrl,
         sourceId: job.sourceId,
       });
+      const verifiedDirect =
+        Boolean(resolvedDest.selectedUrl) &&
+        (resolvedDest.destinationType === 'official_direct_apply' ||
+          resolvedDest.destinationType === 'official_ats_apply');
+      if (extractedFromDesc && verifiedDirect) {
+        console.log(`[allotemetech.directApplyExtractor] ${job.companyName} - ${job.title} -> ${resolvedDest.selectedUrl}`);
+      }
       const isAtsFeed =
         ATS_TYPES.has(job.sourceId as SupportedAtsType) ||
         EXPANDED_NEW_ATS_IDS.has(job.sourceId as ExpandedNewAtsType);
       const vacancyEvidence = classifyVacancyFromSignals({
         sourceId: job.sourceId,
-        applyUrl: resolvedDest.selectedUrl ?? normUrls.applyUrl,
+        applyUrl: verifiedDirect ? resolvedDest.selectedUrl! : normUrls.applyUrl,
         expiresAt: job.expiresAt,
         presentInCompleteAtsFeed: isAtsFeed ? true : undefined,
         feedWasComplete: isAtsFeed ? true : undefined,
@@ -695,11 +701,11 @@ export async function persistJobs(
         experience_level: job.experienceLevel,
         ...payColumns(job),
         description_text: job.descriptionText,
-        apply_url: effectiveDirect ? (resolvedDest.selectedUrl ?? effectiveApplyUrl) : job.applyUrl,
+        apply_url: verifiedDirect ? resolvedDest.selectedUrl! : job.applyUrl,
         company_website_url: normUrls.companyWebsiteUrl,
         company_careers_url: normUrls.companyCareersUrl,
-        job_details_url: normUrls.jobDetailsUrl ?? (effectiveDirect && effectiveApplyUrl !== job.applyUrl ? job.applyUrl : null),
-        apply_url_kind: effectiveDirect ? 'direct' : normUrls.applyUrlKind,
+        job_details_url: normUrls.jobDetailsUrl ?? (verifiedDirect && resolvedDest.selectedUrl !== job.applyUrl ? job.applyUrl : null),
+        apply_url_kind: verifiedDirect ? 'direct' : (normUrls.applyUrlKind === 'listing' ? 'listing' : 'unavailable'),
         vacancy_verification_evidence: vacancyEvidence,
         source_id: job.sourceId,
         sources: job.sources,
