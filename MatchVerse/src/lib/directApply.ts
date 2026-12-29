@@ -3,7 +3,7 @@ export type ApplyUrlKind = 'direct' | 'listing' | 'unavailable';
 export interface ApplyTarget {
   url: string | null;
   kind: ApplyUrlKind;
-  label: 'Apply Now' | 'Unavailable';
+  label: 'Apply Now' | 'Email Apply' | 'Contact HR' | 'Unavailable';
   isDirect: boolean;
   host: string | null;
   jobDetailsUrl: string | null;
@@ -85,6 +85,23 @@ export function safeExternalHttpsUrl(raw: string | null | undefined): string | n
 function isAggregatorHost(host: string): boolean {
   const h = host.toLowerCase();
   return AGGREGATOR_HOSTS.has(h) || /(^|\.)arbeitnow\./i.test(h);
+}
+
+// Contact destinations are permitted only when the persisted application kind
+// explicitly marks them direct. Never forward arbitrary URI schemes or query parameters.
+export function safeVerifiedContactUrl(raw: string | null | undefined, kind?: ApplyUrlKind | null): string | null {
+  if (kind !== 'direct' || !raw) return null;
+  const value = raw.trim();
+  const email = /^mailto:([a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,})$/i.exec(value);
+  if (email) {
+    const [local, domain] = email[1].toLowerCase().split('@');
+    if (!isAggregatorHost(domain) && !BLOCKED_HOST_RE.test(domain) &&
+        !/^(?:support|help|billing|sales|info|contact|noreply|no-reply|privacy|legal|admin)$/i.test(local)) {
+      return 'mailto:' + email[1];
+    }
+  }
+  if (/^tel:\+?\d{7,15}$/i.test(value)) return 'tel:' + value.slice(4);
+  return null;
 }
 
 function deriveCareersFallback(url: string): string | null {
@@ -224,7 +241,15 @@ export function resolveApplyTarget(job: {
     safeExternalHttpsUrl(job.companyCareersUrl || job.company?.careers_url) ||
     (rawApply ? deriveCareersFallback(rawApply) : null);
 
-  if (expired || (!rawApply && !rawDetails)) {
+  const contact = safeVerifiedContactUrl(job.applyUrl, job.applyUrlKind);
+  if (!expired && contact) {
+    return {
+      url: contact, kind: 'direct', label: contact.startsWith('mailto:') ? 'Email Apply' : 'Contact HR',
+      isDirect: true, host: null, jobDetailsUrl: rawDetails, companyWebsiteUrl, companyCareersUrl,
+    };
+  }
+
+  if (expired || job.applyUrlKind === 'unavailable' || (!rawApply && !rawDetails)) {
     return {
       url: null,
       kind: 'unavailable',

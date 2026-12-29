@@ -156,7 +156,7 @@ export default function SavedJobsScreen() {
               jobDetailsUrl: job.sources?.[0]?.jobDetailsUrl,
               companyWebsiteUrl: job.sources?.[0]?.companyWebsiteUrl,
               companyCareersUrl: job.sources?.[0]?.companyCareersUrl,
-              applyUrlKind: job.sources?.[0]?.applyUrlKind,
+              applyUrlKind: job.apply_url_kind ?? job.sources?.[0]?.applyUrlKind,
               expiresAt: job.expires_at,
               company: job.company,
             });
@@ -191,7 +191,7 @@ export default function SavedJobsScreen() {
                 <SalaryLabel value={job.salary_text} country={job.country} location={job.location} />
                 <View style={styles.footer}>
                   <Text style={styles.meta}>Saved {formatRelativeDate(item.created_at)}</Text>
-                  {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,expiresAt:job.expires_at})&&target.kind!=='unavailable'?(<Pressable
+                  {job.status==='published'&&verifiedJobUrl({companyName:job.company_name,sourceId:job.source_id,applyUrl:job.apply_url,applyUrlKind:job.apply_url_kind,expiresAt:job.expires_at})&&target.kind!=='unavailable'?(<Pressable
                     onPress={() => router.push(('/apply/' + job.id) as never)}
                     hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                     style={{

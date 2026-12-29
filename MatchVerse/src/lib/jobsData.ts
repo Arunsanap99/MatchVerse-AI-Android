@@ -1,5 +1,5 @@
 import { cleanPosting } from '@/components/mv/cleanPosting';
-import { resolveApplyTarget, type ApplyUrlKind } from '@/lib/directApply';
+import { resolveApplyTarget, safeVerifiedContactUrl, type ApplyUrlKind } from '@/lib/directApply';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 
 export interface LiveJob {
@@ -40,7 +40,7 @@ export interface LiveCompany {
 }
 
 const CARD_COLS =
-  'id, min_years, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, employment_type, experience_level, salary_text, apply_url, source_id, sources, skills, posted_at, expires_at';
+  'id, min_years, title, company_id, company_name, company:companies(logo_url,website,careers_url), location, country, remote, employment_type, experience_level, salary_text, apply_url, apply_url_kind, source_id, sources, skills, posted_at, expires_at';
 
 const JOBS_CACHE_TTL_MS = 15_000;
 const JOBS_CACHE_MAX = 20;
@@ -84,7 +84,7 @@ function mapJob(r: Record<string, unknown>): LiveJob {
       company?.careers_url ??
       null,
     applyUrlKind:
-      (r.apply_url_kind === 'direct' || r.apply_url_kind === 'listing' ? r.apply_url_kind : null) ??
+      (r.apply_url_kind === 'direct' || r.apply_url_kind === 'listing' || r.apply_url_kind === 'unavailable' ? r.apply_url_kind : null) ??
       primaryRef?.applyUrlKind ??
       null,
     expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
@@ -459,9 +459,11 @@ function isExactLinkedInVacancy(u: URL): boolean {
   return /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i.test(u.pathname);
 }
 
-export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'applyUrl' | 'expiresAt'>) {
+export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'applyUrl' | 'applyUrlKind' | 'expiresAt'>) {
   if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) return false;
   if (!j.applyUrl || !j.applyUrl.trim()) return false;
+  if (j.applyUrlKind === 'unavailable') return false;
+  if (safeVerifiedContactUrl(j.applyUrl, j.applyUrlKind)) return true;
   try {
     const u = new URL(j.applyUrl.trim());
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
@@ -491,7 +493,7 @@ export async function resolveApplication(id: string) {
   if (!j || !verifiedJobUrl(j)) return null;
   const target = resolveApplyTarget(j);
   if (!target.url) return null;
-  if (j.sourceId !== 'lever') return target.url;
+  if (j.sourceId !== 'lever' || !target.url.startsWith('https://')) return target.url;
   const c = new AbortController(),
     timer = setTimeout(() => c.abort(), 12000);
   try {

@@ -537,7 +537,7 @@ export function Apply() {
       footer={
         value && canApply && target && (
           <View style={{ gap: 8 }}>
-            {btn(target.isDirect ? 'Apply Now' : 'View Job & Apply', async () => {
+            {btn(target.label, async () => {
               const url = await resolveApplication(id);
               if (!url) throw Error('This listing is unavailable');
               await Linking.openURL(url);

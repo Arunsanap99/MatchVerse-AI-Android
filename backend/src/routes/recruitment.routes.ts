@@ -42,10 +42,10 @@ function mapJobCard(row: Record<string, unknown>) {
   });
   const rawApplyStr = typeof row.apply_url === 'string' ? row.apply_url : '';
   const channel = resolveApplicationChannel({
-    officialOrAtsUrl: urls.applyUrlKind === 'direct' ? urls.applyUrl : null,
+    officialOrAtsUrl: row.apply_url_kind !== 'unavailable' && urls.applyUrlKind === 'direct' ? urls.applyUrl : null,
     linkedinJobUrl: row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl) ? urls.applyUrl : null,
-    recruitmentEmail: rawApplyStr.toLowerCase().startsWith('mailto:') ? rawApplyStr.slice(7).split('?')[0] : null,
-    recruitmentPhone: rawApplyStr.toLowerCase().startsWith('tel:') ? rawApplyStr.slice(4) : null,
+    recruitmentEmail: row.apply_url_kind === 'direct' && /^mailto:[^?]+$/i.test(rawApplyStr) ? rawApplyStr.slice(7) : null,
+    recruitmentPhone: row.apply_url_kind === 'direct' && /^tel:\+?\d{7,15}$/i.test(rawApplyStr) ? rawApplyStr.slice(4) : null,
   });
   return {
     id: row.id,

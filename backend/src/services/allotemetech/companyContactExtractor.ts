@@ -109,15 +109,15 @@ export function resolveApplicationChannel(input: {
   }
 
   const email = input.recruitmentEmail?.trim().toLowerCase() ?? '';
-  if (email && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
+  if (email && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) {
     const local = email.slice(0, email.indexOf('@'));
-    if (!BLOCKED_EMAIL_PREFIXES.test(local)) {
+    if (!BLOCKED_EMAIL_PREFIXES.test(local) && !isAggregatorListingHost(email.slice(email.indexOf('@') + 1))) {
       return { channel: 'email_apply', label: 'Email Apply', url: `mailto:${email}`, shouldPublish: true };
     }
   }
 
   const phone = input.recruitmentPhone?.replace(/[^\d+]/g, '') ?? '';
-  if (phone.replace(/\D/g, '').length >= 7 && phone.replace(/\D/g, '').length <= 15) {
+  if (/^\+?\d{7,15}$/.test(phone)) {
     return { channel: 'contact_hr', label: 'Contact HR', url: `tel:${phone}`, shouldPublish: true };
   }
 

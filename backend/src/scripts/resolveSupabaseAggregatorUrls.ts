@@ -200,6 +200,7 @@ async function main() {
   const dryRun = process.argv.includes('--dry-run');
   const reset = process.argv.includes('--reset-checkpoint');
   const retryMisses = process.argv.includes('--retry-misses');
+  const draftUnresolved = process.argv.includes('--draft-unresolved');
   const batchSize = Math.min(200, Math.max(10, Number.parseInt(getArg('--batch-size=') || '100', 10) || 100));
   const maxCompanies = Math.max(0, Number.parseInt(getArg('--max-companies=') || process.env.MAX_PROBE_COMPANIES || '0', 10) || 0); // 0 = no fixed cap
   const t0 = Date.now();
@@ -239,10 +240,11 @@ async function main() {
   );
 
   const stats: Record<string, { scanned: number; alreadyDirect: number; upgradedDirect: number; stillUnresolved: number }> = {};
-  const unresolvedByCompany = new Map<string, Array<{ id: string; source: string; company: string; title: string; location: string | null; apply_url: string; job_details_url: string | null; description_text: string | null }>>();
+  const unresolvedByCompany = new Map<string, Array<{ id: string; source: string; company: string; title: string; location: string | null; apply_url: string; job_details_url: string | null; description_text: string | null; updated_at: string | null }>>();
   let descExtractedUpgrades = 0;
+  let movedToDraft = 0;
 
-  // 1. Paginate through ALL published rows across all 12 sources (NO 1,000-row cap!)
+  // 1. Paginate through published rows and unavailable retry drafts across all 12 sources (NO 1,000-row cap!)
   //    Execute AlloteMeTech extractDirectApplyLinkFromHtml on description_text FIRST (zero ATS HTTP cost!).
   for (const src of AGG_SOURCES) {
     const s = { scanned: 0, alreadyDirect: 0, upgradedDirect: 0, stillUnresolved: 0 };
@@ -251,15 +253,16 @@ async function main() {
     for (let offset = 0; ; offset += PAGE) {
       const { data: rows, error } = await admin
         .from('jobs')
-        .select('id, company_name, title, location, apply_url, job_details_url, description_text')
-        .eq('status', 'published')
+        .select('id, company_name, title, location, apply_url, job_details_url, description_text, status, apply_url_kind, updated_at')
+        .or('status.eq.published,and(status.eq.draft,apply_url_kind.eq.unavailable)')
+        .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
         .eq('source_id', src)
         .order('id')
         .range(offset, offset + PAGE - 1);
       if (error || !rows?.length) break;
       for (const r of rows) {
         s.scanned++;
-        if (!isAggUrl(r.apply_url)) {
+        if (r.status !== 'draft' && r.apply_url_kind !== 'unavailable' && !isAggUrl(r.apply_url)) {
           s.alreadyDirect++;
           continue;
         }
@@ -272,20 +275,24 @@ async function main() {
             if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
               if (!dryRun) {
                 const nowIso = new Date().toISOString();
-                const { error: upErr } = await admin
+                const { error: upErr, data: updated } = await admin
                   .from('jobs')
                   .update({
                     apply_url: dest.selectedUrl,
                     job_details_url: r.job_details_url ?? r.apply_url,
                     apply_url_kind: 'direct',
+                    status: 'published',
                     apply_url_verified_at: nowIso,
                     apply_url_status: 200,
                     vacancy_verified_at: nowIso,
                     vacancy_verification_evidence: 'allotemetech:extractDirectApplyLinkFromHtml',
                     updated_at: nowIso,
                   })
-                  .eq('id', r.id);
-                if (!upErr) {
+                  .eq('id', r.id)
+                   .eq('updated_at', r.updated_at)
+                   .or('status.eq.published,and(status.eq.draft,apply_url_kind.eq.unavailable)')
+                   .or('expires_at.is.null,expires_at.gt.' + nowIso).select('id');
+                if (!upErr && updated?.length) {
                   s.upgradedDirect++;
                   descExtractedUpgrades++;
                   cp.cumulativeUpgraded++;
@@ -298,6 +305,26 @@ async function main() {
                 continue;
               }
             }
+          }
+        }
+        // Old published aggregator records are recoverable, not deleted. Restrict this
+        // opt-in transition to rows with no direct destination and an unchanged version.
+        if (draftUnresolved && r.status === 'published' && isAggUrl(r.apply_url)) {
+          if (dryRun) {
+            movedToDraft++;
+          } else {
+            const nowIso = new Date().toISOString();
+            const { data: moved, error: draftError } = await admin.from('jobs')
+              .update({ status: 'draft', apply_url_kind: 'unavailable', updated_at: nowIso })
+              .eq('id', r.id).eq('status', 'published').eq('updated_at', r.updated_at)
+              .or('expires_at.is.null,expires_at.gt.' + nowIso).select('id');
+            if (draftError || !moved?.length) {
+              console.error('[draft_retry] unchanged or failed:', r.id, draftError?.message);
+              s.stillUnresolved++;
+              continue;
+            }
+            movedToDraft++;
+            r.updated_at = nowIso;
           }
         }
         const norm = normalizeCompanyName(r.company_name);
@@ -315,6 +342,7 @@ async function main() {
           apply_url: r.apply_url,
           job_details_url: r.job_details_url,
           description_text: r.description_text ?? null,
+          updated_at: r.updated_at ?? null,
         });
         unresolvedByCompany.set(norm, bucket);
       }
@@ -465,7 +493,7 @@ async function main() {
       }
       if (!dryRun) {
         const nowIso = new Date().toISOString();
-        const { error: upErr } = await admin
+        const { error: upErr, data: updated } = await admin
           .from('jobs')
           .update({
             apply_url: dest.selectedUrl,
@@ -477,9 +505,12 @@ async function main() {
             vacancy_verification_evidence: viaTag || 'live_ats_match',
             updated_at: nowIso,
           })
-          .eq('id', j.id);
-        if (upErr) {
-          console.error(`[resolveSupabaseAggregatorUrls] update failed for ${j.id}: ${upErr.message}`);
+          .eq('id', j.id)
+           .eq('updated_at', j.updated_at)
+           .or('status.eq.published,and(status.eq.draft,apply_url_kind.eq.unavailable)')
+           .or('expires_at.is.null,expires_at.gt.' + nowIso).select('id');
+        if (upErr || !updated?.length) {
+          console.error(`[resolveSupabaseAggregatorUrls] update failed for ${j.id}: ${upErr?.message ?? 'record changed or no longer eligible'}`);
           stats[j.source].stillUnresolved++;
           continue;
         }
@@ -512,6 +543,7 @@ async function main() {
 
   console.log(JSON.stringify({
     dryRun,
+    movedToDraft,
     elapsedSec: Number(((Date.now() - t0) / 1000).toFixed(1)),
     uniqueUnresolvedCompanies: companyEntries.length,
     processedInRun,

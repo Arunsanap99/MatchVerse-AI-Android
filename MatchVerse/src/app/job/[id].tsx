@@ -412,8 +412,8 @@ export default function JobDetailScreen() {
           return (
             <View style={{ gap: 8 }}>
               <Pressable style={ui.box} onPress={handleOpenApply}>
-                <Text style={styles.sectionTitle}>{applyTarget.isDirect ? 'Official direct application' : 'External job listing'}</Text>
-                <Text style={{color:COLORS.blue}}>{job.companyName} - {applyTarget.host || new URL(applyTarget.url).hostname}</Text>
+                <Text style={styles.sectionTitle}>{applyTarget.label === 'Email Apply' || applyTarget.label === 'Contact HR' ? 'Recruitment contact' : applyTarget.isDirect ? 'Official direct application' : 'External job listing'}</Text>
+                <Text style={{color:COLORS.blue}}>{job.companyName} - {applyTarget.host || (applyTarget.url.startsWith('https://') ? new URL(applyTarget.url).hostname : applyTarget.label)}</Text>
                 {!applyTarget.isDirect && <Text style={ui.muted}>Opens the original listing to complete your application.</Text>}
               </Pressable>
               {origSrcUrl && (

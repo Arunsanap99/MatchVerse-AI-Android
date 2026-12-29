@@ -64,3 +64,9 @@ test('resolveApplicationChannel enforces exact 5-tier priority hierarchy', () =>
     shouldPublish: false,
   });
 });
+
+test('application channels reject aggregator contacts and unsafe mailto inputs', () => {
+  assert.equal(resolveApplicationChannel({ recruitmentEmail: 'careers@hiredoor.in' }).shouldPublish, false);
+  assert.equal(resolveApplicationChannel({ recruitmentEmail: 'jobs%0a@acme.com' }).shouldPublish, false);
+  assert.equal(resolveApplicationChannel({ recruitmentPhone: '++919876543210' }).shouldPublish, false);
+});

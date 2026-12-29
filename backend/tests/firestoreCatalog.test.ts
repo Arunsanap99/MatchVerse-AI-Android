@@ -645,3 +645,12 @@ test('enrichJobsWithFreeUrlDiscovery matches ATS pool, discovers JSON-LD, and al
     'https://www.linkedin.com/jobs/view/3999111222',
   );
 });
+
+test('Firestore migration preserves persisted direct recruitment contact channels', () => {
+  for (const apply_url of ['mailto:careers@acme.com', 'tel:+919876543210']) {
+    const value = makeJob({ apply_url, apply_url_kind: 'direct', job_details_url: 'https://devsunite.com/jobs/example', sources: [] });
+    assert.equal(value.apply_url, apply_url);
+    assert.equal(value.apply_url_kind, 'direct');
+    assert.equal(value.status, 'published');
+  }
+});

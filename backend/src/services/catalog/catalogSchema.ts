@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../ingestion/directApply.js';
+import { resolveApplicationChannel } from '../allotemetech/companyContactExtractor.js';
 
 export const MAX_DESCRIPTION_CHARS = 6_000;
 export const MAX_COMPANY_DESC_CHARS = 800;
@@ -185,6 +186,12 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     sourceId: typeof row.source_id === 'string' ? row.source_id : null,
   });
 
+  const rawContact = typeof row.apply_url === 'string' ? row.apply_url.trim() : '';
+  const contact = row.apply_url_kind === 'direct' ? resolveApplicationChannel({
+    recruitmentEmail: /^mailto:[^?]+$/i.test(rawContact) ? rawContact.slice(7) : null,
+    recruitmentPhone: /^tel:\+?\d{7,15}$/i.test(rawContact) ? rawContact.slice(4) : null,
+  }).url : null;
+
   const statusRaw = typeof row.status === 'string' ? row.status : 'published';
   const status = (['published', 'expired', 'hidden', 'draft'].includes(statusRaw)
     ? statusRaw
@@ -211,9 +218,9 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     salary_currency: capText(row.salary_currency, 10),
     salary_text: capText(row.salary_text, 120),
     description_text: capText(row.description_text, MAX_DESCRIPTION_CHARS),
-    apply_url: urls.applyUrl,
+    apply_url: contact ?? urls.applyUrl,
     apply_url_kind:
-      row.apply_url_kind === 'unavailable'
+      contact ? 'direct' : row.apply_url_kind === 'unavailable'
         ? 'unavailable'
         : row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl)
           ? 'direct'
