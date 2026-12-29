@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import '../config/runtime.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
-import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
+import { extractDirectApplyLinkFromHtml, findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
@@ -55,9 +55,9 @@ function isMissFresh(entry: { status: string; checkedAt: string } | undefined, d
 
 const AGG_SOURCES = [
   'himalayas',
+  'devsunite',
   'arbeitnow',
   'jobicy',
-  'devsunite',
   'jobspresso',
   'remoteok',
   'weworkremotely',
@@ -114,7 +114,7 @@ async function fetchJsonSafe(url: string, timeoutMs = 3000): Promise<any | null>
 async function probeUnregisteredBoard(company: string): Promise<{ type: SupportedAtsType; slug: string; jobs: VerifiedCatalogJob[] } | null> {
   const norm = normalizeCompanyName(company);
   if (norm.length < 3) return null;
-  for (const slug of slugVariants(company).slice(0, 1)) {
+  for (const slug of slugVariants(company)) {
     if (!knownBoardSet.has(`greenhouse:${slug}`)) {
       const d = await fetchJsonSafe(`https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`);
       if (Array.isArray(d?.jobs) && d.jobs.length > 0) {
@@ -215,13 +215,17 @@ async function main() {
     .not('ats_identifier', 'is', null)
     .limit(2000);
   let loadedDbBoards = 0;
+  let alreadyInStaticRegistry = 0;
   for (const row of dbAtsRows ?? []) {
     const type = String(row.ats_type || '').toLowerCase() as SupportedAtsType;
     const slug = String(row.ats_identifier || '').trim();
     const name = String(row.name || '').trim();
     if (!type || !slug || !name) continue;
     const key = `${type}:${slug.toLowerCase()}`;
-    if (knownBoardSet.has(key)) continue;
+    if (knownBoardSet.has(key)) {
+      alreadyInStaticRegistry++;
+      continue;
+    }
     knownBoardSet.add(key);
     const norm = normalizeCompanyName(name);
     if (!norm) continue;
@@ -230,12 +234,16 @@ async function main() {
     knownBoardsByNorm.set(norm, list);
     loadedDbBoards++;
   }
-  console.log(`[resolveSupabaseAggregatorUrls] loaded ${loadedDbBoards} persisted company ATS board(s) from Supabase`);
+  console.log(
+    `[resolveSupabaseAggregatorUrls] DB ATS boards: ${loadedDbBoards} newly loaded + ${alreadyInStaticRegistry} already in static registry = ${loadedDbBoards + alreadyInStaticRegistry} total`,
+  );
 
   const stats: Record<string, { scanned: number; alreadyDirect: number; upgradedDirect: number; stillUnresolved: number }> = {};
-  const unresolvedByCompany = new Map<string, Array<{ id: string; source: string; company: string; title: string; location: string | null; apply_url: string; job_details_url: string | null }>>();
+  const unresolvedByCompany = new Map<string, Array<{ id: string; source: string; company: string; title: string; location: string | null; apply_url: string; job_details_url: string | null; description_text: string | null }>>();
+  let descExtractedUpgrades = 0;
 
-  // 1. Paginate through ALL published rows across all 11 aggregator sources (NO 1,000-row cap!)
+  // 1. Paginate through ALL published rows across all 12 sources (NO 1,000-row cap!)
+  //    Execute AlloteMeTech extractDirectApplyLinkFromHtml on description_text FIRST (zero ATS HTTP cost!).
   for (const src of AGG_SOURCES) {
     const s = { scanned: 0, alreadyDirect: 0, upgradedDirect: 0, stillUnresolved: 0 };
     stats[src] = s;
@@ -243,7 +251,7 @@ async function main() {
     for (let offset = 0; ; offset += PAGE) {
       const { data: rows, error } = await admin
         .from('jobs')
-        .select('id, company_name, title, location, apply_url, job_details_url')
+        .select('id, company_name, title, location, apply_url, job_details_url, description_text')
         .eq('status', 'published')
         .eq('source_id', src)
         .order('id')
@@ -254,6 +262,43 @@ async function main() {
         if (!isAggUrl(r.apply_url)) {
           s.alreadyDirect++;
           continue;
+        }
+        // Fast stage: run ported AlloteMeTech extractDirectApplyLinkFromHtml before ATS matching
+        if (r.description_text) {
+          const rawExtracted = extractDirectApplyLinkFromHtml(r.description_text);
+          const cleanExt = rawExtracted ? sanitizeHttpUrl(rawExtracted) : null;
+          if (cleanExt && !isAggUrl(cleanExt) && !NON_VACANCY_RE.test(cleanExt) && !/docs\.google\.com|forms\.gle/i.test(cleanExt)) {
+            const dest = resolveUniversalDestination({ officialEmployerUrl: cleanExt, atsUrl: cleanExt, sourceId: src });
+            if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+              if (!dryRun) {
+                const nowIso = new Date().toISOString();
+                const { error: upErr } = await admin
+                  .from('jobs')
+                  .update({
+                    apply_url: dest.selectedUrl,
+                    job_details_url: r.job_details_url ?? r.apply_url,
+                    apply_url_kind: 'direct',
+                    apply_url_verified_at: nowIso,
+                    apply_url_status: 200,
+                    vacancy_verified_at: nowIso,
+                    vacancy_verification_evidence: 'allotemetech:extractDirectApplyLinkFromHtml',
+                    updated_at: nowIso,
+                  })
+                  .eq('id', r.id);
+                if (!upErr) {
+                  s.upgradedDirect++;
+                  descExtractedUpgrades++;
+                  cp.cumulativeUpgraded++;
+                  console.log(`[allotemetech.directApplyExtractor] ${src} | ${r.company_name} - ${r.title} -> ${dest.selectedUrl}`);
+                  continue;
+                }
+              } else {
+                s.upgradedDirect++;
+                descExtractedUpgrades++;
+                continue;
+              }
+            }
+          }
         }
         const norm = normalizeCompanyName(r.company_name);
         if (!norm || !r.title) {
@@ -269,15 +314,22 @@ async function main() {
           location: r.location,
           apply_url: r.apply_url,
           job_details_url: r.job_details_url,
+          description_text: r.description_text ?? null,
         });
         unresolvedByCompany.set(norm, bucket);
       }
       if (rows.length < PAGE) break;
     }
   }
+  console.log(`[resolveSupabaseAggregatorUrls] Stage 1 description extraction upgraded: ${descExtractedUpgrades}`);
 
-  // Sort companies by number of unresolved jobs descending (highest leverage first!)
-  const companyEntries = Array.from(unresolvedByCompany.entries()).sort((a, b) => b[1].length - a[1].length);
+  // Prioritize companies with Himalayas / DevsUnite unresolved vacancies first, then by count descending
+  const companyEntries = Array.from(unresolvedByCompany.entries()).sort((a, b) => {
+    const aPri = a[1].some((j) => j.source === 'himalayas' || j.source === 'devsunite') ? 1 : 0;
+    const bPri = b[1].some((j) => j.source === 'himalayas' || j.source === 'devsunite') ? 1 : 0;
+    if (aPri !== bPri) return bPri - aPri;
+    return b[1].length - a[1].length;
+  });
   const newBoardsDiscovered: string[] = [];
   const examples: Array<{ source: string; company: string; title: string; newUrl: string; via: string }> = [];
   let probedCount = 0;
@@ -302,11 +354,20 @@ async function main() {
     let pool: VerifiedCatalogJob[] = [];
     let viaTag = '';
 
-    // 2a. Registered or checkpoint-cached ATS boards (live API)
+    // 2a. Merge checkpoint-cached AND persisted/registered ATS boards (deduplicated by type:slug)
+    const mergedMap = new Map<string, { type: SupportedAtsType; slug: string; name: string }>();
     const cachedBoard = cp.cachedBoards[norm];
-    const regBoards = cachedBoard
-      ? [{ type: cachedBoard.type, slug: cachedBoard.slug, name: cachedBoard.company }]
-      : (knownBoardsByNorm.get(norm) ?? []).slice(0, 2);
+    if (cachedBoard) {
+      mergedMap.set(`${cachedBoard.type}:${cachedBoard.slug.toLowerCase()}`, {
+        type: cachedBoard.type,
+        slug: cachedBoard.slug,
+        name: cachedBoard.company,
+      });
+    }
+    for (const b of knownBoardsByNorm.get(norm) ?? []) {
+      mergedMap.set(`${b.type}:${b.slug.toLowerCase()}`, b);
+    }
+    const regBoards = Array.from(mergedMap.values()).slice(0, 4);
     for (const b of regBoards) {
       try {
         const live = await fetchAtsBoard({ atsType: b.type, identifier: b.slug, companyName: b.name });
