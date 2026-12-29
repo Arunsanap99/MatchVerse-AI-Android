@@ -223,9 +223,11 @@ export async function listFirestoreJobs(
     const nowMs = Date.now();
     let records = docs.map((d) => ({ ...d.data, id: d.id }));
 
-    // Filter out expired timestamps defensively
+    // Filter out expired timestamps and non-direct/unresolved items defensively (Supabase/Firestore parity)
     records = records.filter(
-      (j) => !j.expires_at || Number.isNaN(Date.parse(j.expires_at)) || Date.parse(j.expires_at) > nowMs,
+      (j) =>
+        j.apply_url_kind === 'direct' &&
+        (!j.expires_at || Number.isNaN(Date.parse(j.expires_at)) || Date.parse(j.expires_at) > nowMs),
     );
 
     if (filter.q) {
