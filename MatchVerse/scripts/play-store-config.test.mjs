@@ -43,4 +43,7 @@ test('play-store-aab.yml builds signed bundleRelease without auto-publishing or 
   assert.match(wf, /actions\/upload-artifact/);
   assert.equal(/gh release create/.test(wf), false, 'Play Store AAB workflow must never create GitHub releases');
   assert.equal(/play\.googleapis\.com/.test(wf), false, 'Must not auto-publish to Google Play');
+  assert.equal(/af1da67850ed9a4cedd57bfd976089dd991e258c/.test(wf), false, 'Must not use invalid setup-gradle SHA');
+  assert.match(wf, /actions\/setup-java@cf277c60eb25467037889841efdb72551f06f6c3/);
+  assert.match(wf, /actions\/cache@0057852bfaa89a56745cba8c7296529d2fc39830/);
 });
