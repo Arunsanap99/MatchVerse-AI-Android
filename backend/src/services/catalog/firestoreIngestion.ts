@@ -6,9 +6,9 @@ import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
   resolveApplicationChannel,
-} from '../allotemetech/companyContactExtractor.js';
-import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../allotemetech/atsMatcher.js';
-import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
+} from '../jobDiscovery/companyContactExtractor.js';
+import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../jobDiscovery/atsMatcher.js';
+import { extractDirectApplyLinkFromHtml } from '../jobDiscovery/directApplyExtractor.js';
 import type { NormalizedJob } from '../ingestion/types.js';
 import { resolveJobCompanyLogoFallback } from '../ingestion/companyLogos.js';
 import {
@@ -211,7 +211,7 @@ export async function enrichJobsWithFreeUrlDiscovery(
             ]);
             const alloteMatch = await findMatchingAtsApplyLink(j.companyName, j.title, j.location ?? '', alloteCache, async () => []);
             if (alloteMatch?.applyLink && !isAggregatorListingHost(new URL(alloteMatch.applyLink).hostname)) {
-              console.log(`[allotemetech.atsMatcher] (firestore) ${j.companyName} - ${j.title} -> ${alloteMatch.applyLink}`);
+              console.log(`[jobDiscovery.atsMatcher] (firestore) ${j.companyName} - ${j.title} -> ${alloteMatch.applyLink}`);
               out[idx] = { ...j, jobDetailsUrl: j.jobDetailsUrl ?? j.applyUrl, applyUrl: alloteMatch.applyLink };
               return;
             }
@@ -376,7 +376,7 @@ export function mapNormalizedJobsToFirestore(
                 const dest = resolveUniversalDestination({ atsUrl: cleanExtracted, sourceId: job.sourceId });
                 if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
                   foundDirect = dest.selectedUrl;
-                  console.log(`[allotemetech.directApplyExtractor] (firestore) ${job.companyName} - ${job.title} -> ${foundDirect}`);
+                  console.log(`[jobDiscovery.directApplyExtractor] (firestore) ${job.companyName} - ${job.title} -> ${foundDirect}`);
                 }
               }
             } catch {

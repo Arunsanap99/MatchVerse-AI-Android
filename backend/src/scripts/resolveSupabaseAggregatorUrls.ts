@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import '../config/runtime.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
-import { extractDirectApplyLinkFromHtml, findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
+import { extractDirectApplyLinkFromHtml, findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../services/jobDiscovery/index.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
@@ -296,7 +296,7 @@ async function main() {
                   s.upgradedDirect++;
                   descExtractedUpgrades++;
                   cp.cumulativeUpgraded++;
-                  console.log(`[allotemetech.directApplyExtractor] ${src} | ${r.company_name} - ${r.title} -> ${dest.selectedUrl}`);
+                  console.log(`[jobDiscovery.directApplyExtractor] ${src} | ${r.company_name} - ${r.title} -> ${dest.selectedUrl}`);
                   continue;
                 }
               } else {
@@ -479,7 +479,7 @@ async function main() {
         ? { matched: true, applyUrl: alloteMatch.applyLink, matchedSourceId: alloteMatch.platform }
         : resolveLeadWithEvidence({ companyName: j.company, title: j.title, location: j.location }, pool, 80);
       if (alloteMatch) {
-        console.log(`[allotemetech.atsMatcher] ${j.company} - ${j.title} -> ${alloteMatch.applyLink}`);
+        console.log(`[jobDiscovery.atsMatcher] ${j.company} - ${j.title} -> ${alloteMatch.applyLink}`);
       }
       if (!m.matched || !m.applyUrl || isAggUrl(m.applyUrl) || NON_VACANCY_RE.test(m.applyUrl) || /docs\.google\.com|forms\.gle/i.test(m.applyUrl)) {
         stats[j.source].stillUnresolved++;

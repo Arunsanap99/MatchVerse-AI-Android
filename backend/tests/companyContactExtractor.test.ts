@@ -5,7 +5,7 @@ import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
   resolveApplicationChannel,
-} from '../src/services/allotemetech/companyContactExtractor.js';
+} from '../src/services/jobDiscovery/companyContactExtractor.js';
 
 test('extractRecruitmentEmails allows hiring emails and rejects support/billing/aggregator emails', () => {
   const html = `

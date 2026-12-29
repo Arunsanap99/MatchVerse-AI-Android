@@ -16,7 +16,7 @@ import {
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
 } from '../services/catalog/catalogProvider.js';
-import { resolveApplicationChannel } from '../services/allotemetech/companyContactExtractor.js';
+import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();

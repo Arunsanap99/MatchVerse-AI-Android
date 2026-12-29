@@ -15,13 +15,13 @@ import {
   stripHtml,
   toHyphenSlug,
   tokenizeTitle,
-} from '../src/services/allotemetech/atsMatcher.js';
+} from '../src/services/jobDiscovery/atsMatcher.js';
 import {
   decodeSerializedJsonString,
   extractDirectApplyLinkFromHtml,
   isValidCompanyLogo,
-} from '../src/services/allotemetech/directApplyExtractor.js';
-import { cleanCompanyName, extractDomain } from '../src/services/allotemetech/logoFinder.js';
+} from '../src/services/jobDiscovery/directApplyExtractor.js';
+import { cleanCompanyName, extractDomain } from '../src/services/jobDiscovery/logoFinder.js';
 
 test('AlloteMeTech parity: decodeHtmlEntities, stripHtml, parseJobDescription', () => {
   assert.equal(decodeHtmlEntities('&amp;lt;b&amp;gt;Hi&#39;s&amp;lt;/b&amp;gt;'), "<b>Hi's</b>");

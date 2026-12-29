@@ -1,5 +1,5 @@
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
-import { findCompanyLogo, isValidCompanyLogo } from '../allotemetech/index.js';
+import { findCompanyLogo, isValidCompanyLogo } from '../jobDiscovery/index.js';
 import { extractVerifiedDomain, isRasterLogoUrl } from '../companyBrand.js';
 import { extractEmployerDomainFromUrl } from './companyLogos.js';
 import { isValidCompanyLogoUrl } from './validator.js';
@@ -149,7 +149,7 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
               continue;
             }
 
-            console.log(`[allotemetech.logoFinder] ${r.name} -> ${found.source} (${found.format})`);
+            console.log(`[jobDiscovery.logoFinder] ${r.name} -> ${found.source} (${found.format})`);
 
             const nowIso = new Date().toISOString();
             const patch: Record<string, unknown> = {

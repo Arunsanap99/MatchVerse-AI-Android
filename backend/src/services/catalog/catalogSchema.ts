@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../ingestion/directApply.js';
-import { resolveApplicationChannel } from '../allotemetech/companyContactExtractor.js';
+import { resolveApplicationChannel } from '../jobDiscovery/companyContactExtractor.js';
 
 export const MAX_DESCRIPTION_CHARS = 6_000;
 export const MAX_COMPANY_DESC_CHARS = 800;

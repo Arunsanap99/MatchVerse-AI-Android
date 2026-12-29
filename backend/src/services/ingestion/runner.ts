@@ -64,8 +64,8 @@ import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
   resolveApplicationChannel,
-} from '../allotemetech/companyContactExtractor.js';
-import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
+} from '../jobDiscovery/companyContactExtractor.js';
+import { extractDirectApplyLinkFromHtml } from '../jobDiscovery/directApplyExtractor.js';
 import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { normalizeJobApplicationUrls } from './directApply.js';
 import { resolveUniversalDestination } from './universalResolver.js';
@@ -680,7 +680,7 @@ export async function persistJobs(
         (resolvedDest.destinationType === 'official_direct_apply' ||
           resolvedDest.destinationType === 'official_ats_apply');
       if (extractedFromDesc && verifiedDirect) {
-        console.log(`[allotemetech.directApplyExtractor] ${job.companyName} - ${job.title} -> ${resolvedDest.selectedUrl}`);
+        console.log(`[jobDiscovery.directApplyExtractor] ${job.companyName} - ${job.title} -> ${resolvedDest.selectedUrl}`);
       }
       const contactEmails = !verifiedDirect ? extractRecruitmentEmails(job.descriptionText) : [];
       const contactPhones = !verifiedDirect && !contactEmails.length ? extractRecruitmentPhones(job.descriptionText) : [];
