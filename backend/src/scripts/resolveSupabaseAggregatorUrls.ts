@@ -333,13 +333,14 @@ async function main() {
             job_details_url: j.job_details_url ?? j.apply_url,
             apply_url_kind: 'direct',
             apply_url_verified_at: nowIso,
-            apply_url_status: 'verified',
+            apply_url_status: 200,
             vacancy_verified_at: nowIso,
             vacancy_verification_evidence: viaTag || 'live_ats_match',
             updated_at: nowIso,
           })
           .eq('id', j.id);
         if (upErr) {
+          console.error(`[resolveSupabaseAggregatorUrls] update failed for ${j.id}: ${upErr.message}`);
           stats[j.source].stillUnresolved++;
           continue;
         }
