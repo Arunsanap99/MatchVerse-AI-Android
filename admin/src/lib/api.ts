@@ -373,6 +373,55 @@ export const adminApi = {
   }) => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/start', { method: 'POST', body: payload }),
   hireDoorStop: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/stop', { method: 'POST' }),
   hireDoorResume: () => fetchJson<{ state: HireDoorScanState }>('/api/v1/admin/hiredoor/resume', { method: 'POST' }),
+  autoLogoStatus: () =>
+    fetchJson<{
+      state: {
+        running: boolean;
+        cancelRequested: boolean;
+        startedAt: string | null;
+        finishedAt: string | null;
+        scanned: number;
+        updated: number;
+        skippedNoDomain: number;
+        failed: number;
+        lastError: string | null;
+        lastSamples: Array<{ name: string; domain: string; logoSource: string }>;
+      };
+    }>('/api/v1/admin/logos/status'),
+  autoLogoStart: (payload: { batchSize?: number; maxCompanies?: number }) =>
+    fetchJson<{
+      started: boolean;
+      reason?: string;
+      state?: Record<string, unknown>;
+      status: {
+        running: boolean;
+        cancelRequested: boolean;
+        startedAt: string | null;
+        finishedAt: string | null;
+        scanned: number;
+        updated: number;
+        skippedNoDomain: number;
+        failed: number;
+        lastError: string | null;
+        lastSamples: Array<{ name: string; domain: string; logoSource: string }>;
+      };
+    }>('/api/v1/admin/logos/start', { method: 'POST', body: payload }),
+  autoLogoStop: () =>
+    fetchJson<{
+      stopped: boolean;
+      status: {
+        running: boolean;
+        cancelRequested: boolean;
+        startedAt: string | null;
+        finishedAt: string | null;
+        scanned: number;
+        updated: number;
+        skippedNoDomain: number;
+        failed: number;
+        lastError: string | null;
+        lastSamples: Array<{ name: string; domain: string; logoSource: string }>;
+      };
+    }>('/api/v1/admin/logos/stop', { method: 'POST' }),
   cronList: () =>
     fetchJson<{
       schedules: CronScheduleRow[];
