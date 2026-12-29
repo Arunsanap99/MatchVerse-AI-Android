@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import '../config/runtime.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
-import { findMatchingAtsApplyLink, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
+import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
@@ -268,6 +268,13 @@ async function main() {
         const label = `${jobs[0].company} -> ${probed.type}:${probed.slug} (${probed.jobs.length} active jobs)`;
         newBoardsDiscovered.push(label);
         if (!cp.discoveredBoards.includes(label)) cp.discoveredBoards.push(label);
+        if (!dryRun) {
+          await admin
+            .from('companies')
+            .update({ ats_type: probed.type, ats_identifier: probed.slug, updated_at: new Date().toISOString() })
+            .ilike('name', jobs[0].company)
+            .is('ats_identifier', null);
+        }
       }
     }
 
@@ -281,15 +288,20 @@ async function main() {
     let companyUpgraded = 0;
     for (const j of jobs) {
       // Activate ported AlloteMeTech findMatchingAtsApplyLink matcher against the loaded ATS board pool
+      // Use Workday-specific cache key matching atsMatcher.ts (`jobs:<id>:<normalizedTarget>` for workday, `:all` otherwise)
+      const platform = viaTag.split('(')[1]?.split(':')[0] || 'greenhouse';
+      const token = viaTag.split(':')[1]?.replace(/\)$/, '') || norm;
+      const normalizedTarget = tokenizeTitle(j.title).join(' ');
+      const jobsCacheKey = `jobs:${norm}:${platform === 'workday' ? normalizedTarget : 'all'}`;
       const alloteMeCache = new Map<string, unknown>([
         [`co:${j.company.toLowerCase().replace(/[^a-z0-9]/g, '')}`, [{
           _id: norm,
           name: j.company,
           slug: norm,
-          platform: viaTag.split('(')[1]?.split(':')[0] || 'greenhouse',
-          token: viaTag.split(':')[1]?.replace(/\)$/, '') || norm,
+          platform,
+          token,
         } satisfies AlloteMeAtsCompany]],
-        [`jobs:${norm}:all`, pool.map((p) => ({
+        [jobsCacheKey, pool.map((p) => ({
           externalId: p.applyUrl ?? '',
           title: p.title,
           postedAt: new Date(),

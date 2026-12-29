@@ -2,6 +2,7 @@ import {
   firestoreQuota,
   isFirestoreConfigured,
 } from '../../lib/firestore.js';
+import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
 import type { NormalizedJob } from '../ingestion/types.js';
 import { resolveJobCompanyLogoFallback } from '../ingestion/companyLogos.js';
 import {
@@ -336,31 +337,50 @@ export function mapNormalizedJobsToFirestore(
       let foundDirect: string | null = null;
       let foundLinkedin: string | null = null;
       if (job.descriptionText) {
-        const decodedDesc = job.descriptionText
-          .replace(/&quot;/gi, '"')
-          .replace(/&#(?:34|x22);/gi, '"')
-          .replace(/&#(?:39|x27);/gi, "'")
-          .replace(/&lt;/gi, '<')
-          .replace(/&gt;/gi, '>')
-          .replace(/&amp;/gi, '&');
-        const urls = decodedDesc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
-        for (const raw of urls) {
-          const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
-          if (!clean) continue;
-          const li = extractExactLinkedInJob(clean);
-          if (li && !foundLinkedin) {
-            foundLinkedin = li.canonicalUrl;
-            continue;
+        const extracted = extractDirectApplyLinkFromHtml(job.descriptionText);
+        if (extracted) {
+          const cleanExtracted = sanitizeHttpUrl(extracted);
+          if (cleanExtracted) {
+            try {
+              if (!isAggregatorListingHost(new URL(cleanExtracted).hostname)) {
+                const dest = resolveUniversalDestination({ atsUrl: cleanExtracted, sourceId: job.sourceId });
+                if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+                  foundDirect = dest.selectedUrl;
+                  console.log(`[allotemetech.directApplyExtractor] (firestore) ${job.companyName} - ${job.title} -> ${foundDirect}`);
+                }
+              }
+            } catch {
+              // fall through to URL scan
+            }
           }
-          try {
-            if (isAggregatorListingHost(new URL(clean).hostname)) continue;
-          } catch {
-            continue;
-          }
-          const dest = resolveUniversalDestination({ atsUrl: clean, sourceId: job.sourceId });
-          if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
-            foundDirect = dest.selectedUrl;
-            break;
+        }
+        if (!foundDirect) {
+          const decodedDesc = job.descriptionText
+            .replace(/&quot;/gi, '"')
+            .replace(/&#(?:34|x22);/gi, '"')
+            .replace(/&#(?:39|x27);/gi, "'")
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&amp;/gi, '&');
+          const urls = decodedDesc.match(/https?:\/\/[^\s"'<>)\]]+/gi) ?? [];
+          for (const raw of urls) {
+            const clean = sanitizeHttpUrl(raw.replace(/[.,;]+$/, ''));
+            if (!clean) continue;
+            const li = extractExactLinkedInJob(clean);
+            if (li && !foundLinkedin) {
+              foundLinkedin = li.canonicalUrl;
+              continue;
+            }
+            try {
+              if (isAggregatorListingHost(new URL(clean).hostname)) continue;
+            } catch {
+              continue;
+            }
+            const dest = resolveUniversalDestination({ atsUrl: clean, sourceId: job.sourceId });
+            if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
+              foundDirect = dest.selectedUrl;
+              break;
+            }
           }
         }
       }
