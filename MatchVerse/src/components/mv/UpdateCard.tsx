@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, NativeModules, Platform, Pressable, View } from 'react-native';
 import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
+import Constants from 'expo-constants';
 import * as FS from 'expo-file-system/legacy';
 import * as Notifications from 'expo-notifications';
 import { router, useFocusEffect } from 'expo-router';
@@ -35,12 +36,25 @@ async function clearDeliveredUpdateNotifications(installedCode: number) {
   }
 }
 
+const IS_PLAY_STORE =
+  Constants.expoConfig?.extra?.distribution === 'play_store' ||
+  process.env.EXPO_PUBLIC_DISTRIBUTION === 'play_store';
+
 export function useAvailableAppUpdate() {
   const [release, setRelease] = useState<Release | null>(null);
-  const [status, setStatus] = useState('Checking for updates...');
+  const [status, setStatus] = useState(
+    IS_PLAY_STORE ? 'Updates are managed by Google Play.' : 'Checking for updates...',
+  );
   const [checking, setChecking] = useState(false);
 
   const check = useCallback(async (isActive: () => boolean = () => true) => {
+    if (IS_PLAY_STORE) {
+      if (isActive()) {
+        setRelease(null);
+        setStatus('Updates are managed by Google Play.');
+      }
+      return;
+    }
     if (Platform.OS !== 'android' || !isSupabaseConfigured) {
       if (isActive()) setStatus('Android APK updates are checked on device.');
       return;

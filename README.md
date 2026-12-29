@@ -201,3 +201,16 @@ npm start         # Expo dev server
 - `.env` files, API keys, service-role keys, `google-services.json`, keystores, and logs are excluded via `.gitignore`. Never commit secrets or personal credentials.
 - Portions of `backend/src/services/jobDiscovery/` (`atsMatcher.ts`, `directApplyExtractor.ts`, `logoFinder.ts`) are ported from [`shivam222343/AlloteMeTech`](https://github.com/shivam222343/AlloteMeTech) with owner permission confirmed; its bundled CSV dataset is excluded.
 - Contact: [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com)
+
+## Google Play Store Preparation (AAB)
+
+- **Separate Workflow:** [`.github/workflows/play-store-aab.yml`](.github/workflows/play-store-aab.yml) builds and verifies a signed **Android App Bundle (`.aab`)** via `:app:bundleRelease` and uploads it as a GitHub Actions artifact (`retention-days: 30`). It **never** auto-publishes to Google Play or activates GitHub APK releases.
+- **Distribution Separation (`EXPO_PUBLIC_DISTRIBUTION`):**
+  - `github` (default): preserves `REQUEST_INSTALL_PACKAGES` and in-app GitHub APK updates.
+  - `play_store`: strips `REQUEST_INSTALL_PACKAGES` in [`MatchVerse/app.config.js`](MatchVerse/app.config.js) and disables external APK self-updates in [`UpdateCard.tsx`](MatchVerse/src/components/mv/UpdateCard.tsx).
+- **Signing & Version Safety:** Uses `PLAY_UPLOAD_KEYSTORE_*` secrets when configured (falling back to `ANDROID_KEYSTORE_*`), strictly rejects debug certificates, preserves package ID `ai.matchverse.careers`, and enforces a monotonic `versionCode` exceeding both GitHub releases and `min_play_version_code`.
+- **Compliance & Manual Play Console Checklist:**
+  - Verify target SDK, 64-bit ABIs, and 16 KB page-size alignment in Play Console pre-launch reports.
+  - Keep non-compliant digital payment flows disabled (`MONETIZATION_ENABLED=false`).
+  - Complete Play Console Data Safety, Privacy Policy URL, and Account Deletion disclosures (in-app account deletion routes are active in `candidate` router).
+  - Verify Firebase push notifications, Google Sign-In SHA-1/SHA-256 fingerprints, and email OTP template (`{{ .Token }}`) in Supabase Dashboard before submitting.

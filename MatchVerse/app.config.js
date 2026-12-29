@@ -3,6 +3,7 @@ const path = require('node:path');
 module.exports = ({ config }) => {
   const projectId = process.env.EXPO_PUBLIC_EAS_PROJECT_ID;
   const google = process.env.GOOGLE_SERVICES_JSON;
+  const isPlayStore = process.env.EXPO_PUBLIC_DISTRIBUTION === 'play_store';
   if (
     process.env.EAS_BUILD_PROFILE?.startsWith('production') &&
     (!projectId ||
@@ -41,9 +42,21 @@ module.exports = ({ config }) => {
       throw Error('Firebase Android client must match ' + config.android.package);
     }
   }
+  const basePermissions = Array.isArray(config.android?.permissions) ? config.android.permissions : [];
+  const permissions = isPlayStore
+    ? basePermissions.filter((p) => p !== 'android.permission.REQUEST_INSTALL_PACKAGES')
+    : basePermissions;
   return {
     ...config,
-    android: { ...config.android, ...(google ? { googleServicesFile: google } : {}) },
-    extra: { ...config.extra, ...(projectId ? { eas: { projectId } } : {}) },
+    android: {
+      ...config.android,
+      permissions,
+      ...(google ? { googleServicesFile: google } : {}),
+    },
+    extra: {
+      ...config.extra,
+      distribution: isPlayStore ? 'play_store' : 'github',
+      ...(projectId ? { eas: { projectId } } : {}),
+    },
   };
 };
