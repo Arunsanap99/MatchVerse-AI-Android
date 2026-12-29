@@ -1,8 +1,7 @@
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
-import { discoverCompanyIntelligence } from '../catalog/companyIntelligence.js';
-import type { FirestoreCompanyRecord } from '../catalog/catalogSchema.js';
-import { extractVerifiedDomain, isRasterLogoUrl, safeFetch } from '../companyBrand.js';
-import { buildDomainLogoUrl, extractEmployerDomainFromUrl } from './companyLogos.js';
+import { findCompanyLogo, isValidCompanyLogo } from '../allotemetech/index.js';
+import { extractVerifiedDomain, isRasterLogoUrl } from '../companyBrand.js';
+import { extractEmployerDomainFromUrl } from './companyLogos.js';
 import { isValidCompanyLogoUrl } from './validator.js';
 
 export interface AutoLogoFinderState {
@@ -41,15 +40,6 @@ export function stopAutoLogoFinder(): { stopped: boolean; status: AutoLogoFinder
     return { stopped: true, status: getAutoLogoFinderStatus() };
   }
   return { stopped: false, status: getAutoLogoFinderStatus() };
-}
-
-async function verifyRasterImageContent(url: string): Promise<boolean> {
-  if (!isRasterLogoUrl(url) || !isValidCompanyLogoUrl(url)) return false;
-  const res = await safeFetch(url, { method: 'HEAD', accept: 'image/*', timeoutMs: 3_000 }).catch(() => null);
-  if (!res || res.status < 200 || res.status >= 300) return false;
-  const ctype = (res.contentType || '').toLowerCase();
-  if (ctype && !/^image\/(?:png|jpeg|webp|gif|x-icon|vnd\.microsoft\.icon)(?:;|$)/i.test(ctype)) return false;
-  return isRasterLogoUrl(res.finalUrl);
 }
 
 /**
@@ -135,70 +125,39 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
             null;
 
           try {
-            const record: FirestoreCompanyRecord = {
-              id,
-              slug: String(r.slug ?? ''),
+            const found = await findCompanyLogo({
               name: String(r.name ?? ''),
-              name_lower: String(r.name ?? '').toLowerCase(),
-              location: null,
+              slug: String(r.slug ?? ''),
               website: r.website ? String(r.website) : inferredDomain ? `https://${inferredDomain}` : null,
-              domain: inferredDomain,
-              careers_url: r.careers_url ? String(r.careers_url) : null,
-              logo_url: null,
-              logo_source: null,
-              description: r.description ? String(r.description) : null,
-              headquarters: r.headquarters ? String(r.headquarters) : null,
-              industry: r.industry ? String(r.industry) : null,
-              founded_year: typeof r.founded_year === 'number' ? r.founded_year : null,
-              employee_size: r.employee_size ? String(r.employee_size) : null,
-              company_type: r.company_type ? String(r.company_type) : null,
-              linkedin_url: r.linkedin_url ? String(r.linkedin_url) : null,
-              verified: Boolean(r.verified),
-              ats_type: null,
-              ats_identifier: null,
-              content_hash: '',
-              updated_at: new Date().toISOString(),
-            };
-
-            const researched = await discoverCompanyIntelligence(record);
+              preferWebp: true,
+              rejectSvgForMobile: true,
+            });
+            const chosenLogo = found?.url ?? null;
+            const logoSource = found ? `allotemetech:${found.source}` : '';
             const verifiedDomain =
-              extractVerifiedDomain(String(researched.patch.website ?? r.website ?? '')) ?? inferredDomain;
+              extractVerifiedDomain(r.website ? String(r.website) : null) ??
+              inferredDomain ??
+              String(r.slug ?? '');
 
-            let chosenLogo: string | null = null;
-            let logoSource = '';
-            if (typeof researched.patch.logo_url === 'string' && isRasterLogoUrl(researched.patch.logo_url)) {
-              chosenLogo = researched.patch.logo_url;
-              logoSource = String(researched.patch.logo_source ?? 'verified_official_metadata');
-            } else if (verifiedDomain) {
-              const favicon = buildDomainLogoUrl(verifiedDomain);
-              if (await verifyRasterImageContent(favicon)) {
-                chosenLogo = favicon;
-                logoSource = 'verified_domain_favicon';
-              }
-            }
-
-            if (!chosenLogo || !verifiedDomain) {
+            if (
+              !chosenLogo ||
+              !isValidCompanyLogo(chosenLogo) ||
+              !isRasterLogoUrl(chosenLogo) ||
+              !isValidCompanyLogoUrl(chosenLogo)
+            ) {
               state.skippedNoDomain++;
               continue;
             }
+
+            console.log(`[allotemetech.logoFinder] ${r.name} -> ${found.source} (${found.format})`);
 
             const nowIso = new Date().toISOString();
             const patch: Record<string, unknown> = {
               logo_url: chosenLogo,
               logo_source: logoSource,
-              domain: verifiedDomain,
               metadata_updated_at: nowIso,
             };
-            if (!r.website && researched.patch.website) patch.website = researched.patch.website;
-            if (!r.careers_url && researched.patch.careers_url) patch.careers_url = researched.patch.careers_url;
-            if (!r.linkedin_url && researched.patch.linkedin_url) patch.linkedin_url = researched.patch.linkedin_url;
-            if (!r.description && researched.patch.description) patch.description = researched.patch.description;
-            if (!r.industry && researched.patch.industry) patch.industry = researched.patch.industry;
-            if (!r.headquarters && researched.patch.headquarters) patch.headquarters = researched.patch.headquarters;
-            if (researched.evidence) {
-              patch.verified = true;
-              patch.metadata_source = researched.evidence;
-            }
+            if (!r.website && inferredDomain) patch.website = `https://${inferredDomain}`;
 
             const { error: upErr } = await admin.from('companies').update(patch).eq('id', id).is('logo_url', null);
             if (upErr) {
@@ -207,7 +166,7 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
             }
             state.updated++;
             if (state.lastSamples.length < 15) {
-              state.lastSamples.push({ name: record.name, domain: verifiedDomain, logoSource });
+              state.lastSamples.push({ name: String(r.name ?? ''), domain: verifiedDomain, logoSource });
             }
           } catch {
             state.failed++;

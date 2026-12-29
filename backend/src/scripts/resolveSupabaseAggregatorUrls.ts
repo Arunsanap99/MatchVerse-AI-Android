@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import '../config/runtime.js';
 import { getSupabaseAdminClient } from '../lib/supabase.js';
+import { findMatchingAtsApplyLink, type AlloteMeAtsCompany } from '../services/allotemetech/index.js';
 import { boards } from '../services/ingestion/urlVerifier.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../services/ingestion/adapters/ats.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../services/ingestion/directApply.js';
@@ -279,7 +280,40 @@ async function main() {
 
     let companyUpgraded = 0;
     for (const j of jobs) {
-      const m = resolveLeadWithEvidence({ companyName: j.company, title: j.title, location: j.location }, pool, 80);
+      // Activate ported AlloteMeTech findMatchingAtsApplyLink matcher against the loaded ATS board pool
+      const alloteMeCache = new Map<string, unknown>([
+        [`co:${j.company.toLowerCase().replace(/[^a-z0-9]/g, '')}`, [{
+          _id: norm,
+          name: j.company,
+          slug: norm,
+          platform: viaTag.split('(')[1]?.split(':')[0] || 'greenhouse',
+          token: viaTag.split(':')[1]?.replace(/\)$/, '') || norm,
+        } satisfies AlloteMeAtsCompany]],
+        [`jobs:${norm}:all`, pool.map((p) => ({
+          externalId: p.applyUrl ?? '',
+          title: p.title,
+          postedAt: new Date(),
+          applyLink: p.applyUrl ?? '',
+          location: p.location ?? '',
+          workMode: /remote/i.test(p.location ?? '') ? 'Remote' : 'On-site',
+          jobType: 'Full-time',
+          department: '',
+          description: '',
+        }))],
+      ]);
+      const alloteMatch = await findMatchingAtsApplyLink(
+        j.company,
+        j.title,
+        j.location ?? '',
+        alloteMeCache,
+        async () => [],
+      );
+      const m = alloteMatch
+        ? { matched: true, applyUrl: alloteMatch.applyLink, matchedSourceId: alloteMatch.platform }
+        : resolveLeadWithEvidence({ companyName: j.company, title: j.title, location: j.location }, pool, 80);
+      if (alloteMatch) {
+        console.log(`[allotemetech.atsMatcher] ${j.company} - ${j.title} -> ${alloteMatch.applyLink}`);
+      }
       if (!m.matched || !m.applyUrl || isAggUrl(m.applyUrl) || NON_VACANCY_RE.test(m.applyUrl) || /docs\.google\.com|forms\.gle/i.test(m.applyUrl)) {
         stats[j.source].stillUnresolved++;
         continue;

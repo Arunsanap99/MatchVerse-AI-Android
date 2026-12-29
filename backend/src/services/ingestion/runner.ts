@@ -60,6 +60,7 @@ import { getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
+import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
 import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { normalizeJobApplicationUrls } from './directApply.js';
 import { resolveUniversalDestination } from './universalResolver.js';
@@ -655,9 +656,18 @@ export async function persistJobs(
         companyCareersUrl: job.companyCareersUrl,
         sourceId: job.sourceId,
       });
+      const extractedFromDesc =
+        normUrls.applyUrlKind !== 'direct' && job.descriptionText
+          ? extractDirectApplyLinkFromHtml(job.descriptionText)
+          : null;
+      if (extractedFromDesc) {
+        console.log(`[allotemetech.directApplyExtractor] ${job.companyName} - ${job.title} -> ${extractedFromDesc}`);
+      }
+      const effectiveApplyUrl = extractedFromDesc ?? normUrls.applyUrl;
+      const effectiveDirect = Boolean(extractedFromDesc) || normUrls.applyUrlKind === 'direct';
       const resolvedDest = resolveUniversalDestination({
-        officialEmployerUrl: normUrls.applyUrlKind === 'direct' ? normUrls.applyUrl : null,
-        atsUrl: normUrls.applyUrlKind === 'direct' ? normUrls.applyUrl : null,
+        officialEmployerUrl: effectiveDirect ? effectiveApplyUrl : null,
+        atsUrl: effectiveDirect ? effectiveApplyUrl : null,
         originalSourceUrl: job.applyUrl,
         sourceId: job.sourceId,
       });
