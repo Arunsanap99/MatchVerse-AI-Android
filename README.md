@@ -14,7 +14,8 @@
 | --- | --- |
 | **Backend API** | [`https://matchverse-ai-android.onrender.com`](https://matchverse-ai-android.onrender.com) (`GET /health`) |
 | **Web Admin Dashboard** | [`https://matchverse-admin.onrender.com`](https://matchverse-admin.onrender.com) |
-| **Latest Published APK** | **v1.0.22** (`versionCode: 38`, `ai.matchverse.careers`) — [GitHub Releases](https://github.com/Arunsanap99/MatchVerse-AI-Android/releases) *(next release: `v1.0.23` / `versionCode >= 39` via `MatchVerse Hybrid Release`)* |
+| **Latest Published APK** | **[Download MatchVerse v1.0.22 APK (`28.96 MB`)](https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/download/v1.0.22/MatchVerse-arm64.apk)** · `versionCode: 38` · `ai.matchverse.careers` · [Release Notes](https://github.com/Arunsanap99/MatchVerse-AI-Android/releases/tag/v1.0.22) *(next APK: `v1.0.23` / `>= 39`)* |
+| **Latest Android OTA** | [`production` Update (`4bfe6e3`)](https://expo.dev/accounts/arun_sanap/projects/MatchVerse/updates/93993341-17db-4572-81b5-e4711e7aff73) (`runtimeVersion: 43e4327dcada7b45572766d34ae080292b3dd605`) |
 | **Internal QA APK** | [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (legacy internal ARM64 test build) |
 | **Support** | [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com) |
 
