@@ -248,6 +248,8 @@ jobs:
         id: verify
         env:
           DEBUG_CERT_SHA256: "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+          PLAY_UPLOAD_CERT_SHA256: ${{ secrets.PLAY_UPLOAD_CERT_SHA256 }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
           VERSION_CODE: ${{ steps.meta.outputs.next_version_code }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name_target }}
           RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
@@ -255,13 +257,72 @@ jobs:
           set -euo pipefail
           AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
           cp "$AAB_SRC" MatchVerse-play-release.aab
-          jarsigner -verify -strict -certs MatchVerse-play-release.aab > /tmp/aab_verify.txt
-          grep -q "jar verified" /tmp/aab_verify.txt || { echo "::error::AAB signature verification failed"; exit 1; }
-          CERT_DIGEST=$(keytool -printcert -jarfile MatchVerse-play-release.aab | grep -i "SHA256:" | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+
+          # Capture full jarsigner output including warnings. Android upload keys are self-signed,
+          # so `-strict` returns exit code 4 (FLAG_SELF_SIGNED) even on a valid signature.
+          # We print all output/warnings and explicitly fail on any non-self-signed issue.
+          set +e
+          jarsigner -verify -strict -certs MatchVerse-play-release.aab > /tmp/aab_verify.txt 2>&1
+          JS_EXIT=$?
+          set -e
+          echo "jarsigner exit code: $JS_EXIT"
+          cat /tmp/aab_verify.txt
+          grep -q "jar verified\." /tmp/aab_verify.txt || { echo "::error::AAB signature verification failed (missing 'jar verified.')"; exit 1; }
+          if grep -Eqi "invalid|weak|unsigned|tampered|expired|not yet valid|disabled algorithm|risk" /tmp/aab_verify.txt; then
+            echo "::error::AAB jarsigner verification reported non-self-signed security warnings/errors"
+            exit 1
+          fi
+          if [ "$JS_EXIT" -ne 0 ] && [ "$JS_EXIT" -ne 4 ]; then
+            echo "::error::AAB jarsigner failed with unexpected exit code $JS_EXIT"
+            exit 1
+          fi
+          if [ "$JS_EXIT" -eq 4 ] && ! grep -qi "self-signed" /tmp/aab_verify.txt; then
+            echo "::error::jarsigner exited with code 4 without expected self-signed certificate notice"
+            exit 1
+          fi
+
+          # Inspect AAB certificate details & validity window
+          keytool -printcert -jarfile MatchVerse-play-release.aab > /tmp/aab_cert.txt 2>&1
+          cat /tmp/aab_cert.txt
+          CERT_DIGEST=$(grep -i "SHA256:" /tmp/aab_cert.txt | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
           if [ -z "$CERT_DIGEST" ] || [ "$CERT_DIGEST" = "$DEBUG_CERT_SHA256" ]; then
             echo "::error::AAB must be signed with the production/Play upload key, never the debug key"
             exit 1
           fi
+
+          # Validate certificate matches the configured upload keystore alias
+          KEYSTORE_CERT=$(keytool -list -v -keystore "$MV_KEYSTORE_PATH" -storepass "$MV_KEYSTORE_PASSWORD" -alias "$MV_KEY_ALIAS" \
+            | grep -i "SHA256:" | head -n 1 | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          if [ -z "$KEYSTORE_CERT" ] || [ "$CERT_DIGEST" != "$KEYSTORE_CERT" ]; then
+            echo "::error::AAB certificate ($CERT_DIGEST) does not match configured upload keystore alias ($KEYSTORE_CERT)"
+            exit 1
+          fi
+
+          # Validate certificate matches expected pinned fingerprint secret when configured
+          EXPECTED_CERT="${PLAY_UPLOAD_CERT_SHA256:-$ANDROID_SIGNING_CERT_SHA256}"
+          if [ -n "$EXPECTED_CERT" ]; then
+            NORM_EXPECTED=$(echo "$EXPECTED_CERT" | tr -d ':' | tr 'A-F' 'a-f')
+            if [ "$CERT_DIGEST" != "$NORM_EXPECTED" ]; then
+              echo "::error::AAB certificate ($CERT_DIGEST) does not match expected pinned cert ($NORM_EXPECTED)"
+              exit 1
+            fi
+          fi
+
+          # Validate certificate validity window (not expired, not future-dated)
+          node -e "
+            const fs = require('fs');
+            const text = fs.readFileSync('/tmp/aab_cert.txt', 'utf8');
+            const m = text.match(/Valid from:\s*(.+?)\s+until:\s*(.+)/i);
+            if (!m) { console.error('Could not parse certificate validity window'); process.exit(1); }
+            const from = Date.parse(m[1].replace(/\bUTC\b/i, 'GMT'));
+            const until = Date.parse(m[2].replace(/\bUTC\b/i, 'GMT'));
+            const now = Date.now();
+            if (Number.isNaN(from) || Number.isNaN(until)) { console.error('Unparseable cert dates:', m[1], m[2]); process.exit(1); }
+            if (now < from) { console.error('Certificate is not yet valid:', m[1]); process.exit(1); }
+            if (now > until) { console.error('Certificate is expired:', m[2]); process.exit(1); }
+            console.log('Certificate validity verified:', m[1], '->', m[2]);
+          "
+
           SHA256=$(sha256sum MatchVerse-play-release.aab | awk '{print $1}')
           BYTES=$(stat -c%s MatchVerse-play-release.aab)
           echo "VERIFIED PLAY AAB: version=$VERSION_NAME code=$VERSION_CODE runtime=$RUNTIME_VERSION size=$BYTES sha256=$SHA256 cert=$CERT_DIGEST"
@@ -276,4 +337,4 @@ jobs:
 
       - name: Clean up temporary secrets
         if: always()
-        run: rm -f google-services.json "$RUNNER_TEMP/matchverse-play-upload.jks" /tmp/releases_pages.json /tmp/releases.json /tmp/tags.txt /tmp/aab_verify.txt
+        run: rm -f google-services.json "$RUNNER_TEMP/matchverse-play-upload.jks" /tmp/releases_pages.json /tmp/releases.json /tmp/tags.txt /tmp/aab_verify.txt /tmp/aab_cert.txt
