@@ -60,6 +60,11 @@ import { getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
+import {
+  extractRecruitmentEmails,
+  extractRecruitmentPhones,
+  resolveApplicationChannel,
+} from '../allotemetech/companyContactExtractor.js';
 import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
 import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { normalizeJobApplicationUrls } from './directApply.js';
@@ -677,12 +682,23 @@ export async function persistJobs(
       if (extractedFromDesc && verifiedDirect) {
         console.log(`[allotemetech.directApplyExtractor] ${job.companyName} - ${job.title} -> ${resolvedDest.selectedUrl}`);
       }
+      const contactEmails = !verifiedDirect ? extractRecruitmentEmails(job.descriptionText) : [];
+      const contactPhones = !verifiedDirect && !contactEmails.length ? extractRecruitmentPhones(job.descriptionText) : [];
+      const appChannel = resolveApplicationChannel({
+        officialOrAtsUrl: verifiedDirect ? resolvedDest.selectedUrl : null,
+        linkedinJobUrl: resolvedDest.destinationType === 'linkedin_exact_job' ? resolvedDest.selectedUrl : null,
+        recruitmentEmail: contactEmails[0] ?? null,
+        recruitmentPhone: contactPhones[0] ?? null,
+      });
+      if (!appChannel.shouldPublish) {
+        console.log(`[resolveApplicationChannel] draft_retry: ${job.companyName} - ${job.title}`);
+      }
       const isAtsFeed =
         ATS_TYPES.has(job.sourceId as SupportedAtsType) ||
         EXPANDED_NEW_ATS_IDS.has(job.sourceId as ExpandedNewAtsType);
       const vacancyEvidence = classifyVacancyFromSignals({
         sourceId: job.sourceId,
-        applyUrl: verifiedDirect ? resolvedDest.selectedUrl! : normUrls.applyUrl,
+        applyUrl: appChannel.url ?? normUrls.applyUrl,
         expiresAt: job.expiresAt,
         presentInCompleteAtsFeed: isAtsFeed ? true : undefined,
         feedWasComplete: isAtsFeed ? true : undefined,
@@ -701,16 +717,16 @@ export async function persistJobs(
         experience_level: job.experienceLevel,
         ...payColumns(job),
         description_text: job.descriptionText,
-        apply_url: verifiedDirect ? resolvedDest.selectedUrl! : job.applyUrl,
+        apply_url: appChannel.url ?? job.applyUrl,
         company_website_url: normUrls.companyWebsiteUrl,
         company_careers_url: normUrls.companyCareersUrl,
         job_details_url: normUrls.jobDetailsUrl ?? (verifiedDirect && resolvedDest.selectedUrl !== job.applyUrl ? job.applyUrl : null),
-        apply_url_kind: verifiedDirect ? 'direct' : (normUrls.applyUrlKind === 'listing' ? 'listing' : 'unavailable'),
+        apply_url_kind: appChannel.shouldPublish ? 'direct' : 'unavailable',
         vacancy_verification_evidence: vacancyEvidence,
         source_id: job.sourceId,
         sources: job.sources,
         skills: job.skills,
-        status: 'published',
+        status: appChannel.shouldPublish ? 'published' : 'draft',
         posted_at: job.postedAt,
         expires_at: job.expiresAt,
         last_seen_at: job.lastSeenAt,

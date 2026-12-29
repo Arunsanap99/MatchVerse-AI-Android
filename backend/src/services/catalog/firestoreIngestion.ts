@@ -2,6 +2,11 @@ import {
   firestoreQuota,
   isFirestoreConfigured,
 } from '../../lib/firestore.js';
+import {
+  extractRecruitmentEmails,
+  extractRecruitmentPhones,
+  resolveApplicationChannel,
+} from '../allotemetech/companyContactExtractor.js';
 import { findMatchingAtsApplyLink, tokenizeTitle, type AlloteMeAtsCompany } from '../allotemetech/atsMatcher.js';
 import { extractDirectApplyLinkFromHtml } from '../allotemetech/directApplyExtractor.js';
 import type { NormalizedJob } from '../ingestion/types.js';
@@ -426,7 +431,18 @@ export function mapNormalizedJobsToFirestore(
           resolvedApplyUrl = fallbackDest.selectedUrl;
           resolvedKind = 'direct';
         } else {
-          resolvedKind = 'unavailable';
+          const contactEmails = extractRecruitmentEmails(job.descriptionText);
+          const contactPhones = !contactEmails.length ? extractRecruitmentPhones(job.descriptionText) : [];
+          const channel = resolveApplicationChannel({
+            recruitmentEmail: contactEmails[0] ?? null,
+            recruitmentPhone: contactPhones[0] ?? null,
+          });
+          if (channel.shouldPublish && channel.url) {
+            resolvedApplyUrl = channel.url;
+            resolvedKind = 'direct';
+          } else {
+            resolvedKind = 'unavailable';
+          }
         }
         // Keep enqueued so scheduled URL resolution upgrades to an official employer/ATS URL whenever available.
         sharedDiscoveryQueue.enqueue(`direct_url:${job.fingerprint}`, 'application_url', { companyName: job.companyName });

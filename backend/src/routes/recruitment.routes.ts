@@ -16,6 +16,7 @@ import {
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
 } from '../services/catalog/catalogProvider.js';
+import { resolveApplicationChannel } from '../services/allotemetech/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();
@@ -39,9 +40,13 @@ function mapJobCard(row: Record<string, unknown>) {
       (typeof primaryRef?.companyCareersUrl === 'string' ? primaryRef.companyCareersUrl : null),
     sourceId: typeof row.source_id === 'string' ? row.source_id : null,
   });
-  const verifiedLinkedIn =
-    row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl);
-  const exposeApply = urls.applyUrlKind === 'direct' || verifiedLinkedIn;
+  const rawApplyStr = typeof row.apply_url === 'string' ? row.apply_url : '';
+  const channel = resolveApplicationChannel({
+    officialOrAtsUrl: urls.applyUrlKind === 'direct' ? urls.applyUrl : null,
+    linkedinJobUrl: row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl) ? urls.applyUrl : null,
+    recruitmentEmail: rawApplyStr.toLowerCase().startsWith('mailto:') ? rawApplyStr.slice(7).split('?')[0] : null,
+    recruitmentPhone: rawApplyStr.toLowerCase().startsWith('tel:') ? rawApplyStr.slice(4) : null,
+  });
   return {
     id: row.id,
     title: row.title,
@@ -58,9 +63,9 @@ function mapJobCard(row: Record<string, unknown>) {
     salaryMax: typeof row.salary_max === 'number' ? row.salary_max : undefined,
     salaryCurrency: typeof row.salary_currency === 'string' ? row.salary_currency : undefined,
     salary: row.salary_text ?? undefined,
-    applyUrl: exposeApply ? urls.applyUrl : null,
-    applyUrlKind: exposeApply ? 'direct' : 'unavailable',
-    applyLabel: exposeApply ? 'Apply Now' : 'Unavailable',
+    applyUrl: channel.url,
+    applyUrlKind: channel.shouldPublish ? 'direct' : 'unavailable',
+    applyLabel: channel.label,
     jobDetailsUrl: urls.jobDetailsUrl ?? undefined,
     companyWebsiteUrl: urls.companyWebsiteUrl ?? undefined,
     companyCareersUrl: urls.companyCareersUrl ?? undefined,
