@@ -70,3 +70,64 @@ test('application channels reject aggregator contacts and unsafe mailto inputs',
   assert.equal(resolveApplicationChannel({ recruitmentEmail: 'jobs%0a@acme.com' }).shouldPublish, false);
   assert.equal(resolveApplicationChannel({ recruitmentPhone: '++919876543210' }).shouldPublish, false);
 });
+
+test('extractRecruitmentPhones and extractRecruitmentEmails reject real-world URL slugs, req IDs, accommodations, EEO, and ATS support', () => {
+  // DevsUnite URL slug dec2026-026327 must never parse as tel:2026026327
+  assert.deepEqual(
+    extractRecruitmentPhones('## How to apply Sign in on the job page to apply: https://devsunite.com/jobs/merit-match-python-developer-intern-india-dec2026-026327'),
+    [],
+  );
+  // Arbeitnow / MongoDB Req ID must never parse as a phone
+  assert.deepEqual(
+    extractRecruitmentPhones('<p>Inform your recruiter.</p><p><em>Req ID: 4273611222</em></p>'),
+    [],
+  );
+  // Job code prefixed with letter (e.g. A70096121865) must never parse as a phone
+  assert.deepEqual(
+    extractRecruitmentPhones('Sobre a Vaga Código da vaga: A70096121865 Hiring ASAP'),
+    [],
+  );
+  // Himalayas disability/accommodation hotlines
+  assert.deepEqual(
+    extractRecruitmentPhones('If you require an accommodation, please contact Guidehouse Recruiting at 1-571-633-1711.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentPhones('Equal Pay and Opportunities Act, please inform us immediately. You can contact us at 833-271-4269 to report the issue.'),
+    [],
+  );
+  // Jobicy / WWR accommodation, benefits, and application-assistance emails
+  assert.deepEqual(
+    extractRecruitmentEmails('Reasonable accommodations during the application process should contact accommodations@hioscar.com.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails('To request an accommodation to complete the application form, contact benefits@axiomlaw.com.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails('Requests for persons with disabilities throughout recruitment can be directed to recruitment@alimentiv.com.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails('If you need assistance completing our online job application, email application-assistance@redhat.com.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails('Stay vigilant against scams; if you have any questions please contact jobs@customer.io.'),
+    [],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails("A member of Talent 'talent@salsify.com' will be reaching out about next steps."),
+    [],
+  );
+  // Real recruiter contacts still pass
+  assert.deepEqual(
+    extractRecruitmentPhones('Ihr Ansprechpartner Herr Marcus Widmann | Tel.: +49 89 890648118'),
+    ['+4989890648118'],
+  );
+  assert.deepEqual(
+    extractRecruitmentEmails('Resume to: taxstaffing@gmail.com'),
+    ['taxstaffing@gmail.com'],
+  );
+});
