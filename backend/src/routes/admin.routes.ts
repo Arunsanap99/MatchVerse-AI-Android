@@ -25,6 +25,7 @@ import { clearPublicJobsCache } from './recruitment.routes.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
 import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
+import { getAutoLogoFinderStatus, startAutoLogoFinder, stopAutoLogoFinder } from '../services/ingestion/autoLogoFinder.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import {
   getHireDoorStatus,
@@ -734,6 +735,29 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     } catch (err) {
       res.status(409).json({ error: err instanceof Error ? err.message : 'Unable to resume HireDoor scan.' });
     }
+  });
+
+  const autoLogoStartSchema = z.object({
+    batchSize: z.number().int().min(10).max(100).optional(),
+    maxCompanies: z.number().int().min(1).max(2000).optional(),
+  });
+
+  router.get('/logos/status', (_req, res) => {
+    res.json({ state: getAutoLogoFinderStatus() });
+  });
+
+  router.post('/logos/start', (req, res) => {
+    const parsed = autoLogoStartSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid logo finder options.' });
+      return;
+    }
+    const result = startAutoLogoFinder(parsed.data);
+    res.status(result.started ? 202 : 409).json(result);
+  });
+
+  router.post('/logos/stop', (_req, res) => {
+    res.json(stopAutoLogoFinder());
   });
 
   const cronPatchSchema = z

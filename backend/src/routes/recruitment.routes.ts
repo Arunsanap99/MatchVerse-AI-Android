@@ -282,9 +282,17 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
     const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
     const nowIso = new Date().toISOString();
+    const hasSelectiveFilter = Boolean(
+      q || location || company || source || companyId || remote !== undefined ||
+      workMode === 'hybrid' || employmentType || category || experience ||
+      driveType || skill || hasSalary ||
+      (Number.isFinite(salaryMin) && salaryMin > 0) ||
+      (Number.isFinite(salaryMax) && salaryMax > 0) ||
+      (!Number.isNaN(postedWithinDays) && postedWithinDays > 0 && postedWithinDays <= 365),
+    );
     let query = supabase
       .from('jobs')
-      .select(CARD_COLUMNS, { count: 'exact' })
+      .select(CARD_COLUMNS, { count: hasSelectiveFilter ? 'exact' : 'estimated' })
       .eq('status', 'published')
       .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
       .order(orderCol, { ascending, nullsFirst: false })
