@@ -4,12 +4,19 @@
   <img src="docs/screenshots/hero-banner.jpg" alt="MatchVerse AI Hero Banner" width="100%" />
 </p>
 
-**MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **Vite + React Admin Dashboard**, **Supabase (Postgres, Auth, Storage, Realtime)**, and **Firebase Firestore** (quota-aware reliability & migration).
+**MatchVerse AI** is an AI-powered job discovery, explainable resume matching, application tracking, and career administration platform built with **Expo / React Native (Android)**, **Express + TypeScript**, **React 19 + Vite Admin Dashboard**, **Supabase (Postgres, Auth, Storage, Realtime)**, and **Firebase Firestore** (quota-aware reliability & migration).
 
-> **Production URLs:**
-> - **Backend API:** `https://matchverse-ai-android.onrender.com` (health: `/health`)
-> - **Admin Dashboard:** `https://matchverse-admin.onrender.com`
-> - **Internal QA APK:** [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (28.55 MB · `ai.matchverse.careers` · ARM64 internal test build)
+---
+
+## Production URLs & Releases
+
+| Surface | URL / Reference |
+| --- | --- |
+| **Backend API** | [`https://matchverse-ai-android.onrender.com`](https://matchverse-ai-android.onrender.com) (`GET /health`) |
+| **Web Admin Dashboard** | [`https://matchverse-admin.onrender.com`](https://matchverse-admin.onrender.com) |
+| **Latest Published APK** | **v1.0.22** (`versionCode: 38`, `ai.matchverse.careers`) — [GitHub Releases](https://github.com/Arunsanap99/MatchVerse-AI-Android/releases) *(next release: `v1.0.23` / `versionCode >= 39` via `MatchVerse Hybrid Release`)* |
+| **Internal QA APK** | [`releases/MatchVerse-0034-arm64-internal.apk`](releases/MatchVerse-0034-arm64-internal.apk) (legacy internal ARM64 test build) |
+| **Support** | [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com) |
 
 ---
 
@@ -21,35 +28,81 @@
 
 ---
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Mobile["Android App (Expo / RN)"] --> API["Backend API (Render · Express + TS)"]
+    Admin["Web Admin (Render · React 19 + Vite)"] --> API
+    API --> SB[("Supabase (Postgres · Auth · Storage)")]
+    API --> FS[("Firebase Firestore (Spark Free Tier)")]
+    GHA["GitHub Actions (Scheduled Cron & Releases)"] --> SB
+    GHA --> FS
+    API --> ATS["Direct ATS & Verified Discovery"]
+```
+
+---
+
 ## Key Features
 
 ### Mobile App (`MatchVerse/`)
-- **Jobs & Hiring Explorer:** Search, sort, category chips (All Jobs, Latest Hiring, Freshers, Internships, Experienced, Remote, Campus, Off-Campus, Companies, Saved Jobs), location & company filters, salary labels, and pagination backed by live Supabase listings.
-- **Explainable AI Matching:** Upload PDF/DOCX resumes to private Supabase Storage with per-user RLS. Deterministic skill, experience, title, and eligibility scoring with improvement tips and optional Gemini-powered interview prep.
-- **Saved Jobs, Applications & Interviews:** Persistent bookmarks, explicit status tracking (`saved → applied → screening → interview → offer`), interview scheduling with local date/time pickers, checklists, and personal notes.
-- **Native Admin Control Center:** 21 role-gated native sections inside the Android app covering Overview, Reports, System Health, Jobs Moderation, Job Sources, Live Scraping (with terminal logs & rejection reasons), Automation, Users, Roles & Permissions, Support Tickets, Matchy AI, Notifications, Companies & Content, Promotions, APK Drafts, Test Payments, Subscriptions, Coupons, Security, Audit Logs, and Settings.
-- **Unified Design System:** Clean white, navy (`#0F172A`), blue (`#2563EB`), and teal (`#14B8A6`) theme with accessible placeholder contrast and responsive layouts.
-- **Support:** Official contact [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com) with in-app support tickets and administrator replies.
+- **Jobs & Hiring Explorer:** Search, sort, category chips (All Jobs, Latest Hiring, Freshers, Internships, Experienced, Remote, Campus, Off-Campus, Companies, Saved Jobs), location/company filters, localized salary labels, and pagination.
+- **Direct Application Actions:** Supports verified **`Apply Now`** (official employer/ATS or exact canonical LinkedIn vacancy URL), **`Email Apply`** (`mailto:` hiring-only contacts), and **`Contact HR`** (`tel:` HR-context numbers). Unresolved aggregator listings are excluded from public feeds.
+- **Explainable AI Matching:** Private PDF/DOCX resume upload to Supabase Storage with per-user RLS; deterministic skill, experience, title, and eligibility scoring with optional Gemini interview prep.
+- **Saved Jobs, Applications & Interviews:** Persistent bookmarks, status tracking (`saved → applied → screening → interview → offer`), interview scheduling, checklists, and personal notes.
+- **Native Admin Control Center:** 21 role-gated native sections covering Overview, Jobs Moderation, Job Sources, Live Scraping & Logs, Automation, Users, Roles, Support Tickets, Matchy AI, Notifications, Companies, Releases, Security, Audit Logs, and Settings.
+- **Safe Hybrid Updates:** Compatible JS/TS changes ship via Expo OTA after `@expo/fingerprint` `runtimeVersion` verification; native changes ship as signed APKs with strictly monotonic `versionCode` via GitHub Releases and in-app update prompts.
 
-### Backend & Ingestion Worker (`backend/`)
-- **Direct Application URL & 5-Tier Contact Resolver (`backend/src/services/jobDiscovery/`):**
-  - Resolves and verifies applications in strict priority order: **Official company/ATS vacancy URL** → **Verified exact canonical LinkedIn job URL** → **Verified recruitment email (`Email Apply`)** → **Verified recruitment phone (`Contact HR`)** → **Recoverable `draft` queue** (never exposed in public feeds).
-  - Unresolved jobs are strictly filtered out of both Supabase (`.eq('apply_url_kind', 'direct')`) and Firestore (`j.apply_url_kind === 'direct'`) public job feeds.
-  - **Live production snapshot:** ~**44,393** published jobs, **5,727** recoverable drafts, **4,527** companies (**2,644 / 58.4%** with logos), and **220** cached/discovered ATS boards (`greenhouse`, `ashby`, `lever`, `workable`, `smartrecruiters`, `recruitee`, `rippling`, `workday`).
-  - **Firebase reliability (`0031_firestore_reliability.sql`):** Shared distributed quota ledger (`public.firestore_quota_daily`, Spark 18k/day soft cap split: `8,100` migration / `3,600` ingestion / `2,700` enrichment / `1,800` discovery / `1,800` URL resolution) and durable spill queue (`public.firestore_spill_queue`).
-  - **Auto Logo Finder Admin UI (`admin/src/AutoLogoFinderCard.tsx`):** Live polling, batch/max configuration, Start/Resume/Stop controls, progress counters, and verified logo previews (`/api/v1/admin/logos/status|start|stop`).
-  - Restricted/partner-only platforms (LinkedIn live scraping, HireDoor scraping, etc.) remain gated behind explicit authorization flags — never bypassed.
-- **Structured Live Terminal Logging & SSE Stream:**
-  - Every scan emits sanitized `[HH:mm:ss] [Source] [scan:id]` logs covering auth mode, pages, fetched, inserted, updated, duplicates, rejected counts with explicit `rejectionReasons`, expired jobs, errors, and duration.
-  - Endpoints: `GET /api/v1/admin/scans/logs` (ring buffer) and `GET /api/v1/admin/scans/logs/stream` (Server-Sent Events with heartbeat).
-- **Rich Filter APIs:**
-  - `GET /api/v1/recruitment/jobs`: supports `q`, `location`, `company`, `source`, `companyId`, `workMode` (`remote`/`hybrid`/`onsite`), `experience` (`fresher`/`intern`/`experienced`), `employmentType`, `driveType` (`campus`/`off-campus`), `skill`, `postedWithinDays`, `hasSalary`, and `sort`.
-  - Admin endpoints (`/jobs`, `/users`, `/support`, `/events`) support status, role, source, company, priority, action, date range, search, and pagination.
-- **Security & Isolation:** Supabase JWT verification + live role & scope RBAC, Helmet, strict CORS, rate limiting, encrypted credential vault, and redacted logs. All monetization flags default to **OFF** (`MONETIZATION_ENABLED=false`, `PAYMENT_MODE=test`).
+### Backend & Discovery (`backend/`)
+- **`jobDiscovery` Pipeline (`backend/src/services/jobDiscovery/`):**
+  - Ported from authorized `AlloteMeTech` reference logic (`atsMatcher.ts`, `directApplyExtractor.ts`, `logoFinder.ts`) with MatchVerse-native `companyContactExtractor.ts` and side-by-side parity tests (`jobDiscoveryParity.test.ts`, **35/35** exact match).
+  - Supports 8 core ATS providers (`greenhouse`, `ashby`, `lever`, `workable`, `smartrecruiters`, `workday`, `recruitee`, `rippling`) plus expanded MatchVerse adapters.
+- **5-Tier Application Channel Priority (`resolveApplicationChannel`):**
+  1. Verified official company / ATS vacancy URL → **`Apply Now`**
+  2. Verified exact canonical LinkedIn job URL (`https://www.linkedin.com/jobs/view/<id>`) → **`Apply Now`**
+  3. Verified recruitment email (blocks `support@`, `billing@`, `info@`, `noreply@`, aggregators) → **`Email Apply`**
+  4. Verified recruitment phone (HR/recruitment context only) → **`Contact HR`**
+  5. Otherwise → recoverable **`draft`** queue (excluded from public feeds in both Supabase `.eq('apply_url_kind', 'direct')` and Firestore `j.apply_url_kind === 'direct'`).
+- **Auto Logo Finder & Company Profile Research:**
+  - Multi-stage logo discovery (`autoLogoFinder.ts`) with `rejectSvgForMobile: true` for React Native Android `<Image>` compatibility, plus admin start/status/stop endpoints (`GET /api/v1/admin/logos/status`, `POST /api/v1/admin/logos/start`, `POST /api/v1/admin/logos/stop`).
+  - Checkpointed company research (`researchCompanyProfiles.ts`) using Wikidata SPARQL + official website `Organization` JSON-LD + embedded ATS discovery — zero speculative domain guessing.
+- **LinkedIn Integration:** Preserves MatchVerse's native authorization-gated adapter (`checkLinkedInAuthorization()`). Live collection remains disabled until written-permission flags are configured.
+- **Firebase Reliability Layer (`0031_firestore_reliability.sql`):**
+  - Shared distributed quota ledger (`public.firestore_quota_daily`, `reserve_firestore_quota` RPC) enforcing Spark free-tier soft caps (`18,000` writes/day total):
+    - `migration`: **`8,100`** | `ingestion`: **`3,600`** | `enrichment`: **`2,700`** | `discovery`: **`1,800`** | `url_resolution`: **`1,800`**
+  - Durable spill queue (`public.firestore_spill_queue`) with atomic claim/ack/retry/dead-letter handling (`drainFirestoreSpillQueue.ts`).
+- **Live Terminal Logging & SSE Stream:** `GET /api/v1/admin/scans/logs` and `/api/v1/admin/scans/logs/stream` emit sanitized `[HH:mm:ss] [Source] [scan:id]` progress logs.
+- **Security:** Supabase JWT + live RBAC, Helmet, strict CORS, rate limiting, encrypted credential vault, redacted logs. Monetization flags remain off by default (`MONETIZATION_ENABLED=false`, `PAYMENT_MODE=test`).
 
 ### Web Admin Dashboard (`admin/`)
 - Built with **React 19 + Vite + TypeScript**.
-- Dedicated **Live Terminal Scraping Logs** console, source registry KPIs, scan control/schedule/retry, job moderation, user management, support tickets, Matchy AI knowledge settings, promotions, billing prep (disabled), and audit logs.
+- Includes **Auto Logo Finder** card (`AutoLogoFinderCard.tsx` with live polling, batch/max configuration, Start/Resume/Stop controls, and logo previews), **Firebase Discovery & Quota Status** card (`FirestoreStatusCard.tsx`), Live Terminal Scraping Logs, source registry, job moderation, users, support, Matchy AI settings, and audit logs.
+
+---
+
+## Live Production Snapshot (2026-12-29)
+
+| Metric | Value |
+| --- | --- |
+| **Published jobs (Supabase est.)** | **~44,393** |
+| **Recoverable draft jobs** | **5,727** (`5,381 / 5,381` unresolved aggregator rows moved to `draft`) |
+| **Public feed check (7 sources)** | **35 / 35** direct (`0` `Unavailable`) |
+| **Companies with logos** | **2,644 / 4,527** (**58.4%**; `2,187` via `jobDiscovery` / `allotemetech:*`) |
+| **Cached / persisted ATS boards** | **220** cached (`192` persisted on Supabase `companies`) |
+| **Firestore migration progress** | **22,780** migrated (`17,916` remaining · `8,100`/day cap) |
+| **Durable spill queue** | `done: 50`, `pending: 255` (`305 / 305` local items migrated & replayed) |
+| **Quota ledger (`2026-12-29` PT)** | `8,350 / 18,000` writes (`migration`: `8,100`, `enrichment`: `200`, `discovery`: `50`) |
+
+---
+
+## Scheduled GitHub Actions Workflows
+
+| Workflow | Schedule / Trigger | Purpose |
+| --- | --- | --- |
+| [`.github/workflows/firestore-migration.yml`](.github/workflows/firestore-migration.yml) | Daily `08:15 UTC` | Quota-bounded Supabase → Firestore migration (`max_writes: 8100`, preserves all 8 direct-URL/verification fields) |
+| [`.github/workflows/company-enrichment.yml`](.github/workflows/company-enrichment.yml) | Daily `08:45 UTC` | Firestore enrichment + Supabase `researchCompanyProfiles.ts` & `backfillCompanyLogos.ts` |
+| [`.github/workflows/url-resolution.yml`](.github/workflows/url-resolution.yml) | Daily `09:15 UTC` | Spill queue replay + Firestore & Supabase aggregator-to-direct URL resolution |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | Manual (`workflow_dispatch`) | **MatchVerse Hybrid Release** (`ota`, `apk`, `apk-validate`, `register-existing`) with fingerprint check & monotonic `versionCode` |
 
 ---
 
@@ -57,12 +110,14 @@
 
 ```text
 .
-├── MatchVerse/          # Expo / React Native Android app & Supabase migrations
-├── backend/             # Express + TypeScript API, ingestion worker, matching & tests
-├── admin/               # Vite + React web admin dashboard
-├── docs/screenshots/    # Professional UI showcase visuals used in this README
-├── releases/            # Internal QA Android APK (MatchVerse-0034-arm64-internal.apk)
-├── compose.yaml         # Docker Compose template for API, worker, and admin
+├── .github/workflows/   # Automated migration, enrichment, URL resolution & Hybrid Release
+├── MatchVerse/          # Expo / React Native Android app & Supabase SQL migrations
+├── backend/             # Express + TypeScript API, jobDiscovery, ingestion & tests
+├── admin/               # Vite + React 19 web admin dashboard
+├── docs/screenshots/    # UI showcase visuals used in this README
+├── releases/            # Legacy internal QA APK archive
+├── render.yaml          # Render Blueprint for backend API & static admin dashboard
+├── compose.yaml         # Docker Compose template for local/self-hosted stack
 └── Caddyfile.example    # Reverse proxy template for HTTPS production hosting
 ```
 
@@ -71,8 +126,9 @@
 ## Local Development
 
 ### Prerequisites
-- Node.js 20+
-- A Supabase project (apply migrations from `MatchVerse/supabase/migrations/`)
+- Node.js 20+ (22 recommended)
+- A Supabase project with migrations from `MatchVerse/supabase/migrations/` applied (including `0031_firestore_reliability.sql`)
+- Optional: Firebase project credentials for Firestore migration/reliability
 
 ### 1. Backend API & Worker
 ```bash
@@ -80,7 +136,7 @@ cd backend
 npm install
 # Configure backend/.env (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SERVICE_ROLE_KEY, etc.)
 npm run build
-npm test          # 212/212 tests passing
+npm test          # 212/212 tests passing (set TEMP/TMP to a writable drive if C: is full)
 npm run start     # Runs Express API (default port 5000)
 ```
 
@@ -90,7 +146,7 @@ cd admin
 npm install
 # Configure admin/.env (VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, VITE_API_BASE_URL)
 npm run dev       # http://localhost:5173
-npm run build     # Production build check
+npm run build     # Production build check (tsc -b && vite build)
 ```
 
 ### 3. Android Mobile App
@@ -108,29 +164,39 @@ npm start         # Expo dev server
 
 | Component | Check | Result |
 | --- | --- | --- |
-| Backend | `npm run build` | PASS |
-| Backend | `npm test` | **62/62 PASS** |
-| Live Zero-Key Ingestion | 7 public API/RSS sources | **0 rejected, 0 errors (1,686 published jobs)** |
-| Web Admin | `npm run build` (`tsc -b && vite build`) | **PASS** (1,682 modules) |
-| Mobile App | `npx tsc --noEmit` | **PASS** (0 errors) |
-| APK | `releases/MatchVerse-0034-arm64-internal.apk` | Internal test-signed ARM64 (28.55 MB) |
+| Backend | `npm run build` (`tsc -p tsconfig.json`) | **PASS** (`0` errors) |
+| Backend | `npm test` | **212 / 212 PASS** (`0` failed, `0` skipped) |
+| `jobDiscovery` Parity | Original JS vs. ported TS | **35 / 35 EXACT MATCH** (`0` diffs) |
+| Web Admin | `npm run build` (`tsc -b && vite build`) | **PASS** (`1,684` modules, `0` errors) |
+| Mobile App | `npx tsc --noEmit` | **PASS** (`0` errors) |
+| Release Safety Scripts | `node --test scripts/*.test.mjs` | **16 / 16 PASS** |
+| Live Public API | 7-source direct-only check | **35 / 35 direct** (`0` `Unavailable`) |
+| Render Backend | `GET /health` | **`status: "ok"`** (`9023f9c4`) |
+| Render Admin | `GET https://matchverse-admin.onrender.com/` | **`HTTP 200`** |
 
 ---
 
 ## Production Deployment (Render)
 
 - **Backend API (`matchverse-ai-android.onrender.com`):** Render Native Node.js Web Service (`rootDir: backend`, free tier, `autoDeploy: true` from `origin/main`).
-  - Build command: `NODE_OPTIONS="--max-old-space-size=1024" npm ci --no-audit --no-fund && NODE_OPTIONS="--max-old-space-size=1024" npm run build` (`1024 MB` build heap prevents `tsc` OOM with Zod 4 types).
-  - Start command: `NODE_OPTIONS="--max-old-space-size=384" node dist/server.js` (`384 MB` runtime heap for free-tier 512 MB RAM).
-  - Set `CORS_ORIGINS` to include `https://matchverse-admin.onrender.com`. Keep `PAYMENT_MODE=test` and `MONETIZATION_ENABLED=false`.
-- **Web Admin (`matchverse-admin.onrender.com`):** Render Static Site (`rootDir: admin`, `buildCommand: npm ci --no-audit --no-fund && npm run build`, `staticPublishPath: dist`, SPA rewrite `/* → /index.html`, `autoDeploy: true` from `origin/main`).
-  - Public env vars only: `VITE_API_BASE_URL=https://matchverse-ai-android.onrender.com`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (never expose service-role or release tokens).
-  - Security/cache headers are declared in [`render.yaml`](render.yaml) (and mirrored in `admin/nginx.conf` for Docker/local).
-- **Supabase Auth Magic Link / Email OTP Setup:** Configure custom SMTP under *Supabase Dashboard → Authentication → SMTP Settings* (backend `.env` SMTP is only for backend worker emails, not Supabase Auth), and add `https://matchverse-admin.onrender.com` to *Authentication → URL Configuration → Redirect URLs*.
+  - Build: `NODE_OPTIONS="--max-old-space-size=1024" npm ci --no-audit --no-fund && NODE_OPTIONS="--max-old-space-size=1024" npm run build`
+  - Start: `NODE_OPTIONS="--max-old-space-size=384" node dist/server.js`
+  - Keep `PAYMENT_MODE=test` and `MONETIZATION_ENABLED=false`; include `https://matchverse-admin.onrender.com` in `CORS_ORIGINS`.
+- **Web Admin (`matchverse-admin.onrender.com`):** Render Static Site (`rootDir: admin`, `staticPublishPath: dist`, SPA rewrite `/* → /index.html`, `autoDeploy: true` from `origin/main`).
+  - Public env vars only: `VITE_API_BASE_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`.
 
 ---
 
-## Security Notes
-- `.env` files, API keys, service-role keys, `google-services.json`, TLS certificates, keystores, and logs are **strictly excluded** via `.gitignore`.
-- Never commit secrets or personal credentials.
+## Known Limitations & Remaining External Steps
+- **Remaining Firestore migration:** `17,916` jobs remain (~3 daily runs at `8,100`/day Spark soft cap). Keep `JOB_CATALOG_PROVIDER=supabase` until full parity is verified.
+- **Remaining company logos:** `1,883 / 4,527` companies still await logo discovery (runnable from the Admin **Auto Logo Finder** card or scheduled `company-enrichment.yml`).
+- **Live LinkedIn collection:** Remains gated by `checkLinkedInAuthorization()` until explicit written-permission env vars (`LINKEDIN_WRITTEN_PERMISSION_VERIFIED=true`, `LINKEDIN_ALLOWED_SCOPE`) are configured.
+- **GitHub Actions Firebase secret:** Update `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_PROJECT_ID` in GitHub Repository Secrets if a workflow reports HTTP `403`.
+- **Next Android release:** Trigger **MatchVerse Hybrid Release** (`mode: ota` or `mode: apk`, `tag: v1.0.23`, monotonic `versionCode >= 39`) after physical-device smoke testing.
+
+---
+
+## Security & Attribution Notes
+- `.env` files, API keys, service-role keys, `google-services.json`, keystores, and logs are excluded via `.gitignore`. Never commit secrets or personal credentials.
+- Portions of `backend/src/services/jobDiscovery/` (`atsMatcher.ts`, `directApplyExtractor.ts`, `logoFinder.ts`) are ported from [`shivam222343/AlloteMeTech`](https://github.com/shivam222343/AlloteMeTech) with owner permission confirmed; its bundled CSV dataset is excluded.
 - Contact: [`matchverseai.support@gmail.com`](mailto:matchverseai.support@gmail.com)
