@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { clearPublicJobsCache } from '../../routes/recruitment.routes.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { emitScanLog } from './logStream.js';
+import { fetchHireDoorJobs, getHireDoorStatus } from './adapters/hiredoor.js';
 import { queue, state as getScanControlState } from './control.js';
 import { expireDueFirestoreJobs, shouldUseFirestoreForCatalog } from '../catalog/catalogProvider.js';
 import { runExpirySweep } from './runner.js';
@@ -226,14 +227,37 @@ async function runJobBody(scheduleId: string): Promise<{
   meta?: Record<string, unknown>;
 }> {
   if (scheduleId === 'hiredoor_incremental') {
+    const before = await getHireDoorStatus();
+    if (before.state.isActive) {
+      return {
+        status: 'skipped',
+        jobsProcessed: 0,
+        jobsInserted: 0,
+        jobsUpdated: 0,
+        jobsExpired: 0,
+        errorCount: 0,
+        summary: 'Skipped because a HireDoor scan is already running.',
+      };
+    }
+    await fetchHireDoorJobs({ category: 'both', mode: 'incremental' });
+    const after = (await getHireDoorStatus()).state;
+    const ok = after.status === 'completed';
+    const partial = after.status === 'completed' && after.errorsCount > 0;
     return {
-      status: 'skipped',
-      jobsProcessed: 0,
-      jobsInserted: 0,
-      jobsUpdated: 0,
+      status: partial ? 'partial' : ok ? 'completed' : after.status === 'stopped' ? 'skipped' : 'failed',
+      jobsProcessed: after.processedCount,
+      jobsInserted: after.savedCount,
+      jobsUpdated: after.updatedCount,
       jobsExpired: 0,
-      errorCount: 0,
-      summary: 'Skipped because the HireDoor scraper has been removed.',
+      errorCount: after.errorsCount,
+      summary: after.message,
+      errorMessage: after.lastError ?? undefined,
+      meta: {
+        pagesScanned: after.totalPagesScanned,
+        duplicates: after.duplicateCount,
+        skippedNoApplyUrl: after.skippedNoApplyCount,
+        jobsPerMinute: after.jobsPerMinute,
+      },
     };
   }
 

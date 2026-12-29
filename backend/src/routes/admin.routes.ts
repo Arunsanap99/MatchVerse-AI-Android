@@ -28,6 +28,12 @@ import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logS
 import { getAutoLogoFinderStatus, startAutoLogoFinder, stopAutoLogoFinder } from '../services/ingestion/autoLogoFinder.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import {
+  getHireDoorStatus,
+  resumeHireDoorScan,
+  startHireDoorScan,
+  stopHireDoorScan,
+} from '../services/ingestion/adapters/hiredoor.js';
+import {
   listCronSchedulesAndHistory,
   triggerCronNow,
   updateCronSchedule,
@@ -684,34 +690,50 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.status(result.blocked ? 403 : 200).json(result);
   });
 
-  const removedHireDoorState = {
-    isActive: false,
-    status: 'disabled',
-    message: 'HireDoor scraper has been removed.',
-    processedCount: 0,
-    savedCount: 0,
-    updatedCount: 0,
-    duplicateCount: 0,
-    skippedNoApplyCount: 0,
-    errorsCount: 0,
-    totalPagesScanned: 0,
-    lastError: null,
-  };
-
-  router.get('/hiredoor/status', (_req, res) => {
-    res.json({ sourceId: 'hiredoor', enabled: false, removed: true, state: removedHireDoorState });
+  const hireDoorStartSchema = z.object({
+    category: z.enum(['Tech', 'Non-Tech', 'both']).optional(),
+    mode: z.enum(['incremental', 'full', 'pages']).optional(),
+    limit: z.number().int().min(1).max(500).optional(),
+    maxPages: z.number().int().min(1).max(100).optional(),
+    pages: z.array(z.number().int().min(1).max(200)).max(50).optional(),
   });
 
-  router.post('/hiredoor/start', (_req, res) => {
-    res.status(410).json({ error: 'HireDoor scraper has been removed.' });
+  router.get('/hiredoor/status', async (_req, res) => {
+    try {
+      res.json(await getHireDoorStatus());
+    } catch (err) {
+      logError('admin.hiredoor.status', err);
+      res.status(500).json({ error: 'Unable to load HireDoor status.' });
+    }
+  });
+
+  router.post('/hiredoor/start', (req, res) => {
+    const parsed = hireDoorStartSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid HireDoor scan options.' });
+      return;
+    }
+    try {
+      const nextState = startHireDoorScan(parsed.data);
+      res.status(202).json({ state: nextState });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to start HireDoor scan.';
+      res.status(409).json({ error: msg });
+    }
   });
 
   router.post('/hiredoor/stop', (_req, res) => {
-    res.json({ state: removedHireDoorState });
+    res.json({ state: stopHireDoorScan() });
   });
 
   router.post('/hiredoor/resume', (_req, res) => {
-    res.status(410).json({ error: 'HireDoor scraper has been removed.' });
+    try {
+      const nextState = resumeHireDoorScan();
+      res.status(202).json({ state: nextState });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to resume HireDoor scan.';
+      res.status(409).json({ error: msg });
+    }
   });
 
   const autoLogoStartSchema = z.object({
