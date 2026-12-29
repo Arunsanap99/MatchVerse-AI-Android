@@ -218,6 +218,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const salaryMin = Number(req.query.salaryMin);
   const salaryMax = Number(req.query.salaryMax);
   const sort = typeof req.query.sort === 'string' ? req.query.sort.trim().toLowerCase() : 'newest';
+  const market = typeof req.query.market === 'string' ? req.query.market.trim().toLowerCase() : '';
   const remote =
     req.query.remote === 'true' || workMode === 'remote'
       ? true
@@ -269,7 +270,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
 
   const canCache = page <= 3 && !companyId;
   const cacheKey = canCache
-    ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, category, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, remote, page, limit })
+    ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, category, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, market, remote, page, limit })
     : '';
   if (canCache) {
     const hit = jobsListCache.get(cacheKey);
@@ -310,6 +311,18 @@ recruitmentRouter.get('/jobs', async (req, res) => {
     if (company) query = query.ilike('company_name', `%${escapeLike(company)}%`);
     if (source) query = query.eq('source_id', source);
     if (companyId) query = query.eq('company_id', companyId);
+
+    // Default to India + eligible remote roles on unfiltered feeds so non-English regional boards
+    // (such as Sweden's Platsbanken) never crowd out the top of Latest Hiring. International jobs
+    // remain accessible via explicit filters (location, source, company, q, or market=all).
+    const hasExplicitMarketScope = Boolean(q || location || source || company || companyId || market === 'all');
+    if (market === 'india' || (!hasExplicitMarketScope && !market)) {
+      query = query
+        .neq('source_id', 'jobtech_sweden')
+        .or(
+          'country.ilike.%india%,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,remote.eq.true',
+        );
+    }
     if (remote !== undefined) query = query.eq('remote', remote);
     if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
     if (employmentType) query = query.ilike('employment_type', `%${escapeLike(employmentType)}%`);

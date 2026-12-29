@@ -839,15 +839,43 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     });
   });
 
+  function scanControlErrorStatus(err: unknown): { status: number; message: string } {
+    const msg = err instanceof Error ? err.message : 'Unable to update scan control.';
+    if (/Another scan is running|Concurrent scan control update|No enabled and authorized sources available/i.test(msg)) {
+      return { status: 409, message: msg };
+    }
+    if (/Unregistered source|Written authorization required|No approved adapter|No approved employer origins|Requires a licensed RapidAPI key/i.test(msg)) {
+      return { status: 403, message: msg };
+    }
+    return { status: 500, message: 'Unable to start scan.' };
+  }
+
   router.get('/scans/control', async (_req, res) => {
-    const current = await state();
-    res.json({ ...current, ...workerStatus(current) });
+    try {
+      const current = await state();
+      res.json({ ...current, ...workerStatus(current) });
+    } catch (err) {
+      logError('admin.scans.control', err);
+      res.status(500).json({ error: 'Unable to read scan control status.' });
+    }
   });
   router.post('/scans/stop', async (_req, res) => {
-    res.json(await stop());
+    try {
+      res.json(await stop());
+    } catch (err) {
+      const mapped = scanControlErrorStatus(err);
+      logError('admin.scans.stop', err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
   });
   router.post('/scans/retry', async (_req, res) => {
-    res.json(await queue(undefined, true));
+    try {
+      res.json(await queue(undefined, true));
+    } catch (err) {
+      const mapped = scanControlErrorStatus(err);
+      logError('admin.scans.retry', err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
   });
   router.put('/scans/schedule', async (req, res) => {
     const v = z
@@ -857,7 +885,13 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       res.sendStatus(400);
       return;
     }
-    res.json(await schedule(v.data.enabled, v.data.minutes));
+    try {
+      res.json(await schedule(v.data.enabled, v.data.minutes));
+    } catch (err) {
+      const mapped = scanControlErrorStatus(err);
+      logError('admin.scans.schedule', err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
   });
   router.post('/scans/start', async (req, res) => {
     const admin = getSupabaseAdminClient();
@@ -874,8 +908,9 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     try {
       res.status(202).json(await queue(parsed.data.sourceId));
     } catch (err) {
-      logError('admin.scans.queue', err, { sourceId: parsed.data.sourceId });
-      res.status(500).json({ error: 'Unable to start scan.' });
+      const mapped = scanControlErrorStatus(err);
+      logError('admin.scans.queue', err, { sourceId: parsed.data.sourceId, status: mapped.status });
+      res.status(mapped.status).json({ error: mapped.message });
     }
   });
 
