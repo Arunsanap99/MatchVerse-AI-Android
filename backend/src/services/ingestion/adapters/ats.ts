@@ -152,9 +152,17 @@ export async function fetchSmartRecruitersBoard(companyId: string, companyName?:
       '/postings?limit=100&offset=' + rows.length);
     if (!Array.isArray(data.content) || !Number.isInteger(data.totalFound)) throw Error('Invalid postings feed');
     for (const item of data.content) {
-      if ((item.company as {identifier?: string})?.identifier !== companyId ||
-          !/^[0-9]{12,20}$/.test(String(item.id)) || seen.has(String(item.id))) throw Error('Unexpected posting');
-      seen.add(String(item.id));
+      const itemCompanyId = String((item.company as { identifier?: string })?.identifier ?? '');
+      const itemId = String(item.id ?? '');
+      if (
+        !itemId ||
+        seen.has(itemId) ||
+        !/^[0-9]{10,22}$/.test(itemId) ||
+        (itemCompanyId && itemCompanyId.toLowerCase() !== companyId.toLowerCase())
+      ) {
+        continue;
+      }
+      seen.add(itemId);
       rows.push(item);
     }
     if (rows.length >= data.totalFound) break;
@@ -259,7 +267,7 @@ export async function fetchWorkdayBoardResumable(
           ? Math.min(60 * 60 * 1000, retryAfter * 1000)
           : WORKDAY_COOLDOWN_MS;
         workdayCooldowns.set(identifier, Date.now() + cooldownMs);
-        if (collected.length > 0) return null;
+        return null;
       }
       throw new Error(`HTTP ${res.status} fetching ${endpoint}`);
     }

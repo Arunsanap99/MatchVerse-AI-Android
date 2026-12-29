@@ -739,13 +739,19 @@ export async function persistJobs(
   const intelByFp = new Map(intelQueue.map((i) => [i.fingerprint, i]));
   async function insertChunk(chunk: Record<string, unknown>[], depth = 0): Promise<void> {
     const { data, error } = await admin.from('jobs').insert(chunk).select('id, fingerprint, status');
-    if (error?.code === '57014' && depth < 3 && chunk.length > 1) {
-      // A PostgreSQL statement timeout rolls back this insert. Retry smaller
-      // batches sequentially. Never replay an ambiguous transport failure.
+    if ((error?.code === '57014' || error?.code === '23514') && chunk.length > 1 && depth < 10) {
+      // On statement timeout (57014) or row-level check constraint violation (23514),
+      // bisect the batch so a single invalid row never fails valid sibling rows.
       const middle = Math.ceil(chunk.length / 2);
-      await new Promise(resolve => setTimeout(resolve, 400 * (depth + 1)));
+      if (error.code === '57014') await new Promise(resolve => setTimeout(resolve, 400 * Math.min(depth + 1, 3)));
       await insertChunk(chunk.slice(0, middle), depth + 1);
       await insertChunk(chunk.slice(middle), depth + 1);
+      return;
+    }
+    if (error?.code === '23514' && chunk.length === 1) {
+      const bad = chunk[0];
+      skipped++;
+      errors.push(`jobs insert skipped (${String(bad.source_id ?? 'unknown')}/${String(bad.company_name ?? '')}): ${error.message}`);
       return;
     }
     if (error) {
