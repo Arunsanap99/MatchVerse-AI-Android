@@ -182,10 +182,23 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
               continue;
             }
 
-            const patch: Record<string, unknown> = { logo_url: chosenLogo };
+            const nowIso = new Date().toISOString();
+            const patch: Record<string, unknown> = {
+              logo_url: chosenLogo,
+              logo_source: logoSource,
+              domain: verifiedDomain,
+              metadata_updated_at: nowIso,
+            };
             if (!r.website && researched.patch.website) patch.website = researched.patch.website;
             if (!r.careers_url && researched.patch.careers_url) patch.careers_url = researched.patch.careers_url;
             if (!r.linkedin_url && researched.patch.linkedin_url) patch.linkedin_url = researched.patch.linkedin_url;
+            if (!r.description && researched.patch.description) patch.description = researched.patch.description;
+            if (!r.industry && researched.patch.industry) patch.industry = researched.patch.industry;
+            if (!r.headquarters && researched.patch.headquarters) patch.headquarters = researched.patch.headquarters;
+            if (researched.evidence) {
+              patch.verified = true;
+              patch.metadata_source = researched.evidence;
+            }
 
             const { error: upErr } = await admin.from('companies').update(patch).eq('id', id).is('logo_url', null);
             if (upErr) {

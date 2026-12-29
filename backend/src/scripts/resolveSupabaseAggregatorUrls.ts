@@ -291,13 +291,18 @@ async function main() {
         continue;
       }
       if (!dryRun) {
+        const nowIso = new Date().toISOString();
         const { error: upErr } = await admin
           .from('jobs')
           .update({
             apply_url: dest.selectedUrl,
             job_details_url: j.job_details_url ?? j.apply_url,
             apply_url_kind: 'direct',
-            updated_at: new Date().toISOString(),
+            apply_url_verified_at: nowIso,
+            apply_url_status: 'verified',
+            vacancy_verified_at: nowIso,
+            vacancy_verification_evidence: viaTag || 'live_ats_match',
+            updated_at: nowIso,
           })
           .eq('id', j.id);
         if (upErr) {

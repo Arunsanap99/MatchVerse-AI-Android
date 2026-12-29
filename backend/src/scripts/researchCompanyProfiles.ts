@@ -178,17 +178,24 @@ async function main() {
             const patch: Record<string, unknown> = {};
 
             for (const [k, v] of Object.entries(result.patch)) {
-              if (k === 'domain' || k === 'logo_source') continue; // only columns guaranteed on Supabase companies
               if (v === null || v === undefined || v === '') continue;
               if (!r[k as keyof typeof r]) patch[k] = v;
             }
 
             // Fallback raster logo ONLY when employer domain is verified (never guessed from company name)
             const finalDomain = extractVerifiedDomain(String(patch.website ?? r.website ?? '')) ?? inferredDomain;
+            if (finalDomain) {
+              patch.domain = finalDomain;
+              patch.metadata_updated_at = new Date().toISOString();
+            }
+            if (result.evidence) {
+              patch.metadata_source = result.evidence;
+            }
             if (!r.logo_url && !patch.logo_url && finalDomain) {
               const fallbackLogo = buildDomainLogoUrl(finalDomain);
               if (isRasterLogoUrl(fallbackLogo) && isValidCompanyLogoUrl(fallbackLogo)) {
                 patch.logo_url = fallbackLogo;
+                patch.logo_source = 'verified_domain_favicon';
               }
             }
 
