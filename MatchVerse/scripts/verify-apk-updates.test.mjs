@@ -99,3 +99,60 @@ test('CI workflows never set GOOGLE_SERVICES_JSON relative to android/ (must res
   assert.match(appConfig, /path\.resolve\(__dirname,\s*google\)/);
   assert.equal(typeof require(path.join(REPO_ROOT, 'MatchVerse/app.config.js')), 'function');
 });
+
+test('CI workflows escape double quotes for Android strings.xml JSON and verifier rejects stripped quotes & wrong channel', () => {
+  for (const wf of ['deploy.yml', 'release.yml']) {
+    const content = readFileSync(path.join(REPO_ROOT, '.github/workflows', wf), 'utf8');
+    assert.match(
+      content,
+      /escapeAndroidString/,
+      `${wf} must escape Android string resources before writing JSON into strings.xml`,
+    );
+    assert.match(
+      content,
+      /replace\(\/"\/g,\s*'\\\\"'\)/,
+      `${wf} must escape double quotes as \\" so AAPT2 preserves JSON quotes`,
+    );
+  }
+
+  const xmltree = `
+    E: application (line=10)
+      E: meta-data (line=12)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="expo.modules.updates.EXPO_UPDATE_URL" (Raw: "${EXPECTED_UPDATE_URL}")
+        A: http://schemas.android.com/apk/res/android:value(0x01010024)="${EXPECTED_UPDATE_URL}" (Raw: "${EXPECTED_UPDATE_URL}")
+      E: meta-data (line=14)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="expo.modules.updates.EXPO_RUNTIME_VERSION" (Raw: "expo.modules.updates.EXPO_RUNTIME_VERSION")
+        A: http://schemas.android.com/apk/res/android:value(0x01010024)=@0x7f110074
+      E: meta-data (line=16)
+        A: http://schemas.android.com/apk/res/android:name(0x01010003)="expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY" (Raw: "expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY")
+        A: http://schemas.android.com/apk/res/android:value(0x01010024)=@0x7f110077
+  `;
+
+  // Exact failure reproduced from GitHub Actions screenshot: AAPT2 stripped quotes
+  const stripped = verifyApkUpdatesMetadata({
+    xmltree,
+    resourcesDump: `
+      resource 0x7f110074 string/expo_runtime_version
+        () "${FP}"
+      resource 0x7f110077 string/expo_updates_request_headers
+        () "{expo-channel-name:production}"
+    `,
+    expectedRuntimeVersion: FP,
+  });
+  assert.equal(stripped.ok, false);
+  assert.match(stripped.errors[0], /invalid JSON/);
+
+  // Wrong channel must also fail
+  const wrongChannel = verifyApkUpdatesMetadata({
+    xmltree,
+    resourcesDump: `
+      resource 0x7f110074 string/expo_runtime_version
+        () "${FP}"
+      resource 0x7f110077 string/expo_updates_request_headers
+        () "{\\"expo-channel-name\\":\\"preview\\"}"
+    `,
+    expectedRuntimeVersion: FP,
+  });
+  assert.equal(wrongChannel.ok, false);
+  assert.match(wrongChannel.errors[0], /channel mismatch/);
+});

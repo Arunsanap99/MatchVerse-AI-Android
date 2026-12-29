@@ -791,8 +791,16 @@ jobs:
           const fs = require('fs');
           const stringsPath = 'android/app/src/main/res/values/strings.xml';
           let s = fs.readFileSync(stringsPath, 'utf8');
+          const escapeAndroidString = (value) =>
+            value
+              .replace(/\\/g, '\\\\')
+              .replace(/"/g, '\\"')
+              .replace(/'/g, "\\'")
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
           const ensureString = (name, value) => {
-            const esc = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            const esc = escapeAndroidString(value);
             const re = new RegExp('<string[^>]*name="' + name + '"[^>]*>[\\s\\S]*?</string>');
             const tag = '<string name="' + name + '" translatable="false">' + esc + '</string>';
             if (re.test(s)) s = s.replace(re, tag);
