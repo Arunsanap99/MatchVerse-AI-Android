@@ -10,7 +10,7 @@ export function classify(s:CatalogSource, stored:Set<string>, run?:Evidence, now
     (s.id==='company_careers_jsonld'&&credentialBlocker(s.id,stored))||
     (s.id==='jsearch'&&!supportedSource(s.id)))return 'authorization required';
   if(s.requiresKey&&!stored.has(s.id)&&(!s.envKeys?.length||!s.envKeys.every(k=>process.env[k]?.trim())))return 'missing API credentials';
-  if(s.id!=='hiredoor'&&!supportedSource(s.id))return 'missing adapter';
+  if(!supportedSource(s.id))return 'missing adapter';
   if(run?.source_id===s.id && run.status==='completed' && run.error_count===0 && run.finished_at &&
     Date.parse(run.finished_at)<=now && Date.parse(run.finished_at)>now-7*86400000 &&
     run.jobs_fetched > (run.meta?.invalidRows??0)+(run.meta?.rejectedUrls??0)+(run.meta?.excludedExpired??0))

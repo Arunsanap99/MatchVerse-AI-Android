@@ -15,7 +15,6 @@ test('source status requires recent completed non-empty evidence for the same pr
   assert.equal(classify(source,new Set(),{...run,...patch}),'temporarily unavailable');
  }
  assert.equal(classify(MASTER_SOURCE_CATALOG.find(x=>x.id==='linkedin')!,new Set(['linkedin'])),'authorization required');
- assert.equal(classify(MASTER_SOURCE_CATALOG.find(x=>x.id==='hiredoor')!,new Set(['hiredoor'])),'temporarily unavailable');
 });
 test('schedule applies minimum interval to subsequent scheduled runs only',()=>{
  const row={config:{intervalMinutes:60},last_scan_at:new Date(0).toISOString()};
