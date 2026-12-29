@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       max_writes:
-        description: 'Max Firestore writes for this run (Spark free tier is 20,000/day)'
+        description: 'Max Firestore writes for this run (shared migration cap is 8,100/day)'
         required: false
-        default: '18000'
+        default: '8100'
 
 permissions:
   contents: read
@@ -48,5 +48,5 @@ jobs:
       - name: Run quota-bounded Firestore migration batch
         working-directory: backend
         run: |
-          MAX_WRITES="${{ github.event.inputs.max_writes || '18000' }}"
+          MAX_WRITES="${{ github.event.inputs.max_writes || '8100' }}"
           npx tsx src/scripts/migrateToFirestore.ts --max-writes="$MAX_WRITES" --page-size=250

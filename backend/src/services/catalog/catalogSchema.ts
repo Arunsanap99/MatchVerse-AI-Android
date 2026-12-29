@@ -33,6 +33,8 @@ export interface FirestoreJobRecord {
   description_text: string | null;
   apply_url: string;
   apply_url_kind: 'direct' | 'listing' | 'unavailable';
+  apply_url_verified_at: string | null;
+  apply_url_status: number | null;
   job_details_url: string | null;
   company_website_url: string | null;
   company_careers_url: string | null;
@@ -44,6 +46,7 @@ export interface FirestoreJobRecord {
   experience_bucket: ExperienceBucket;
   vacancy_verified: boolean | null;
   vacancy_verified_at: string | null;
+  vacancy_verification_evidence: string | null;
   posted_at: string | null;
   expires_at: string | null;
   last_seen_at: string;
@@ -215,6 +218,8 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
         : row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl)
           ? 'direct'
           : urls.applyUrlKind,
+    apply_url_verified_at: typeof row.apply_url_verified_at === 'string' ? row.apply_url_verified_at : null,
+    apply_url_status: typeof row.apply_url_status === 'number' && Number.isFinite(row.apply_url_status) ? row.apply_url_status : null,
     job_details_url: urls.jobDetailsUrl,
     company_website_url: urls.companyWebsiteUrl,
     company_careers_url: urls.companyCareersUrl,
@@ -230,6 +235,7 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     ),
     vacancy_verified: typeof row.vacancy_verified === 'boolean' ? row.vacancy_verified : null,
     vacancy_verified_at: typeof row.vacancy_verified_at === 'string' ? row.vacancy_verified_at : null,
+    vacancy_verification_evidence: typeof row.vacancy_verification_evidence === 'string' ? row.vacancy_verification_evidence : null,
     posted_at: typeof row.posted_at === 'string' ? row.posted_at : null,
     expires_at: typeof row.expires_at === 'string' ? row.expires_at : null,
     last_seen_at: typeof row.last_seen_at === 'string' ? row.last_seen_at : nowIso,

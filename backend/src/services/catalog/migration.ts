@@ -16,6 +16,10 @@ import {
   upsertJobsIncremental,
 } from './catalogProvider.js';
 import {
+  DISTRIBUTED_SUBSYSTEM_WRITE_CAPS,
+  reserveDistributedFirestoreQuota,
+} from './distributedReliability.js';
+import {
   computeContentHash,
   normalizeSupabaseCompanyToFirestore,
   normalizeSupabaseJobToFirestore,
@@ -220,7 +224,7 @@ export async function runSupabaseToFirestoreMigration(options: MigrationOptions 
       let query = admin
         .from('jobs')
         .select(
-          'id,fingerprint,canonical_key,company_id,company_name,title,location,country,remote,employment_type,experience_level,min_years,max_years,salary_min,salary_max,salary_currency,salary_text,description_text,apply_url,source_id,sources,skills,status,posted_at,expires_at,last_seen_at,created_at,updated_at',
+          'id,fingerprint,canonical_key,company_id,company_name,title,location,country,remote,employment_type,experience_level,min_years,max_years,salary_min,salary_max,salary_currency,salary_text,description_text,apply_url,company_website_url,company_careers_url,job_details_url,apply_url_kind,apply_url_verified_at,apply_url_status,vacancy_verified_at,vacancy_verification_evidence,source_id,sources,skills,status,posted_at,expires_at,last_seen_at,created_at,updated_at',
         )
         .order('id')
         .limit(batchLimit);
@@ -236,6 +240,14 @@ export async function runSupabaseToFirestoreMigration(options: MigrationOptions 
         cp.jobs.migrated += normalized.length;
         writesUsed += normalized.length;
       } else {
+        const quotaCheck = await reserveDistributedFirestoreQuota('write', 'migration', normalized.length, {
+          subsystemWriteCap: DISTRIBUTED_SUBSYSTEM_WRITE_CAPS.migration,
+        });
+        if (!quotaCheck.allowed && quotaCheck.reason && !quotaCheck.reason.includes('schema cache') && !quotaCheck.reason.includes('Could not find the function')) {
+          pausedForQuota = true;
+          cp.pausedReason = `distributed_quota_denied:${quotaCheck.reason}`;
+          break;
+        }
         const res = await upsertJobsIncremental(normalized, undefined, { skipIfNewer: true });
         cp.jobs.migrated += res.inserted + res.updated;
         cp.jobs.skipped += res.skippedUnchanged;
