@@ -299,6 +299,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
       .from('jobs')
       .select(CARD_COLUMNS, { count: hasSelectiveFilter ? 'exact' : 'estimated' })
       .eq('status', 'published')
+      .eq('apply_url_kind', 'direct')
       .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
       .order(orderCol, { ascending, nullsFirst: false })
       .order('id')
