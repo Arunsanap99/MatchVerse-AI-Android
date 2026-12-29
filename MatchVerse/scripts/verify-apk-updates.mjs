@@ -90,7 +90,10 @@ export function resolveResourceString(resourcesDump, resRef) {
       continue;
     }
     if (!inTarget) continue;
-    const valMatch = line.match(/^\s*\([^)]*\)\s+"((?:\\.|[^"\\])*)"/);
+    // Match from the opening quote after `(...)` to the FINAL quote on the line so
+    // real `aapt2 dump resources` output with unescaped internal quotes like
+    // `() "{"expo-channel-name":"production"}"` is not truncated at `{`.
+    const valMatch = line.match(/^\s*\([^)]*\)\s+"(.*)"\s*$/);
     if (valMatch) {
       return unescapeAaptString(valMatch[1]);
     }

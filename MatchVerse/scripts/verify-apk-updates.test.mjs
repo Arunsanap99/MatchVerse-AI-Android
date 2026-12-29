@@ -142,6 +142,48 @@ test('CI workflows escape double quotes for Android strings.xml JSON and verifie
   assert.equal(stripped.ok, false);
   assert.match(stripped.errors[0], /invalid JSON/);
 
+  // Exact real AAPT2 output format: unescaped internal JSON double quotes
+  const unescapedAapt2 = verifyApkUpdatesMetadata({
+    xmltree,
+    resourcesDump: `
+      resource 0x7f110074 string/expo_runtime_version
+        () "${FP}"
+      resource 0x7f110077 string/expo_updates_request_headers
+        () "{"expo-channel-name":"production"}"
+    `,
+    expectedRuntimeVersion: FP,
+  });
+  assert.equal(unescapedAapt2.ok, true, JSON.stringify(unescapedAapt2.errors));
+  assert.equal(unescapedAapt2.details.headers.resolved, '{"expo-channel-name":"production"}');
+
+  // Escaped internal JSON double quotes must also pass
+  const escapedAapt2 = verifyApkUpdatesMetadata({
+    xmltree,
+    resourcesDump: `
+      resource 0x7f110074 string/expo_runtime_version
+        () "${FP}"
+      resource 0x7f110077 string/expo_updates_request_headers
+        () "{\\"expo-channel-name\\":\\"production\\"}"
+    `,
+    expectedRuntimeVersion: FP,
+  });
+  assert.equal(escapedAapt2.ok, true, JSON.stringify(escapedAapt2.errors));
+  assert.equal(escapedAapt2.details.headers.resolved, '{"expo-channel-name":"production"}');
+
+  // Runtime mismatch must fail
+  const badRuntime = verifyApkUpdatesMetadata({
+    xmltree,
+    resourcesDump: `
+      resource 0x7f110074 string/expo_runtime_version
+        () "0000000000000000000000000000000000000000"
+      resource 0x7f110077 string/expo_updates_request_headers
+        () "{"expo-channel-name":"production"}"
+    `,
+    expectedRuntimeVersion: FP,
+  });
+  assert.equal(badRuntime.ok, false);
+  assert.match(badRuntime.errors[0], /EXPO_RUNTIME_VERSION mismatch/);
+
   // Wrong channel must also fail
   const wrongChannel = verifyApkUpdatesMetadata({
     xmltree,
@@ -149,7 +191,7 @@ test('CI workflows escape double quotes for Android strings.xml JSON and verifie
       resource 0x7f110074 string/expo_runtime_version
         () "${FP}"
       resource 0x7f110077 string/expo_updates_request_headers
-        () "{\\"expo-channel-name\\":\\"preview\\"}"
+        () "{"expo-channel-name":"preview"}"
     `,
     expectedRuntimeVersion: FP,
   });
