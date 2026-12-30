@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../directApply.js';
 import { getConfiguredSearchProviders } from '../exactJobSearch.js';
@@ -460,7 +461,9 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
       const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
       out.jobs.push({
         sourceId: 'pan_india_discovery',
-        externalId: li ? `li-${li.jobId}` : `pan-${Buffer.from(finalUrl).toString('base64url').slice(0, 32)}`,
+        externalId: li
+          ? `li-${li.jobId}`
+          : `pan-${createHash('sha256').update(finalUrl.toLowerCase()).digest('hex').slice(0, 24)}`,
         title: parsed.title,
         companyName,
         location: resolvedLocation,
