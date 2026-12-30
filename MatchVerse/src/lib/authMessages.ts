@@ -7,15 +7,22 @@ export function authMessage(error: unknown) {
     message?: string;
   };
   const msg = typeof message === 'string' ? message.toLowerCase() : '';
-  if (status === 429 || code === 'over_email_send_rate_limit' || code === 'over_request_rate_limit')
-    return 'Too many requests. Please wait before requesting another email.';
+  if (
+    status === 429 ||
+    code === 'over_email_send_rate_limit' ||
+    code === 'over_request_rate_limit' ||
+    msg.includes('rate limit')
+  )
+    return 'Email rate limit reached. Please wait a few minutes before requesting another code, or continue with Google.';
   if (
     msg.includes('error sending confirmation email') ||
     msg.includes('error sending recovery email') ||
     msg.includes('error sending magic link') ||
-    msg.includes('error sending email')
+    msg.includes('error sending email') ||
+    msg.includes('smtp') ||
+    msg.includes('email provider')
   ) {
-    return 'We could not send the verification email right now. Please try again later or continue with Google.';
+    return 'Verification email could not be sent by the mail server right now. Please try again later or continue with Google.';
   }
   switch (code) {
     case 'invalid_credentials':

@@ -50,13 +50,15 @@ export default function AuthScreen() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [pendingEmail, expired, sentAt]);
-  function issued() {
+  function issued(isResend = false) {
     const t = Date.now();
     setSentAt(t);
     setNow(t);
     setOtp('');
     setInfoMsg(
-      'Check your inbox. Open the verification link on this phone or enter the six-digit code if shown. Codes expire after 10 minutes.',
+      isResend
+        ? 'A new verification email was requested. Check Inbox and Spam/Junk for the latest 6-digit code or link (expires in 10 minutes). If nothing arrives, email delivery may be rate-limited or blocked.'
+        : 'Verification email requested. Check Inbox and Spam/Junk for a 6-digit code or verification link (expires in 10 minutes). If nothing arrives, tap Resend or continue with Google.',
     );
   }
   async function resend() {
@@ -71,7 +73,7 @@ export default function AuthScreen() {
         options: { emailRedirectTo: 'matchverse://auth' },
       });
       if (error) throw error;
-      issued();
+      issued(true);
     } catch (e) {
       setErrorMsg(authMessage(e));
     } finally {
@@ -187,6 +189,7 @@ export default function AuthScreen() {
           setPendingEmail(trimmedEmail.toLowerCase());
           setPassword('');
           setSentAt(0);
+          setInfoMsg('Enter the latest 6-digit code from your email, or tap "Resend verification email" below to request a new one.');
         }
         if (res.error) {
           setErrorMsg(res.error);

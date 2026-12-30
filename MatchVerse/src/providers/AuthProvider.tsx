@@ -213,6 +213,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return { error: authMessage(error) };
       }
 
+      // Supabase returns 200 with empty identities for an already-registered email when confirmations are enabled
+      // and does NOT send a signup OTP email. Return a privacy-safe message without confirming account existence
+      // or falsely promising a verification code was sent.
+      if (!data.session && Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
+        return {
+          error:
+            'We could not start a new verification for this email. If you already have an account, try signing in, using Forgot Password, or continuing with Google.',
+          needsEmailConfirmation: false,
+        };
+      }
+
       // Profile row creation is handled server-side by the on_auth_user_created trigger.
       if (data.session?.user) {
         await loadProfile(data.session.user);

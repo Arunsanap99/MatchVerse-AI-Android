@@ -87,7 +87,7 @@ export default function ForgotPasswordScreen() {
       setSentAt(Date.now());
       setNow(Date.now());
       setInfoMsg(
-        'Check your inbox. Open the recovery link on this phone or enter the six-digit code if shown. Codes expire in 10 minutes.',
+        'If an email-based account exists for this address, a recovery email was requested. Check Inbox and Spam/Junk (codes expire in 10 minutes). Google-only accounts should sign in with Google.',
       );
     } catch {
       setErrorMsg('Unable to request recovery. Check your connection.');
