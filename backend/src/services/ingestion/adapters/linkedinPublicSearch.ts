@@ -1,5 +1,7 @@
+import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from '../exactJobSearch.js';
 import { extractExactLinkedInJob } from '../universalResolver.js';
+import { INDIA_STATES_AND_UTS } from './panIndiaDiscovery.js';
 import type { RawJobCandidate } from '../types.js';
 
 export interface LinkedInPublicDiscoveryStats {
@@ -11,14 +13,107 @@ export interface LinkedInPublicDiscoveryStats {
   upgradedToOfficial: number;
   linkedinOnly: number;
   errors: number;
+  regionsScanned: string[];
+  profilesScanned: string[];
 }
 
-const DEFAULT_QUERIES = [
-  'Software Engineer India site:linkedin.com/jobs/view',
-  'Intern OR Fresher OR Graduate India site:linkedin.com/jobs/view',
-  'Remote India engineer OR developer site:linkedin.com/jobs/view',
-  'Data Analyst OR Product Manager OR Marketing India site:linkedin.com/jobs/view',
+interface LinkedInSearchProfile {
+  id: string;
+  label: string;
+  terms: string;
+  weight: number; // Higher weight = appears more often in Tech/Intern/Fresher-first rotation
+}
+
+const SEARCH_PROFILES: LinkedInSearchProfile[] = [
+  { id: 'swe', label: 'Software Engineering', terms: 'Software Engineer Developer', weight: 3 },
+  { id: 'fresher_intern', label: 'Internships & Freshers', terms: 'Intern Fresher Graduate Engineer', weight: 3 },
+  { id: 'ai_ml_sec', label: 'AI/ML & Cybersecurity', terms: 'AI ML Data Scientist Cybersecurity', weight: 2 },
+  { id: 'startup_remote', label: 'Startups & Remote India', terms: 'Remote India Startup Engineer', weight: 2 },
+  { id: 'product_data', label: 'Product & Data', terms: 'Product Manager Data Analyst', weight: 1 },
+  { id: 'non_tech', label: 'Non-Tech / Business', terms: 'Marketing HR Finance Sales Operations', weight: 1 },
+  { id: 'core_eng', label: 'Core Engineering & Ops', terms: 'Mechanical Civil Electrical Engineer', weight: 1 },
 ];
+
+// Weighted rotation ring: Tech, internships & freshers receive higher frequency without excluding Non-Tech.
+const ROTATION_RING: LinkedInSearchProfile[] = SEARCH_PROFILES.flatMap((p) =>
+  Array.from({ length: p.weight }, () => p),
+);
+
+const CHECKPOINT_ID = 'linkedin_public_search';
+
+interface LinkedInCheckpointState {
+  regionCursor: number;
+  hubCursor: number;
+  profileCursor: number;
+  totalRuns: number;
+  totalDiscovered: number;
+  totalUpgradedToOfficial: number;
+  lastRunAt: string | null;
+  lastRegion: string | null;
+  lastProfile: string | null;
+  lastError: string | null;
+  loaded: boolean;
+}
+
+const state: LinkedInCheckpointState = {
+  regionCursor: 0,
+  hubCursor: 0,
+  profileCursor: 0,
+  totalRuns: 0,
+  totalDiscovered: 0,
+  totalUpgradedToOfficial: 0,
+  lastRunAt: null,
+  lastRegion: null,
+  lastProfile: null,
+  lastError: null,
+  loaded: false,
+};
+
+async function loadCheckpointOnce(): Promise<void> {
+  if (state.loaded) return;
+  state.loaded = true;
+  try {
+    const doc = await getFirestoreDoc<Partial<LinkedInCheckpointState>>('sync_checkpoints', CHECKPOINT_ID);
+    if (doc?.data) {
+      if (typeof doc.data.regionCursor === 'number') state.regionCursor = doc.data.regionCursor;
+      if (typeof doc.data.hubCursor === 'number') state.hubCursor = doc.data.hubCursor;
+      if (typeof doc.data.profileCursor === 'number') state.profileCursor = doc.data.profileCursor;
+      if (typeof doc.data.totalRuns === 'number') state.totalRuns = doc.data.totalRuns;
+      if (typeof doc.data.totalDiscovered === 'number') state.totalDiscovered = doc.data.totalDiscovered;
+      if (typeof doc.data.totalUpgradedToOfficial === 'number') state.totalUpgradedToOfficial = doc.data.totalUpgradedToOfficial;
+      if (typeof doc.data.lastRunAt === 'string') state.lastRunAt = doc.data.lastRunAt;
+      if (typeof doc.data.lastRegion === 'string') state.lastRegion = doc.data.lastRegion;
+      if (typeof doc.data.lastProfile === 'string') state.lastProfile = doc.data.lastProfile;
+    }
+  } catch {
+    // non-fatal; starts from cursor 0
+  }
+}
+
+async function saveCheckpoint(): Promise<void> {
+  await setFirestoreDoc('sync_checkpoints', CHECKPOINT_ID, {
+    regionCursor: state.regionCursor,
+    hubCursor: state.hubCursor,
+    profileCursor: state.profileCursor,
+    totalRuns: state.totalRuns,
+    totalDiscovered: state.totalDiscovered,
+    totalUpgradedToOfficial: state.totalUpgradedToOfficial,
+    lastRunAt: state.lastRunAt,
+    lastRegion: state.lastRegion,
+    lastProfile: state.lastProfile,
+    lastError: state.lastError,
+    updated_at: new Date().toISOString(),
+  }).catch(() => {});
+}
+
+export function getLinkedInPublicDiscoveryStatus() {
+  return {
+    ...state,
+    totalRegions: INDIA_STATES_AND_UTS.length,
+    profiles: SEARCH_PROFILES.map((p) => ({ id: p.id, label: p.label, weight: p.weight })),
+    providersConfigured: getConfiguredSearchProviders().filter((p) => p === 'tavily' || p === 'exa'),
+  };
+}
 
 function parseLinkedInResultTitle(rawTitle: string): { title: string; companyName: string; location: string | null } | null {
   // Typical indexed LinkedIn titles:
@@ -116,16 +211,39 @@ async function runSearchQuery(provider: 'tavily' | 'exa', query: string): Promis
     }));
 }
 
+function buildRotatingQueries(queriesPerRun: number): Array<{ query: string; regionLabel: string; profileId: string }> {
+  const plan: Array<{ query: string; regionLabel: string; profileId: string }> = [];
+  for (let i = 0; i < queriesPerRun; i += 1) {
+    const region = INDIA_STATES_AND_UTS[state.regionCursor % INDIA_STATES_AND_UTS.length];
+    const hub = region.hubs[state.hubCursor % region.hubs.length] || region.name;
+    const profile = ROTATION_RING[state.profileCursor % ROTATION_RING.length];
+    state.regionCursor = (state.regionCursor + 1) % INDIA_STATES_AND_UTS.length;
+    if (state.regionCursor === 0) state.hubCursor += 1;
+    state.profileCursor = (state.profileCursor + 1) % ROTATION_RING.length;
+
+    plan.push({
+      query: `${profile.terms} ${hub} India site:linkedin.com/jobs/view`,
+      regionLabel: `${hub}, ${region.name}`,
+      profileId: profile.id,
+    });
+  }
+  return plan;
+}
+
 /**
- * Compliant public-index LinkedIn job discovery using existing Tavily/Exa search APIs.
+ * Comprehensive PAN India public-index LinkedIn job discovery source using Tavily/Exa.
+ * Rotates persistently across all 28 Indian states, 8 UTs, hubs, startups, experience levels,
+ * and categories (Tech, internships, and freshers weighted higher without excluding Non-Tech).
  * Never uses LinkedIn login cookies, restricted APIs, private profiles, or direct scraping.
- * Always prefers an independently verified official employer/ATS apply URL when available.
+ * Always upgrades to an independently verified official employer/ATS apply URL when available.
  */
 export async function fetchLinkedInPublicJobs(options?: {
   queries?: string[];
+  queriesPerRun?: number;
   maxJobs?: number;
   resolveOfficialUrls?: boolean;
 }): Promise<{ jobs: RawJobCandidate[]; stats: LinkedInPublicDiscoveryStats }> {
+  await loadCheckpointOnce();
   const providers = getConfiguredSearchProviders().filter((p): p is 'tavily' | 'exa' => p === 'tavily' || p === 'exa');
   const stats: LinkedInPublicDiscoveryStats = {
     queriesRun: 0,
@@ -136,87 +254,106 @@ export async function fetchLinkedInPublicJobs(options?: {
     upgradedToOfficial: 0,
     linkedinOnly: 0,
     errors: 0,
+    regionsScanned: [],
+    profilesScanned: [],
   };
   if (!providers.length) return { jobs: [], stats };
 
-  const queries = options?.queries?.length ? options.queries : DEFAULT_QUERIES;
+  const queriesPerRun = Math.max(1, Math.min(8, options?.queriesPerRun ?? 4));
+  const plan = options?.queries?.length
+    ? options.queries.map((q) => ({ query: q, regionLabel: 'India', profileId: 'custom' }))
+    : buildRotatingQueries(queriesPerRun);
   const maxJobs = Math.max(1, Math.min(100, options?.maxJobs ?? 30));
   const resolveOfficial = options?.resolveOfficialUrls ?? true;
 
   const seenIds = new Set<string>();
   const jobs: RawJobCandidate[] = [];
 
-  for (const query of queries) {
+  for (const item of plan) {
     if (jobs.length >= maxJobs) break;
     stats.queriesRun += 1;
+    if (!stats.regionsScanned.includes(item.regionLabel)) stats.regionsScanned.push(item.regionLabel);
+    if (!stats.profilesScanned.includes(item.profileId)) stats.profilesScanned.push(item.profileId);
 
-    let rows: Array<{ url: string; title: string; snippet?: string }> = [];
+    const beforeCount = jobs.length;
     for (const provider of providers) {
+      let rows: Array<{ url: string; title: string; snippet?: string }> = [];
       try {
-        rows = await runSearchQuery(provider, query);
-        if (rows.length > 0) break;
-      } catch {
+        rows = await runSearchQuery(provider, item.query);
+      } catch (err) {
         stats.errors += 1;
-      }
-    }
-
-    for (const row of rows) {
-      if (jobs.length >= maxJobs) break;
-      stats.candidatesSeen += 1;
-
-      const li = extractExactLinkedInJob(row.url);
-      if (!li) {
-        stats.rejectedNonCanonical += 1;
+        state.lastError = err instanceof Error ? err.message : String(err);
         continue;
       }
-      if (seenIds.has(li.jobId)) {
-        stats.duplicatesSkipped += 1;
-        continue;
-      }
-      const parsed = parseLinkedInResultTitle(row.title);
-      if (!parsed) {
-        stats.rejectedNonCanonical += 1;
-        continue;
-      }
-      seenIds.add(li.jobId);
 
-      let officialUrl: string | null = null;
-      if (resolveOfficial) {
-        const res = await discoverExactJobUrl({
-          companyName: parsed.companyName,
-          title: parsed.title,
-          location: parsed.location,
-          sourceId: 'linkedin_public_search',
-        }).catch(() => null);
-        if (res?.status === 'matched' && res.url && !extractExactLinkedInJob(res.url)) {
-          officialUrl = res.url;
-          stats.upgradedToOfficial += 1;
+      for (const row of rows) {
+        if (jobs.length >= maxJobs) break;
+        stats.candidatesSeen += 1;
+
+        const li = extractExactLinkedInJob(row.url);
+        if (!li) {
+          stats.rejectedNonCanonical += 1;
+          continue;
+        }
+        if (seenIds.has(li.jobId)) {
+          stats.duplicatesSkipped += 1;
+          continue;
+        }
+        const parsed = parseLinkedInResultTitle(row.title);
+        if (!parsed) {
+          stats.rejectedNonCanonical += 1;
+          continue;
+        }
+        seenIds.add(li.jobId);
+
+        let officialUrl: string | null = null;
+        if (resolveOfficial) {
+          const res = await discoverExactJobUrl({
+            companyName: parsed.companyName,
+            title: parsed.title,
+            location: parsed.location || item.regionLabel,
+            sourceId: 'linkedin_public_search',
+          }).catch(() => null);
+          if (res?.status === 'matched' && res.url && !extractExactLinkedInJob(res.url)) {
+            officialUrl = res.url;
+            stats.upgradedToOfficial += 1;
+          } else {
+            stats.linkedinOnly += 1;
+          }
         } else {
           stats.linkedinOnly += 1;
         }
-      } else {
-        stats.linkedinOnly += 1;
+
+        const loc = parsed.location || item.regionLabel;
+        const isRemote = /\bremote\b/i.test(`${parsed.title} ${loc} ${row.snippet || ''}`);
+
+        jobs.push({
+          sourceId: 'linkedin_public_search',
+          externalId: `li-${li.jobId}`,
+          title: parsed.title,
+          companyName: parsed.companyName,
+          location: loc,
+          country: 'IN',
+          remote: isRemote,
+          applyUrl: officialUrl ?? li.canonicalUrl,
+          jobDetailsUrl: li.canonicalUrl,
+          descriptionText: row.snippet || `${parsed.title} at ${parsed.companyName} (${loc})`,
+        });
+        stats.discovered += 1;
       }
 
-      const loc = parsed.location || 'India';
-      const isIndia = /india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurugram|chennai|kolkata/i.test(loc);
-      const isRemote = /\bremote\b/i.test(`${parsed.title} ${loc} ${row.snippet || ''}`);
-
-      jobs.push({
-        sourceId: 'linkedin_public_search',
-        externalId: `li-${li.jobId}`,
-        title: parsed.title,
-        companyName: parsed.companyName,
-        location: loc,
-        country: isIndia ? 'IN' : null,
-        remote: isRemote,
-        applyUrl: officialUrl ?? li.canonicalUrl,
-        jobDetailsUrl: li.canonicalUrl,
-        descriptionText: row.snippet || `${parsed.title} at ${parsed.companyName} (${loc})`,
-      });
-      stats.discovered += 1;
+      // Fall back to Exa Lite if Tavily yielded 0 canonical LinkedIn jobs for this query
+      if (jobs.length > beforeCount) break;
     }
   }
+
+  state.totalRuns += 1;
+  state.totalDiscovered += stats.discovered;
+  state.totalUpgradedToOfficial += stats.upgradedToOfficial;
+  state.lastRunAt = new Date().toISOString();
+  state.lastRegion = stats.regionsScanned.join(', ');
+  state.lastProfile = stats.profilesScanned.join(', ');
+  await saveCheckpoint();
 
   return { jobs, stats };
 }

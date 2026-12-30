@@ -33,6 +33,7 @@ import {
   stopHireDoorScan,
 } from '../services/ingestion/adapters/hiredoor.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
+import { getLinkedInPublicDiscoveryStatus } from '../services/ingestion/adapters/linkedinPublicSearch.js';
 import {
   fetchPanIndiaJobs,
   getPanIndiaDiscoveryStatus,
@@ -686,6 +687,7 @@ export function createAdminRouter(verifier?: TokenVerifier) {
       ...auth,
       publishedOfficialJobs: publishedCount,
       blocker: sourceBlocker('linkedin'),
+      publicIndexDiscovery: getLinkedInPublicDiscoveryStatus(),
     });
   });
 
