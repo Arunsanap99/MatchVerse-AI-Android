@@ -56,7 +56,7 @@ services:
       - key: JOB_CATALOG_PROVIDER
         value: supabase
       - key: JOB_INGESTION_PROVIDER
-        value: firebase
+        value: supabase
       - key: SUPABASE_TRANSITION_SYNC
         value: "true"
       - key: FIRESTORE_INGESTION_RESERVED_WRITES
