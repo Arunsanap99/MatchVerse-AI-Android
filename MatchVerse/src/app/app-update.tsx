@@ -92,13 +92,40 @@ function OtaStatusCard() {
   );
 }
 
+class UpdateScreenBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={styles.note}>
+          <Text style={styles.noteTitle}>Unable to display update details</Text>
+          <Text style={styles.noteBody}>Tap Retry to reload the update checker without restarting the app.</Text>
+          <PrimaryButton title="Retry" onPress={() => this.setState({ hasError: false })} />
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function AppUpdateScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <BackHeader title="App Updates" />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <UpdateCard />
-        <OtaStatusCard />
+        <UpdateScreenBoundary>
+          <UpdateCard />
+          <OtaStatusCard />
+        </UpdateScreenBoundary>
         <View style={styles.note}>
           <Text style={styles.noteTitle}>Safe &amp; Verified Updates</Text>
           <Text style={styles.noteBody}>

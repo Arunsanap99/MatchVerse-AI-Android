@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, NativeModules, Platform, Pressable, View } from 'react-native';
+import { ActivityIndicator, AppState, NativeModules, Platform, Pressable, View } from 'react-native';
 import { nativeApplicationVersion, nativeBuildVersion } from 'expo-application';
 import Constants from 'expo-constants';
 import * as FS from 'expo-file-system/legacy';
@@ -40,26 +40,39 @@ const IS_PLAY_STORE =
   Constants.expoConfig?.extra?.distribution === 'play_store' ||
   process.env.EXPO_PUBLIC_DISTRIBUTION === 'play_store';
 
+let releaseWatchSeq = 0;
+
 export function useAvailableAppUpdate() {
   const [release, setRelease] = useState<Release | null>(null);
   const [status, setStatus] = useState(
     IS_PLAY_STORE ? 'Updates are managed by Google Play.' : 'Checking for updates...',
   );
   const [checking, setChecking] = useState(false);
+  const [hasError, setHasError] = useState(false);
+  const [checkedOnce, setCheckedOnce] = useState(false);
 
   const check = useCallback(async (isActive: () => boolean = () => true) => {
     if (IS_PLAY_STORE) {
       if (isActive()) {
         setRelease(null);
+        setHasError(false);
+        setCheckedOnce(true);
         setStatus('Updates are managed by Google Play.');
       }
       return;
     }
     if (Platform.OS !== 'android' || !isSupabaseConfigured) {
-      if (isActive()) setStatus('Android APK updates are checked on device.');
+      if (isActive()) {
+        setCheckedOnce(true);
+        setHasError(false);
+        setStatus('Android APK updates are checked on device.');
+      }
       return;
     }
-    setChecking(true);
+    if (isActive()) {
+      setChecking(true);
+      setHasError(false);
+    }
     try {
       const db = getSupabaseClient();
       let q = await db
@@ -81,28 +94,38 @@ export function useAvailableAppUpdate() {
       if (!isActive()) return;
       if (q.error) {
         // Keep any previously known pending update visible when offline
-        setStatus('Unable to reach update service. Retry when online.');
+        setHasError(true);
+        setStatus('Unable to reach update service. Tap Retry when online.');
         return;
       }
       const data = q.data as Release | null;
       const installed = Number(nativeBuildVersion);
       if (!data || shouldClearUpdateState(installed, data.code)) {
         setRelease(null);
+        setHasError(false);
         setStatus("You're up to date");
         if (installed > 0) void clearDeliveredUpdateNotifications(installed);
         return;
       }
       if (!availableRelease(data, installed)) {
         setRelease(null);
-        setStatus('Update metadata could not be verified.');
+        setHasError(true);
+        setStatus('Update metadata could not be verified. Please try again later.');
         return;
       }
       setRelease(data);
+      setHasError(false);
       setStatus('');
     } catch {
-      if (isActive()) setStatus('Offline. Retry when connected.');
+      if (isActive()) {
+        setHasError(true);
+        setStatus('Offline or update check timed out. Tap Retry when connected.');
+      }
     } finally {
-      if (isActive()) setChecking(false);
+      if (isActive()) {
+        setChecking(false);
+        setCheckedOnce(true);
+      }
     }
   }, []);
 
@@ -117,17 +140,25 @@ export function useAvailableAppUpdate() {
       if (s === 'active') void check(isActive);
     });
     const db = getSupabaseClient();
-    const ch = db
-      .channel('mv-releases-watch')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'mv_releases' }, () => {
-        void check(isActive);
-      })
-      .subscribe();
+    // Use a unique channel name per hook instance so Settings + AppUpdateScreen mounted together
+    // never collide and throw "cannot add postgres_changes callbacks after subscribe()".
+    const channelName = `mv-releases-watch-${++releaseWatchSeq}`;
+    let ch: ReturnType<typeof db.channel> | null = null;
+    try {
+      ch = db
+        .channel(channelName)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'mv_releases' }, () => {
+          void check(isActive);
+        })
+        .subscribe();
+    } catch {
+      ch = null;
+    }
     return () => {
       active = false;
       clearTimeout(timer);
       appSub.remove();
-      void db.removeChannel(ch);
+      if (ch) void db.removeChannel(ch).catch(() => {});
     };
   }, [check]);
 
@@ -141,11 +172,11 @@ export function useAvailableAppUpdate() {
     }, [check]),
   );
 
-  return { release, status, checking, check, setStatus };
+  return { release, status, checking, hasError, checkedOnce, check, setStatus };
 }
 
 export function UpdateCard({ compact = false }: { compact?: boolean }) {
-  const { release, status, checking, check, setStatus } = useAvailableAppUpdate();
+  const { release, status, checking, hasError, checkedOnce, check, setStatus } = useAvailableAppUpdate();
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -206,10 +237,14 @@ export function UpdateCard({ compact = false }: { compact?: boolean }) {
 
       setProgress(100);
       setStatus('Verifying checksum...');
+      const installer = NativeModules.MatchTools?.confirmUpdate;
+      if (typeof installer !== 'function') {
+        throw Error('In-app installer is unavailable on this build. Please install the latest signed APK directly.');
+      }
       const uri = await FS.getContentUriAsync(path);
-      await NativeModules.MatchTools.confirmUpdate(path, r.sha256, r.code, uri);
+      await installer(path, r.sha256, r.code, uri);
       // Do NOT clear update state here — only clear after nativeBuildVersion >= r.code is observed!
-      setStatus('Confirm installation in Android. The update indicator clears automatically after install.');
+      setStatus('Confirm installation in Android. Your session and saved data stay intact.');
     } catch (err) {
       downloadRef.current = null;
       await FS.deleteAsync(path, { idempotent: true }).catch(() => {});
@@ -244,8 +279,28 @@ export function UpdateCard({ compact = false }: { compact?: boolean }) {
           {release ? `${required ? 'Update required' : 'Update available'} · ${release.version}` : 'App Updates'}
         </Text>
         <StatusPill
-          label={release ? (required ? 'Required' : 'Available') : "You're up to date"}
-          tone={release ? (required ? 'slate' : 'blue') : 'green'}
+          label={
+            release
+              ? required
+                ? 'Required'
+                : 'Available'
+              : checking || !checkedOnce
+                ? 'Checking...'
+                : hasError
+                  ? 'Retry needed'
+                  : "You're up to date"
+          }
+          tone={
+            release
+              ? required
+                ? 'slate'
+                : 'blue'
+              : checking || !checkedOnce
+                ? 'blue'
+                : hasError
+                  ? 'slate'
+                  : 'green'
+          }
         />
       </View>
 
@@ -280,10 +335,17 @@ export function UpdateCard({ compact = false }: { compact?: boolean }) {
             </Pressable>
           )}
         </>
+      ) : checking || !checkedOnce ? (
+        <View style={[ui.row, { gap: 8, alignItems: 'center', paddingVertical: 4 }]}>
+          <ActivityIndicator size="small" color={COLORS.blue} />
+          <Text style={ui.muted}>Checking for updates...</Text>
+        </View>
       ) : (
         <View style={[ui.row, { gap: 8, alignItems: 'center', paddingVertical: 4 }]}>
-          <CheckCircle2 size={18} color={COLORS.blue} />
-          <Text style={ui.muted}>{status || "You're up to date"}</Text>
+          <CheckCircle2 size={18} color={hasError ? COLORS.redText : COLORS.blue} />
+          <Text style={[ui.muted, hasError ? { color: COLORS.redText } : undefined]}>
+            {status || "You're up to date"}
+          </Text>
         </View>
       )}
 
@@ -301,7 +363,7 @@ export function UpdateCard({ compact = false }: { compact?: boolean }) {
           style={{ alignItems: 'center', paddingVertical: 6 }}
         >
           <Text style={{ color: COLORS.blue, fontWeight: '600', fontSize: 13 }}>
-            {checking ? 'Checking...' : 'Check for updates'}
+            {checking ? 'Checking...' : hasError ? 'Retry check' : 'Check for updates'}
           </Text>
         </Pressable>
       )}
