@@ -60,13 +60,90 @@ export function buildExactJobSearchQuery(input: ExactJobSearchInput): string {
   return parts.join(' ');
 }
 
+type RoleCategory =
+  | 'engineering'
+  | 'product'
+  | 'design'
+  | 'data'
+  | 'sales'
+  | 'marketing'
+  | 'hr'
+  | 'finance'
+  | 'operations'
+  | 'security'
+  | 'legal';
+
+const ROLE_CATEGORY_PATTERNS: Array<[RoleCategory, RegExp]> = [
+  ['product', /\b(product\s+(?:owner|manager|management|lead|director)|po\b|pm\b|scrum\s+master|agile\s+coach)\b/i],
+  ['engineering', /\b(software\s+engineer|developer|programmer|sde\b|swe\b|backend|frontend|full[\s-]?stack|devops|sre\b|firmware|embedded|qa\s+engineer|test\s+engineer|architect)\b/i],
+  ['design', /\b(ux\b|ui\b|product\s+designer|graphic\s+designer|visual\s+designer|interaction\s+designer)\b/i],
+  ['data', /\b(data\s+(?:scientist|analyst|engineer)|machine\s+learning|ml\s+engineer|ai\s+engineer|analytics\s+engineer)\b/i],
+  ['security', /\b(cyber\s*security|security\s+engineer|infosec|pentest|soc\s+analyst|appsec)\b/i],
+  ['sales', /\b(sales|account\s+executive|sdr\b|bdr\b|business\s+development|revenue)\b/i],
+  ['marketing', /\b(marketing|seo\b|growth\s+manager|content\s+writer|brand\s+manager|social\s+media)\b/i],
+  ['hr', /\b(human\s+resources|hr\b|recruiter|talent\s+acquisition|people\s+partner|people\s+ops)\b/i],
+  ['finance', /\b(accountant|finance|financial\s+analyst|audit|controller|treasury|tax\b)\b/i],
+  ['operations', /\b(supply\s+chain|logistics|warehouse|operations\s+manager|procurement)\b/i],
+  ['legal', /\b(counsel|attorney|lawyer|legal\b|paralegal|compliance\s+officer)\b/i],
+];
+
+export function classifyRoleCategories(text: string): Set<RoleCategory> {
+  const normalized = text.replace(/[-_/]+/g, ' ');
+  const out = new Set<RoleCategory>();
+  for (const [cat, re] of ROLE_CATEGORY_PATTERNS) {
+    if (re.test(normalized)) out.add(cat);
+  }
+  return out;
+}
+
+export function hasRoleCategoryConflict(targetTitle: string, candidateText: string): boolean {
+  const targetCats = classifyRoleCategories(targetTitle);
+  const candCats = classifyRoleCategories(candidateText);
+  if (!targetCats.size || !candCats.size) return false;
+  for (const c of targetCats) {
+    if (candCats.has(c)) return false;
+  }
+  return true;
+}
+
+function extractUrlPathText(url: string): string {
+  try {
+    const u = new URL(url);
+    return decodeURIComponent(u.pathname).replace(/[-_/]+/g, ' ');
+  } catch {
+    return '';
+  }
+}
+
 function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCandidate): number {
   const targetComp = normalizeCompanyName(input.companyName);
   const hay = normalizeCompanyName(`${cand.title} ${cand.snippet ?? ''}`);
   const companyHit = targetComp.length >= 3 && hay.includes(targetComp);
+  const urlPathText = extractUrlPathText(cand.url);
   const titleSim = computeTitleSimilarity(input.title, cand.title);
-  if (!companyHit && titleSim < 0.6) return 0;
-  return (companyHit ? 40 : 0) + Math.round(titleSim * 50) + (input.requisitionId && cand.snippet?.includes(input.requisitionId) ? 10 : 0);
+  const slugSim = urlPathText ? computeTitleSimilarity(input.title, urlPathText) : 0;
+
+  // 1. Never upgrade solely on company identity or snippet keywords.
+  if (!companyHit) return 0;
+
+  // 2. Require strong job-title compatibility (prevents Software Engineer -> IT Product Owner false positives).
+  if (titleSim < 0.65 && slugSim < 0.65) return 0;
+
+  // 3. Reject conflicting role categories in either the candidate title or its URL path slug.
+  if (hasRoleCategoryConflict(input.title, cand.title)) return 0;
+  if (urlPathText && hasRoleCategoryConflict(input.title, urlPathText)) return 0;
+
+  // 4. Reject mismatched requisition IDs when the target provides one.
+  const reqId = input.requisitionId?.trim();
+  const reqBonus = reqId && (`${cand.url} ${cand.title} ${cand.snippet ?? ''}`).includes(reqId) ? 10 : 0;
+  if (reqId) {
+    const candReqMatches = `${cand.url} ${cand.title}`.match(/\b(?:R|REQ|JR|JB)[-_]?\d{4,10}\b/gi) ?? [];
+    if (candReqMatches.length > 0 && !candReqMatches.some((m) => m.toUpperCase().includes(reqId.toUpperCase()))) {
+      return 0;
+    }
+  }
+
+  return 40 + Math.round(Math.max(titleSim, slugSim) * 50) + reqBonus;
 }
 
 export function selectVerifiedSearchDestination(
@@ -82,7 +159,7 @@ export function selectVerifiedSearchDestination(
     const clean = sanitizeHttpUrl(cand.url);
     if (!clean) continue;
     const score = scoreSearchCandidate(input, cand);
-    if (score < 60) continue;
+    if (score < 72) continue;
 
     // 1. Exact canonical LinkedIn job URL (never generic search/collections/feed)
     const li = extractExactLinkedInJob(clean);
@@ -389,7 +466,7 @@ export async function discoverExactJobUrl(
       }
 
       // Optional Groq/Gemini semantic check for borderline matches (never fabricates URLs)
-      if (result.status === 'matched' && result.url && result.confidence < 80 && aiProviders().length > 0) {
+      if (result.status === 'matched' && result.url && result.confidence < 90 && aiProviders().length > 0) {
         const matchedCand = candidates.find((c) => c.url === result.url || result.url!.includes(c.url.split('?')[0]));
         if (matchedCand) {
           const ai = await compareJobUrlCandidate({
