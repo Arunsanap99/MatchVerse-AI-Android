@@ -302,6 +302,18 @@ export async function listFirestoreJobs(
         const hay = `${j.title_lower} ${j.company_name_lower} ${(j.location ?? '').toLowerCase()} ${j.skills.join(' ').toLowerCase()}`;
         return terms.every((t) => hay.includes(t));
       });
+      // Prioritize India and India-eligible global remote jobs in default keyword searches
+      // (without hiding international matches when explicitly searching).
+      if (filter.market !== 'all' && !filter.location) {
+        const rank = (j: FirestoreJobRecord) => {
+          if (NON_ENGLISH_BOARD_SET.has(j.source_id)) return 3;
+          const locHay = `${j.country ?? ''} ${j.location ?? ''}`;
+          if (INDIA_MATCH_RE.test(locHay)) return 0;
+          if (j.remote && !NON_ENGLISH_TEXT_RE.test(`${j.title ?? ''} ${j.location ?? ''}`)) return 1;
+          return 2;
+        };
+        records.sort((a, b) => rank(a) - rank(b) || (Date.parse(b.posted_at ?? '') || 0) - (Date.parse(a.posted_at ?? '') || 0));
+      }
     }
     if (filter.location) {
       const loc = filter.location.toLowerCase();
