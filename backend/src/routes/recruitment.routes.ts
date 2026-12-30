@@ -16,6 +16,7 @@ import {
   listFirestoreCompanies,
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
+  shouldUseHybridCatalog,
 } from '../services/catalog/catalogProvider.js';
 import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
@@ -243,7 +244,48 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-  if (shouldUseFirestoreForCatalog()) {
+function dedupKeyForCard(item: Record<string, unknown>): string {
+  const apply = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
+  if (apply) return `url::${apply}`;
+  const company = typeof item.companyName === 'string' ? item.companyName.toLowerCase().trim() : '';
+  const title = typeof item.title === 'string' ? item.title.toLowerCase().trim() : '';
+  const loc = typeof item.location === 'string' ? item.location.toLowerCase().trim() : '';
+  return `k::${company}::${title}::${loc}`;
+}
+
+function mergeHybridJobItems(
+  primary: Record<string, unknown>[],
+  secondary: Record<string, unknown>[],
+  sort: string,
+  limit: number,
+): Record<string, unknown>[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const merged: Record<string, unknown>[] = [];
+  for (const item of [...primary, ...secondary]) {
+    const id = typeof item.id === 'string' ? item.id : '';
+    const key = dedupKeyForCard(item);
+    if ((id && seenIds.has(id)) || seenKeys.has(key)) continue;
+    if (id) seenIds.add(id);
+    seenKeys.add(key);
+    merged.push(item);
+  }
+  merged.sort((a, b) => {
+    if (sort === 'company') {
+      return String(a.companyName ?? '').localeCompare(String(b.companyName ?? ''));
+    }
+    if (sort === 'title') {
+      return String(a.title ?? '').localeCompare(String(b.title ?? ''));
+    }
+    if (sort === 'oldest') {
+      return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
+    }
+    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
+  });
+  return merged.slice(0, limit);
+}
+
+  if (shouldUseFirestoreForCatalog() && !shouldUseHybridCatalog()) {
     try {
       const fb = await listFirestoreJobs({
         q,
@@ -397,6 +439,56 @@ recruitmentRouter.get('/jobs', async (req, res) => {
 
   try {
     let payload: Record<string, unknown>;
+    if (shouldUseHybridCatalog()) {
+      const [fbRes, sbRes] = await Promise.allSettled([
+        listFirestoreJobs({
+          q,
+          location,
+          company,
+          source,
+          companyId,
+          workMode,
+          experience,
+          employmentType,
+          category,
+          driveType,
+          skill,
+          market,
+          postedWithinDays: Number.isNaN(postedWithinDays) ? undefined : postedWithinDays,
+          hasSalary,
+          salaryMin: Number.isFinite(salaryMin) ? salaryMin : undefined,
+          salaryMax: Number.isFinite(salaryMax) ? salaryMax : undefined,
+          sort,
+          remote,
+          page,
+          limit,
+        }),
+        runQuery(),
+      ]);
+      const fbItems =
+        fbRes.status === 'fulfilled'
+          ? fbRes.value.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>))
+          : [];
+      const sbItems =
+        sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
+      if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
+      if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
+      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit);
+      const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
+      const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
+      const total = Math.max(fbTotal, sbTotal, merged.length);
+      payload = {
+        items: merged,
+        total,
+        page,
+        limit,
+        nextCursor: merged.length >= limit ? String(page + 1) : null,
+      };
+      res.setHeader('X-Catalog-Provider', 'hybrid');
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
+      res.json(payload);
+      return;
+    }
     if (canCache) {
       let inflight = jobsListInflight.get(cacheKey);
       if (!inflight) {

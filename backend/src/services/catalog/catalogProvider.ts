@@ -24,13 +24,18 @@ import {
   type SyncCheckpointRecord,
 } from './catalogSchema.js';
 
-export type CatalogProviderMode = 'supabase' | 'firebase' | 'auto';
+export type CatalogProviderMode = 'supabase' | 'firebase' | 'auto' | 'hybrid';
 
 export function getCatalogProviderMode(): CatalogProviderMode {
   const raw = (process.env.JOB_CATALOG_PROVIDER ?? '').trim().toLowerCase();
   if (raw === 'firebase' || raw === 'firestore') return 'firebase';
+  if (raw === 'hybrid') return 'hybrid';
   if (raw === 'auto') return 'auto';
   return 'supabase';
+}
+
+export function shouldUseHybridCatalog(): boolean {
+  return getCatalogProviderMode() === 'hybrid' && isFirestoreConfigured();
 }
 
 export function shouldUseFirestoreForCatalog(): boolean {

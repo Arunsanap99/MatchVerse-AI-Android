@@ -54,11 +54,11 @@ services:
       - key: RAZORPAY_LIVE_WEBHOOK_SECRET
         sync: false
       - key: JOB_CATALOG_PROVIDER
-        value: supabase
+        value: hybrid
       - key: JOB_INGESTION_PROVIDER
-        value: supabase
+        value: firebase
       - key: SUPABASE_TRANSITION_SYNC
-        value: "true"
+        value: "false"
       - key: FIRESTORE_INGESTION_RESERVED_WRITES
         value: "1500"
       - key: FIREBASE_PROJECT_ID
