@@ -126,8 +126,8 @@ const SUGGESTIONS_TTL_MS = 20_000;
 const SUGGESTIONS_MAX_ENTRIES = 100;
 
 const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
-const JOBS_LIST_TTL_MS = 60_000;
-const JOBS_LIST_MAX_ENTRIES = 60;
+const JOBS_LIST_TTL_MS = 120_000;
+const JOBS_LIST_MAX_ENTRIES = 100;
 const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
 
 let discoveryPoolCache: { value: Record<string, unknown>[]; expiresAt: number } | null = null;
@@ -422,9 +422,7 @@ function mergeHybridJobItems(
     if (market === 'india' || (!hasExplicitMarketScope && !market)) {
       query = query
         .neq('source_id', 'jobtech_sweden')
-        .or(
-          'country.ilike.%india%,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,location.ilike.%worldwide%,location.ilike.%anywhere%,location.ilike.%global%,location.ilike.%apac%',
-        );
+        .or('country.ilike.%india%,location.ilike.%india%');
     }
     if (remote !== undefined) query = query.eq('remote', remote);
     if (workMode === 'hybrid') query = query.ilike('location', '%hybrid%');
@@ -532,7 +530,7 @@ function mergeHybridJobItems(
           return discoveryPoolCache.value;
         }
         if (discoveryPoolInflight) return discoveryPoolInflight;
-        const nowIso = new Date(nowMs).toISOString();
+        const freshnessCutoffIso = new Date(nowMs - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
         discoveryPoolInflight = Promise.allSettled(
           DISCOVERY_FEED_SOURCES.map((srcId) =>
             supabase
@@ -540,11 +538,8 @@ function mergeHybridJobItems(
               .select(CARD_COLUMNS)
               .eq('status', 'published')
               .eq('source_id', srcId)
-              .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
-              .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-              .or(
-                'country.ilike.%india%,country.eq.IN,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,remote.eq.true',
-              )
+              .gte('posted_at', freshnessCutoffIso)
+              .or('country.ilike.%india%,location.ilike.%india%,remote.eq.true')
               .order('posted_at', { ascending: false, nullsFirst: false })
               .limit(4),
           ),
