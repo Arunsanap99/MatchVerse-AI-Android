@@ -403,7 +403,7 @@ function mergeHybridJobItems(
       .eq('status', 'published')
       .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
       .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-      .or(`posted_at.gte.${freshnessCutoffIso},and(posted_at.is.null,created_at.gte.${freshnessCutoffIso})`)
+      .gte('posted_at', freshnessCutoffIso)
       .order(orderCol, { ascending, nullsFirst: false })
       .order('id')
       .range(from, to);
@@ -461,7 +461,25 @@ function mergeHybridJobItems(
 
     const { data, count, error } = await query;
     if (error) throw new Error('JOBS_QUERY_FAILED');
-    const items = (data ?? []).map((r) => mapJobCard(r as Record<string, unknown>));
+    let rawRows = (data ?? []) as Array<Record<string, unknown>>;
+    // Include recently discovered valid jobs that lack an employer posted_at timestamp
+    // using a separate index-friendly query (preserves 30-day freshness without nested OR timeouts).
+    if (page === 1 && !hasSelectiveFilter && rawRows.length < limit) {
+      const missingRes = await supabase
+        .from('jobs')
+        .select(CARD_COLUMNS)
+        .eq('status', 'published')
+        .is('posted_at', null)
+        .gte('created_at', freshnessCutoffIso)
+        .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
+        .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+        .order('created_at', { ascending: false })
+        .limit(Math.max(5, limit - rawRows.length));
+      if (!missingRes.error && Array.isArray(missingRes.data)) {
+        rawRows = [...rawRows, ...(missingRes.data as Array<Record<string, unknown>>)];
+      }
+    }
+    const items = rawRows.map((r) => mapJobCard(r));
     // Translate non-English job titles on demand with bounded LRU cache + 200/day free-tier cap.
     const toTranslate = items.slice(0, 10);
     await Promise.all(
@@ -488,7 +506,7 @@ function mergeHybridJobItems(
     if (shouldUseHybridCatalog()) {
       const sbWithTimeout = Promise.race([
         runQuery(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 6_000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 8_000)),
       ]);
       const isDefaultHomeFeed =
         page === 1 &&
@@ -609,6 +627,10 @@ function mergeHybridJobItems(
         const total = Math.max(fbTotal, sbTotal, merged.length);
         // Never cache empty/degraded responses caused by upstream timeouts or errors.
         const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
+        // Never return a misleading HTTP 200 { items: [], total: 0 } when upstream failed/timed out!
+        if (merged.length === 0 && (sbRes.status === 'rejected' || (fbRes.status === 'rejected' && sbRes.status !== 'fulfilled'))) {
+          throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
+        }
         return {
           payload: {
             items: merged,
@@ -668,7 +690,8 @@ function mergeHybridJobItems(
     res.json(payload);
   } catch (err) {
     logError('recruitment.jobs.list', err);
-    res.status(500).json({ error: 'Unable to load jobs.' });
+    const status = err instanceof Error && err.message === 'HYBRID_UPSTREAM_UNAVAILABLE' ? 503 : 500;
+    res.status(status).json({ error: 'Unable to load jobs right now. Please retry.' });
   }
 });
 
