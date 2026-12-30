@@ -868,7 +868,7 @@ jobs:
 
           const gradlePath = 'android/app/build.gradle';
           let g = fs.readFileSync(gradlePath, 'utf8');
-          if (!/applicationId\s+"ai\.matchverse\.careers"/.test(g)) {
+          if (!/applicationId\s+['"]ai\.matchverse\.careers['"]/.test(g)) {
             console.error('ERROR: Expected applicationId ai.matchverse.careers in build.gradle');
             process.exit(1);
           }
