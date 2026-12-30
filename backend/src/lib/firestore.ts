@@ -265,6 +265,27 @@ const SUBSYSTEM_WRITE_SHARE: Record<QuotaSubsystem, number> = {
   migration: 0.45,
 };
 
+// When historical migration is paused (default), dynamically redistribute its 45% share
+// proportionally across live ingestion, enrichment, discovery, and URL resolution.
+const SUBSYSTEM_WRITE_SHARE_MIGRATION_PAUSED: Record<QuotaSubsystem, number> = {
+  ingestion: 0.4,
+  enrichment: 0.25,
+  discovery: 0.2,
+  url_resolution: 0.15,
+  migration: 0,
+};
+
+export function isFirestoreMigrationActive(): boolean {
+  return process.env.FIRESTORE_MIGRATION_ACTIVE === 'true';
+}
+
+export function getEffectiveSubsystemWriteShare(
+  subsystem: QuotaSubsystem,
+  migrationActive = isFirestoreMigrationActive(),
+): number {
+  return migrationActive ? SUBSYSTEM_WRITE_SHARE[subsystem] : SUBSYSTEM_WRITE_SHARE_MIGRATION_PAUSED[subsystem];
+}
+
 export interface SharedQuotaState {
   dayUtc: string;
   reads: number;
@@ -317,7 +338,7 @@ export function getSubsystemRemainingWrites(
   const snap = guard.snapshot(now);
   const ledger = loadSharedQuotaLedger(filePath, now);
   const globalRemaining = Math.max(0, snap.writeLimit - Math.max(snap.writes, ledger.writes));
-  const shareCap = Math.floor(snap.writeLimit * SUBSYSTEM_WRITE_SHARE[subsystem]);
+  const shareCap = Math.floor(snap.writeLimit * getEffectiveSubsystemWriteShare(subsystem));
   const usedBySubsystem = ledger.bySubsystem[subsystem]?.writes ?? 0;
   return Math.max(0, Math.min(globalRemaining, shareCap - usedBySubsystem));
 }

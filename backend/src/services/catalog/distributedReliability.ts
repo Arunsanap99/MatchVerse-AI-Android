@@ -1,5 +1,5 @@
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
-import type { QuotaSubsystem } from '../../lib/firestore.js';
+import { isFirestoreMigrationActive, type QuotaSubsystem } from '../../lib/firestore.js';
 import type { DiscoveryQueueItem } from './catalogProvider.js';
 
 export interface DistributedQuotaReservation {
@@ -20,6 +20,29 @@ export const DISTRIBUTED_SUBSYSTEM_WRITE_CAPS: Record<QuotaSubsystem, number> = 
   url_resolution: 1950,
 };
 
+// When historical migration is paused (default), dynamically redistribute its unused 8,775 writes
+// fairly across live subsystems while preserving the 19,500 global soft safety cap.
+export const DISTRIBUTED_SUBSYSTEM_WRITE_CAPS_MIGRATION_PAUSED: Record<QuotaSubsystem, number> = {
+  migration: 0,
+  ingestion: 7800,
+  enrichment: 4875,
+  discovery: 3900,
+  url_resolution: 2925,
+};
+
+export function getEffectiveSubsystemWriteCap(
+  subsystem: QuotaSubsystem,
+  options?: { migrationActive?: boolean; writeLimit?: number },
+): number {
+  const migrationActive = options?.migrationActive ?? isFirestoreMigrationActive();
+  const baseCaps = migrationActive
+    ? DISTRIBUTED_SUBSYSTEM_WRITE_CAPS
+    : DISTRIBUTED_SUBSYSTEM_WRITE_CAPS_MIGRATION_PAUSED;
+  const baseCap = baseCaps[subsystem];
+  if (!options?.writeLimit || options.writeLimit === 19_500) return baseCap;
+  return Math.floor((baseCap / 19_500) * options.writeLimit);
+}
+
 /**
  * Computes exponential retry backoff (capped at 6 hours) for durable spill queue failures.
  */
@@ -27,6 +50,13 @@ export function computeSpillRetryBackoffMs(attempts: number): number {
   const safeAttempts = Math.max(1, attempts);
   return Math.min(6 * 60 * 60_000, 30_000 * 2 ** (safeAttempts - 1));
 }
+
+export type QuotaRpcClient = {
+  rpc: (
+    fn: string,
+    params: Record<string, unknown>,
+  ) => PromiseLike<{ data: unknown; error: { message?: string } | null }>;
+};
 
 /**
  * Atomically reserves Firestore daily quota in Supabase across Render and GitHub Actions.
@@ -40,22 +70,30 @@ export async function reserveDistributedFirestoreQuota(
     readLimit?: number;
     writeLimit?: number;
     deleteLimit?: number;
-    subsystemWriteCap?: number;
+    subsystemWriteCap?: number | null;
+    migrationActive?: boolean;
+    adminClient?: QuotaRpcClient | null;
   },
 ): Promise<DistributedQuotaReservation> {
-  const admin = getSupabaseAdminClient();
+  const admin = options && 'adminClient' in options ? options.adminClient : getSupabaseAdminClient();
   if (!admin) return { allowed: false, reason: 'supabase_admin_unavailable' };
+  const writeLimit = options?.writeLimit ?? 19_500;
   try {
     const { data, error } = await admin.rpc('reserve_firestore_quota', {
       p_op: op,
       p_subsystem: subsystem,
       p_count: Math.max(1, Math.floor(count)),
       p_read_limit: options?.readLimit ?? 45_000,
-      p_write_limit: options?.writeLimit ?? 19_500,
+      p_write_limit: writeLimit,
       p_delete_limit: options?.deleteLimit ?? 18_000,
       p_subsystem_write_cap:
         op === 'write'
-          ? (options?.subsystemWriteCap ?? DISTRIBUTED_SUBSYSTEM_WRITE_CAPS[subsystem])
+          ? options && 'subsystemWriteCap' in options
+            ? options.subsystemWriteCap
+            : getEffectiveSubsystemWriteCap(subsystem, {
+                migrationActive: options?.migrationActive,
+                writeLimit,
+              })
           : null,
     });
     if (error || !data || typeof data !== 'object') {

@@ -486,12 +486,19 @@ test('Shared quota ledger coordinates subsystem budgets across restarts and rese
   const path = await import('node:path');
   const dir = mkdtempSync(path.join(tmpdir(), 'mv-quota-'));
   const ledgerPath = path.join(dir, 'ledger.json');
+  const prevMigrationActive = process.env.FIRESTORE_MIGRATION_ACTIVE;
   try {
     const guard = new FirestoreQuotaGuard({ readLimit: 1000, writeLimit: 100, deleteLimit: 100 });
     const day1 = new Date('2026-12-28T20:00:00.000Z');
     const day2 = new Date('2026-12-29T09:00:00.000Z'); // Next Pacific day (PST reset at 08:00 UTC)
 
-    // Initially migration share (45%) = 45 writes, ingestion share (20%) = 20 writes
+    // When migration is paused (default), unused migration share is redistributed: ingestion = 40%, migration = 0%
+    delete process.env.FIRESTORE_MIGRATION_ACTIVE;
+    assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day1), 0);
+    assert.equal(getSubsystemRemainingWrites('ingestion', guard, ledgerPath, day1), 40);
+
+    // When migration is active, migration share (45%) = 45 writes, ingestion share (20%) = 20 writes
+    process.env.FIRESTORE_MIGRATION_ACTIVE = 'true';
     assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day1), 45);
     assert.equal(getSubsystemRemainingWrites('ingestion', guard, ledgerPath, day1), 20);
 
@@ -508,6 +515,8 @@ test('Shared quota ledger coordinates subsystem budgets across restarts and rese
     // Pacific day rollover resets shared ledger cleanly
     assert.equal(getSubsystemRemainingWrites('migration', guard, ledgerPath, day2), 45);
   } finally {
+    if (prevMigrationActive === undefined) delete process.env.FIRESTORE_MIGRATION_ACTIVE;
+    else process.env.FIRESTORE_MIGRATION_ACTIVE = prevMigrationActive;
     rmSync(dir, { recursive: true, force: true });
   }
 });
