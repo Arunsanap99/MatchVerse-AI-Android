@@ -210,8 +210,13 @@ function sleep(ms: number): Promise<void> {
 
 function isHireDoorHost(rawUrl: string, baseHost: string): boolean {
   try {
-    const h = new URL(rawUrl).hostname.toLowerCase();
-    return h === 'hiredoor.in' || h.endsWith('.hiredoor.in') || h === baseHost;
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    if (h === 'hiredoor.in' || h.endsWith('.hiredoor.in') || h === baseHost) return true;
+    // Reject image/CDN asset URLs accidentally matched as apply links (e.g. media.licdn.com logos)
+    if (/(^|\.)(media\.licdn\.com|static\.licdn\.com|cdn\.|images\.)/i.test(h)) return true;
+    if (/\.(png|jpe?g|webp|gif|svg|ico)(\?|#|$)/i.test(u.pathname)) return true;
+    return false;
   } catch {
     return rawUrl.toLowerCase().includes('hiredoor.in');
   }
