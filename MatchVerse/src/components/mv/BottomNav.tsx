@@ -24,7 +24,17 @@ export function BottomNav({ active }: { active: NavTab }) {
       {items.map(({ key, label, route, Icon }) => {
         const isActive = active === key;
         return (
-          <Pressable key={key} style={styles.tab} onPress={() => router.navigate(route as never)} hitSlop={8}>
+          <Pressable
+            key={key}
+            style={styles.tab}
+            onPress={() => {
+              if (isActive) return;
+              // Use replace for top-level bottom nav tabs so Expo Router Stack never accumulates
+              // duplicate screens or detaches Android Fragments into a blank grey screen.
+              router.replace(route as never);
+            }}
+            hitSlop={8}
+          >
             <Icon
               size={21}
               fill={isActive && key === 'home' ? COLORS.blue : 'none'}

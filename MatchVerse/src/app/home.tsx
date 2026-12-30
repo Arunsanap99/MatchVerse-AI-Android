@@ -5,7 +5,7 @@ import { resolveApplyTarget } from '@/lib/directApply';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
 import { Hero } from '@/components/mv/Hero';
 import { Text } from '@/components/mv/Typography';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { View, ScrollView, Pressable, ActivityIndicator, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowRight, Search, GraduationCap, Briefcase, FileText } from 'lucide-react-native';
@@ -34,58 +34,90 @@ export default function Home() {
     resume: string;
     matches: { job: LiveJob; match: { score: number } }[];
   }>();
-  const info = summary?.uid === user?.id ? summary : undefined;
+  const userId = user?.id ?? null;
+  const userEmail = user?.email ?? null;
+  const fullName = profile?.full_name ?? null;
+  const lastLoadedAtRef = useRef<number>(0);
+  const lastLoadedUidRef = useRef<string | null>(null);
+  const info = summary?.uid === userId ? summary : undefined;
   useFocusEffect(
     useCallback(() => {
       let active = true;
+      const sameUser = lastLoadedUidRef.current === userId;
+      const recentlyLoaded = sameUser && Date.now() - lastLoadedAtRef.current < 20_000;
+      if (refresh === 0 && recentlyLoaded && recent.length > 0) {
+        return () => {
+          active = false;
+        };
+      }
       async function load() {
-        loading(true);
-        set(undefined);
+        // Preserve cached Home content during refresh — never wipe summary/recent to blank.
+        if (!recent.length || !sameUser) loading(true);
         fail('');
         try {
           if (refresh) invalidateJobCache();
           const jobs = await fetchPublishedJobs({ region: 'india', limit: 50 });
           if (!active) return;
           list(jobs.items);
-          if (!user) return;
+          lastLoadedAtRef.current = Date.now();
+          lastLoadedUidRef.current = userId;
+        } catch {
+          if (active && !recent.length) fail('Could not load jobs right now. Tap to retry.');
+        }
+
+        if (!userId) {
+          if (active) loading(false);
+          return;
+        }
+
+        try {
           const db = getSupabaseClient();
-          const [s, a, c, r, m] = await Promise.all([
-            db.from('saved_jobs').select('id', { count: 'exact', head: true }).eq('user_id', user.id),
+          const [sRes, aRes, cRes, rRes, mRes] = await Promise.allSettled([
+            db.from('saved_jobs').select('id', { count: 'exact', head: true }).eq('user_id', userId),
             db
               .from('job_applications')
               .select('id', { count: 'exact', head: true })
-              .eq('user_id', user.id)
+              .eq('user_id', userId)
               .neq('status', 'saved'),
             db
               .from('candidate_profiles')
               .select('skills,location,education')
-              .eq('user_id', user.id)
+              .eq('user_id', userId)
               .maybeSingle(),
-            db.from('current_analysis').select('id,parsed_data').eq('user_id', user.id).maybeSingle(),
-            deviceMatches(user.id, undefined, 0),
+            db.from('current_analysis').select('id,parsed_data').eq('user_id', userId).maybeSingle(),
+            deviceMatches(userId, undefined, 0),
           ]);
-          if ([s, a, c, r].some((x) => x.error)) throw Error();
+          if (!active) return;
+
+          const sVal = sRes.status === 'fulfilled' && !sRes.value.error ? (sRes.value.count ?? 0) : (info?.saved ?? 0);
+          const aVal = aRes.status === 'fulfilled' && !aRes.value.error ? (aRes.value.count ?? 0) : (info?.applied ?? 0);
+          const cData = cRes.status === 'fulfilled' && !cRes.value.error ? cRes.value.data : null;
+          const rData = rRes.status === 'fulfilled' && !rRes.value.error ? rRes.value.data : null;
+          const mData = mRes.status === 'fulfilled' ? mRes.value : null;
+
           const complete = [
-            profile?.full_name,
-            user.email,
-            c.data?.skills?.length,
-            c.data?.location,
-            c.data?.education?.length,
-            !m.needsResume,
+            fullName,
+            userEmail,
+            cData?.skills?.length,
+            cData?.location,
+            cData?.education?.length,
+            mData ? !mData.needsResume : undefined,
           ].filter(Boolean).length;
-          if (active)
-            set({
-              uid: user.id,
-              complete,
-              saved: s.count ?? 0,
-              applied: a.count ?? 0,
-              resume: !r.data
-                ? 'Upload your resume'
-                : m.needsResume
-                  ? 'Upload again to validate your resume'
-                  : 'Resume analyzed',
-              matches: m.items.slice(0, 3),
-            });
+
+          const resumeLabel = !rData
+            ? (info?.resume || 'Upload your resume')
+            : mData?.needsResume
+              ? 'Upload again to validate your resume'
+              : 'Resume analyzed';
+
+          set({
+            uid: userId,
+            complete: complete || info?.complete || 0,
+            saved: sVal,
+            applied: aVal,
+            resume: resumeLabel,
+            matches: mData ? mData.items.slice(0, 3) : (info?.matches ?? []),
+          });
         } catch {
           if (active) fail('Could not refresh all sections. Tap to retry.');
         } finally {
@@ -96,7 +128,7 @@ export default function Home() {
       return () => {
         active = false;
       };
-    }, [user, profile, refresh]),
+    }, [userId, userEmail, fullName, refresh]),
   );
   const companies = new Map<string, number>();
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);

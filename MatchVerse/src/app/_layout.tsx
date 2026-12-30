@@ -2,7 +2,7 @@ import {ConfigProvider,useEnabled} from '@/providers/ConfigProvider';
 import {MessageCircle} from 'lucide-react-native';
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
-import { Platform, Pressable } from 'react-native';
+import { Platform, Pressable, Text as RNText, View } from 'react-native';
 import '../global.css';
 
 import { Stack, router, usePathname, useRootNavigationState } from 'expo-router';
@@ -86,6 +86,44 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   return <>{children}{assistant&&isAuthenticated&&['/home','/matches','/jobs','/profile','/applications','/help','/interview-prep'].includes(pathname)&&<Pressable accessibilityLabel="Ask Matchy AI" accessibilityRole="button" onPress={()=>router.push('/matchy' as never)} style={{position:'absolute',bottom:inset.bottom+80,right:14,backgroundColor:'#08776C',width:46,height:46,borderRadius:23,alignItems:'center',justifyContent:'center',elevation:5}}><MessageCircle color="white" size={23}/></Pressable>}</>;
 }
 
+class NavigationErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    // Prevent unhandled render exceptions from leaving Android on a blank screen.
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={{ flex: 1, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 }}>
+          <RNText style={{ fontSize: 18, fontWeight: '700', color: '#0F172A' }}>Something went wrong</RNText>
+          <RNText style={{ fontSize: 14, color: '#475569', textAlign: 'center' }}>
+            Tap below to reload Home safely.
+          </RNText>
+          <Pressable
+            onPress={() => {
+              this.setState({ hasError: false });
+              router.replace('/home');
+            }}
+            style={{ backgroundColor: COLORS.blue, paddingHorizontal: 20, paddingVertical: 11, borderRadius: 10 }}
+          >
+            <RNText style={{ color: '#FFFFFF', fontWeight: '600', fontSize: 14 }}>Reload Home</RNText>
+          </Pressable>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function RootLayout() {
   const [loaded, error] = useFonts({
     MV400: require('../../assets/fonts/PlusJakartaSans_400Regular.ttf'),
@@ -109,12 +147,15 @@ export default function RootLayout() {
               <ConfigProvider>
                 <StatusBar style="dark" />
                 <AuthGate>
-                  <Stack
-                    screenOptions={{
-                      headerShown: false,
-                      contentStyle: { backgroundColor: COLORS.white },
-                    }}
-                  />
+                  <NavigationErrorBoundary>
+                    <Stack
+                      screenOptions={{
+                        headerShown: false,
+                        animation: 'none',
+                        contentStyle: { backgroundColor: COLORS.white },
+                      }}
+                    />
+                  </NavigationErrorBoundary>
                 </AuthGate>
               </ConfigProvider>
             </CompanyBrandProvider>
