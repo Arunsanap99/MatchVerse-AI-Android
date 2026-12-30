@@ -19,10 +19,14 @@ const HUB_FEEDS = [
 const MAX_JOBS = (() => {
   const raw = Number.parseInt(process.env.DEVSUNITE_MAX_JOBS ?? '', 10);
   if (Number.isFinite(raw) && raw >= 0) return raw;
-  return 120; // Safe default cap so scans finish in ~20s instead of 35+ min (set DEVSUNITE_MAX_JOBS=0 for full crawl)
+  return 0; // 0 = no artificial cap; process all unseen sitemap entries
 })();
-const CONCURRENCY = 8;
-const BATCH_DELAY_MS = 100;
+const CONCURRENCY = (() => {
+  const raw = Number.parseInt(process.env.DEVSUNITE_CONCURRENCY ?? '', 10);
+  if (Number.isFinite(raw) && raw >= 1) return Math.min(20, raw);
+  return process.platform === 'linux' && process.env.RENDER_GIT_COMMIT ? 8 : 12;
+})();
+const BATCH_DELAY_MS = 40;
 const HEADERS = {
   'User-Agent': 'MatchVerse-Bot/0.1 (+https://matchverse-ai-android.onrender.com)',
   Accept: 'text/markdown, text/html, */*',
@@ -183,49 +187,58 @@ async function fetchExistingDevsUniteSlugs(): Promise<Set<string>> {
 }
 
 async function discoverPathsFromSitemaps(): Promise<SitemapJobEntry[]> {
+  const results = await Promise.all(
+    SITEMAP_URLS.map(async (sm) => {
+      try {
+        const res = await fetch(`${BASE_URL}${sm}`, {
+          headers: HEADERS,
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!res.ok) return [] as SitemapJobEntry[];
+        const xml = await res.text();
+        return extractDevsUniteSitemapEntries(xml);
+      } catch {
+        return [] as SitemapJobEntry[];
+      }
+    }),
+  );
   const all: SitemapJobEntry[] = [];
   const seen = new Set<string>();
-  for (const sm of SITEMAP_URLS) {
-    try {
-      const res = await fetch(`${BASE_URL}${sm}`, {
-        headers: HEADERS,
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) continue;
-      const xml = await res.text();
-      for (const entry of extractDevsUniteSitemapEntries(xml)) {
-        if (seen.has(entry.path)) continue;
-        seen.add(entry.path);
-        all.push(entry);
-      }
-      await new Promise((r) => setTimeout(r, 150));
-    } catch {
-      // Fall through to remaining sitemaps or hub fallback
+  for (const list of results) {
+    for (const entry of list) {
+      if (seen.has(entry.path)) continue;
+      seen.add(entry.path);
+      all.push(entry);
     }
   }
   return all;
 }
 
 async function discoverPathsFromHubs(): Promise<SitemapJobEntry[]> {
+  const results = await Promise.all(
+    HUB_FEEDS.map(async (hub) => {
+      try {
+        const res = await fetch(`${BASE_URL}${hub}`, {
+          headers: HEADERS,
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) return [] as string[];
+        const body = await res.text();
+        return Array.from(body.matchAll(/https:\/\/devsunite\.com(\/jobs\/[a-z0-9-]+)(?:\.md)?/gi), (m) =>
+          m[1].toLowerCase(),
+        );
+      } catch {
+        return [] as string[];
+      }
+    }),
+  );
   const entries: SitemapJobEntry[] = [];
   const seen = new Set<string>();
-  for (const hub of HUB_FEEDS) {
-    try {
-      const res = await fetch(`${BASE_URL}${hub}`, {
-        headers: HEADERS,
-        signal: AbortSignal.timeout(12_000),
-      });
-      if (!res.ok) continue;
-      const body = await res.text();
-      for (const m of body.matchAll(/https:\/\/devsunite\.com(\/jobs\/[a-z0-9-]+)(?:\.md)?/gi)) {
-        const path = m[1].toLowerCase();
-        if (seen.has(path)) continue;
-        seen.add(path);
-        entries.push({ path, lastmod: '' });
-      }
-      await new Promise((r) => setTimeout(r, 150));
-    } catch {
-      // Continue across remaining hubs
+  for (const list of results) {
+    for (const path of list) {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      entries.push({ path, lastmod: '' });
     }
   }
   return entries;
@@ -249,7 +262,7 @@ export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
         try {
           const res = await fetch(`${canonical}.md`, {
             headers: HEADERS,
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(7_000),
           });
           if (!res.ok) return null;
           const md = await res.text();
