@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Release type (ota, apk, apk-validate, or register-existing)"
+        description: "Release type (ota, apk, apk-validate, aab, or register-existing)"
         required: true
         type: choice
         options:
           - ota
           - apk
           - apk-validate
+          - aab
           - register-existing
       message:
         description: "Release notes / OTA update message"
@@ -23,6 +24,11 @@ on:
       minimum_code:
         description: "Minimum supported versionCode (defaults to 15, capped at new versionCode)"
         required: false
+        type: string
+      min_version_code:
+        description: "For aab mode: minimum existing versionCode floor (new AAB strictly exceeds this and 50)"
+        required: false
+        default: "50"
         type: string
       activate:
         description: "For register-existing: activate release in mv_releases (default false = draft only)"
@@ -634,6 +640,310 @@ jobs:
         run: |
           rm -f google-services.json certs.txt MatchVerse-arm64.apk /tmp/rel_resp.txt /tmp/auth_check.txt
           rm -f "$RUNNER_TEMP/matchverse-release.jks"
+
+  production-aab:
+    if: github.event.inputs.mode == 'aab'
+    name: Build & Verify Signed Production AAB
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        working-directory: MatchVerse
+    env:
+      EAS_BUILD_PROFILE: production
+      EXPO_PUBLIC_DISTRIBUTION: play_store
+      EXPO_PUBLIC_ADMIN_API: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_API_BASE_URL: https://matchverse-ai-android.onrender.com
+      EXPO_PUBLIC_EAS_PROJECT_ID: efa3e35b-ea91-4c67-9d19-b145d88668aa
+      EXPO_PUBLIC_SUPABASE_URL: https://ietgafgooxnaljtfsado.supabase.co
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+      GRADLE_OPTS: -Dorg.gradle.jvmargs="-XX:MaxMetaspaceSize=1g -Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" -Dorg.gradle.parallel=true -Dorg.gradle.daemon=false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: MatchVerse/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('MatchVerse/package-lock.json') }}
+          restore-keys: |
+            gradle-android-${{ runner.os }}-
+      - name: Install MatchVerse dependencies
+        run: npm ci
+      - name: Validate secrets & allocate monotonic AAB versionCode (> 50)
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FULL_SHA: ${{ github.sha }}
+          MIN_CODE_INPUT: ${{ inputs.min_version_code || '50' }}
+          SUPA_PUB_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          GS_B64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPA_PUB_KEY" ] || [ -z "$GS_B64" ]; then
+            echo "::error::Missing EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY or GOOGLE_SERVICES_JSON_BASE64"
+            exit 1
+          fi
+          node -e "
+            const k = process.env.SUPA_PUB_KEY || '';
+            if (/^sb_secret_/i.test(k)) { console.error('ERROR: Refusing Supabase secret key in EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY'); process.exit(1); }
+            const parts = k.split('.');
+            if (parts.length === 3) {
+              try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                if (payload.role && payload.role !== 'anon') {
+                  console.error('ERROR: Expected anon/publishable JWT role, got: ' + payload.role);
+                  process.exit(1);
+                }
+              } catch {}
+            }
+          "
+          if ! [[ "$MIN_CODE_INPUT" =~ ^[0-9]+$ ]]; then
+            echo "::error::min_version_code must be a non-negative integer"
+            exit 1
+          fi
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]; then
+            echo "::error::Refusing rerun (attempt=$GITHUB_RUN_ATTEMPT) to preserve unique monotonic versionCode. Dispatch a new workflow run instead."
+            exit 1
+          fi
+          FLOOR_CODE="$MIN_CODE_INPUT"
+          if [ "$FLOOR_CODE" -lt 50 ]; then FLOOR_CODE=50; fi
+
+          gh api --paginate --slurp "repos/$REPO/releases?per_page=100" > /tmp/releases_pages.json
+          node -e "
+            const fs = require('fs');
+            const pages = JSON.parse(fs.readFileSync('/tmp/releases_pages.json', 'utf8'));
+            fs.writeFileSync('/tmp/releases.json', JSON.stringify(Array.isArray(pages) ? pages.flat() : []));
+          "
+          git fetch --tags --quiet 2>/dev/null || true
+          git tag -l > /tmp/tags.txt || : > /tmp/tags.txt
+
+          META_JSON=$(node scripts/release-meta.mjs resolve-version \
+            --releases-file /tmp/releases.json \
+            --tags-file /tmp/tags.txt \
+            --release-wf-run-number "$GITHUB_RUN_NUMBER" \
+            --floor-code "$FLOOR_CODE" \
+            --sha "$FULL_SHA")
+          PREV_CODE=$(echo "$META_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.maxExistingCode || 0);")
+          NEXT_CODE=$(echo "$META_JSON" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.nextVersionCode || 0);")
+          if [ "$NEXT_CODE" -le "$FLOOR_CODE" ] || [ "$NEXT_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::Allocated AAB versionCode ($NEXT_CODE) must exceed floor ($FLOOR_CODE) and existing max ($PREV_CODE)"
+            exit 1
+          fi
+          echo "prev_code=$PREV_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_code=$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name_target=1.0.$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "Allocated production AAB versionCode=$NEXT_CODE versionName=1.0.$NEXT_CODE (floor=$FLOOR_CODE, prev_max=$PREV_CODE)"
+      - name: Verify EAS production profile is configured for app-bundle
+        run: |
+          node -e "
+            const fs = require('fs');
+            const eas = JSON.parse(fs.readFileSync('eas.json', 'utf8'));
+            const prod = eas?.build?.production;
+            if (!prod || prod.android?.buildType !== 'app-bundle' || prod.channel !== 'production') {
+              console.error('ERROR: eas.json build.production must specify channel=production and android.buildType=app-bundle');
+              process.exit(1);
+            }
+            console.log('Verified eas.json production profile: channel=production, android.buildType=app-bundle');
+          "
+      - name: Materialize Firebase Android client config (temporary)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const s = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            if (s.private_key || s.type === 'service_account') { console.error('ERROR: Refusing service account JSON'); process.exit(1); }
+            if (s.project_info?.project_id !== 'matchverse-ai-da83c') { console.error('ERROR: Unexpected Firebase project_id'); process.exit(1); }
+            console.log('Validated Firebase Android client config (contents hidden).');
+          "
+      - name: Compute Android runtime fingerprint (production AAB)
+        id: fp
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+        run: |
+          set -euo pipefail
+          HASH=$(node -e "
+            const fp = require('@expo/fingerprint');
+            fp.createFingerprintAsync(process.cwd(), { platforms: ['android'] })
+              .then((r) => { console.log(r.hash); })
+              .catch((e) => { console.error(e); process.exit(1); });
+          ")
+          if ! [[ "$HASH" =~ ^[a-f0-9]{40}$ ]]; then echo "::error::Invalid runtime fingerprint"; exit 1; fi
+          echo "runtime_version=$HASH" >> "$GITHUB_OUTPUT"
+      - name: Run Expo prebuild (android, production AAB)
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+        run: npx expo prebuild --platform android --no-install --non-interactive
+      - name: Configure manifest, strip REQUEST_INSTALL_PACKAGES, and wire Play upload signing
+        env:
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME_TARGET: ${{ steps.meta.outputs.version_name_target }}
+          PLAY_UPLOAD_KEYSTORE_BASE64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_BASE64 }}
+          PLAY_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEYSTORE_PASSWORD }}
+          PLAY_UPLOAD_KEY_ALIAS: ${{ secrets.PLAY_UPLOAD_KEY_ALIAS }}
+          PLAY_UPLOAD_KEY_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KS_B64="${PLAY_UPLOAD_KEYSTORE_BASE64:-$ANDROID_KEYSTORE_BASE64}"
+          KS_PASS="${PLAY_UPLOAD_KEYSTORE_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          KS_ALIAS="${PLAY_UPLOAD_KEY_ALIAS:-$ANDROID_KEY_ALIAS}"
+          KEY_PASS="${PLAY_UPLOAD_KEY_PASSWORD:-$ANDROID_KEY_PASSWORD}"
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ] || [ -z "$KS_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing Play upload or fallback Android keystore secrets"
+            exit 1
+          fi
+          KS_PATH="$RUNNER_TEMP/matchverse-play-upload.jks"
+          printf '%s' "$KS_B64" | tr -d '\r\n' | base64 -d > "$KS_PATH"
+          if [ ! -s "$KS_PATH" ]; then echo "::error::Decoded upload keystore is empty"; exit 1; fi
+          echo "MV_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "MV_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "MV_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+          echo "MV_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+          node << 'EOF'
+          const fs = require('fs');
+          const stringsPath = 'android/app/src/main/res/values/strings.xml';
+          let s = fs.readFileSync(stringsPath, 'utf8');
+          const escapeAndroidString = (value) =>
+            value
+              .replace(/\\/g, '\\\\')
+              .replace(/"/g, '\\"')
+              .replace(/'/g, "\\'")
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+          const ensureString = (name, value) => {
+            const esc = escapeAndroidString(value);
+            const re = new RegExp('<string[^>]*name="' + name + '"[^>]*>[\\s\\S]*?</string>');
+            const tag = '<string name="' + name + '" translatable="false">' + esc + '</string>';
+            if (re.test(s)) s = s.replace(re, tag);
+            else s = s.replace('</resources>', '  ' + tag + '\n</resources>');
+          };
+          ensureString('expo_runtime_version', process.env.RUNTIME_VERSION);
+          ensureString('expo_updates_request_headers', JSON.stringify({ 'expo-channel-name': 'production' }));
+          fs.writeFileSync(stringsPath, s);
+
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          let m = fs.readFileSync(manifestPath, 'utf8');
+          m = m.replace(/<uses-permission[^>]*android:name="android\.permission\.REQUEST_INSTALL_PACKAGES"[^>]*\/>\s*/g, '');
+          const ensureMeta = (name, value) => {
+            const esc = value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+            const re = new RegExp('<meta-data[^>]*android:name="' + name.replace(/\./g, '\\.') + '"[^>]*/>');
+            const tag = '<meta-data android:name="' + name + '" android:value="' + esc + '"/>';
+            if (re.test(m)) m = m.replace(re, tag);
+            else m = m.replace('</application>', '    ' + tag + '\n  </application>');
+          };
+          ensureMeta('expo.modules.updates.EXPO_UPDATE_URL', 'https://u.expo.dev/efa3e35b-ea91-4c67-9d19-b145d88668aa');
+          ensureMeta('expo.modules.updates.EXPO_RUNTIME_VERSION', '@string/expo_runtime_version');
+          ensureMeta('expo.modules.updates.UPDATES_CONFIGURATION_REQUEST_HEADERS_KEY', '@string/expo_updates_request_headers');
+          fs.writeFileSync(manifestPath, m);
+
+          if (/REQUEST_INSTALL_PACKAGES/.test(m)) {
+            console.error('ERROR: REQUEST_INSTALL_PACKAGES must not be present in Play Store AAB manifest');
+            process.exit(1);
+          }
+
+          const gradlePath = 'android/app/build.gradle';
+          let g = fs.readFileSync(gradlePath, 'utf8');
+          if (!/applicationId\s+"ai\.matchverse\.careers"/.test(g)) {
+            console.error('ERROR: Expected applicationId ai.matchverse.careers in build.gradle');
+            process.exit(1);
+          }
+          if (!/versionCode\s+\d+/.test(g)) { console.error('versionCode anchor missing'); process.exit(1); }
+          g = g.replace(/versionCode\s+\d+/, 'versionCode ' + process.env.VERSION_CODE);
+          if (!/versionName\s+"[^"]*"/.test(g)) { console.error('versionName anchor missing'); process.exit(1); }
+          g = g.replace(/versionName\s+"[^"]*"/, 'versionName "' + process.env.VERSION_NAME_TARGET + '"');
+
+          const signingBlock = [
+            '        release {',
+            '            storeFile file(System.getenv("MV_KEYSTORE_PATH"))',
+            '            storePassword System.getenv("MV_KEYSTORE_PASSWORD")',
+            '            keyAlias System.getenv("MV_KEY_ALIAS")',
+            '            keyPassword System.getenv("MV_KEY_PASSWORD")',
+            '        }',
+          ].join('\n');
+          if (!/signingConfigs\s*\{/.test(g)) { console.error('signingConfigs block missing'); process.exit(1); }
+          g = g.replace(/signingConfigs\s*\{/, 'signingConfigs {\n' + signingBlock);
+
+          const btIdx = g.indexOf('buildTypes');
+          if (btIdx === -1) { console.error('buildTypes block missing'); process.exit(1); }
+          const head = g.slice(0, btIdx);
+          const tail = g.slice(btIdx);
+          const relMatch = tail.match(/\brelease\s*\{/);
+          if (!relMatch) { console.error('buildTypes.release block missing'); process.exit(1); }
+          const btHead = tail.slice(0, relMatch.index);
+          let relTail = tail.slice(relMatch.index);
+          if (/signingConfig\s+signingConfigs\.debug/.test(relTail)) {
+            relTail = relTail.replace(/signingConfig\s+signingConfigs\.debug/, 'signingConfig signingConfigs.release');
+          } else if (!/signingConfig\s+signingConfigs\.release/.test(relTail)) {
+            relTail = relTail.replace(/\brelease\s*\{/, 'release {\n            signingConfig signingConfigs.release');
+          }
+          g = head + btHead + relTail;
+          fs.writeFileSync(gradlePath, g);
+          EOF
+      - name: Compile signed production AAB with Gradle (bundleRelease)
+        working-directory: MatchVerse/android
+        env:
+          GOOGLE_SERVICES_JSON: ./google-services.json
+          EXPO_UPDATES_FINGERPRINT_OVERRIDE: ${{ steps.fp.outputs.runtime_version }}
+        run: ./gradlew :app:bundleRelease --no-daemon --stacktrace
+      - name: Verify signed AAB, cert SHA-256 & bundletool validate
+        id: verify
+        env:
+          PLAY_UPLOAD_CERT_SHA256: ${{ secrets.PLAY_UPLOAD_CERT_SHA256 }}
+          ANDROID_SIGNING_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name_target }}
+          RUNTIME_VERSION: ${{ steps.fp.outputs.runtime_version }}
+        run: |
+          set -euo pipefail
+          AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+          cp "$AAB_SRC" MatchVerse-production.aab
+
+          node scripts/verify-aab.mjs \
+            --aab MatchVerse-production.aab \
+            --keystore "$MV_KEYSTORE_PATH" \
+            --alias "$MV_KEY_ALIAS"
+
+          BT_JAR="$RUNNER_TEMP/bundletool-all-1.17.2.jar"
+          curl -fsSL -o "$BT_JAR" "https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar"
+          java -jar "$BT_JAR" validate --bundle=MatchVerse-production.aab
+          AAB_SHA256=$(sha256sum MatchVerse-production.aab | awk '{print $1}')
+          echo "sha256=$AAB_SHA256" >> "$GITHUB_OUTPUT"
+          echo "PRODUCTION AAB VERIFIED: package=ai.matchverse.careers version=$VERSION_NAME code=$VERSION_CODE runtime=$RUNTIME_VERSION sha256=$AAB_SHA256"
+      - name: Upload downloadable signed AAB artifact (no auto-submit)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MatchVerse-production-aab-${{ steps.meta.outputs.version_code }}
+          path: MatchVerse/MatchVerse-production.aab
+          retention-days: 30
+          if-no-files-found: error
+      - name: Clean up temporary secrets & build artifacts
+        if: always()
+        run: rm -f google-services.json MatchVerse-production.aab "$RUNNER_TEMP/matchverse-play-upload.jks" /tmp/releases_pages.json /tmp/releases.json /tmp/tags.txt
 
   register-existing:
     if: github.event.inputs.mode == 'register-existing'
