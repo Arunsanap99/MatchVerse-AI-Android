@@ -23,7 +23,7 @@ app.listen(env.PORT, () => {
     if (isFirestoreConfigured()) {
       const tickSpill = () => {
         if (firestoreQuota.isRemoteExhausted() || firestoreQuota.snapshot().throttled) return;
-        void drainSpillQueueOnce({ batchSize: 50 }).catch(() => {});
+        void drainSpillQueueOnce({ limit: 50 }).catch(() => {});
       };
       setTimeout(tickSpill, 60_000).unref();
       setInterval(tickSpill, 10 * 60_000).unref();
