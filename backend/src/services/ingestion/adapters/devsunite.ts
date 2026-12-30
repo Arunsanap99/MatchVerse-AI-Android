@@ -19,10 +19,10 @@ const HUB_FEEDS = [
 const MAX_JOBS = (() => {
   const raw = Number.parseInt(process.env.DEVSUNITE_MAX_JOBS ?? '', 10);
   if (Number.isFinite(raw) && raw >= 0) return raw;
-  return 0; // 0 = no artificial cap; process all unseen sitemap entries
+  return 120; // Safe default cap so scans finish in ~20s instead of 35+ min (set DEVSUNITE_MAX_JOBS=0 for full crawl)
 })();
-const CONCURRENCY = 4;
-const BATCH_DELAY_MS = 200;
+const CONCURRENCY = 8;
+const BATCH_DELAY_MS = 100;
 const HEADERS = {
   'User-Agent': 'MatchVerse-Bot/0.1 (+https://matchverse-ai-android.onrender.com)',
   Accept: 'text/markdown, text/html, */*',

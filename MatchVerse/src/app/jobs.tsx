@@ -12,7 +12,7 @@ import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
 import { resolveApplyTarget } from '@/lib/directApply';
-import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, type LiveJob } from '@/lib/jobsData';
+import { formatRelativeDate, verifiedJobUrl, resolveApplication, fetchPublishedJobs, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
@@ -186,6 +186,7 @@ export default function Jobs() {
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
           {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>
+            <Text style={cardStyles.time}>{formatRelativeDate(j.postedAt)}</Text>
             <View style={cardStyles.actions}>
               {available ? (
                 <Pressable
@@ -347,9 +348,9 @@ export default function Jobs() {
         }
         renderItem={renderItem}
         ListFooterComponent={
-          busy ? (
+          busy && items.length > 0 ? (
             <ActivityIndicator color={C.blue} />
-          ) : items.length < total ? (
+          ) : !busy && items.length < total ? (
             <Pressable style={[ui.box, { alignItems: 'center' }]} onPress={() => void load(items.length)}>
               <Text style={ui.link}>Load more openings</Text>
             </Pressable>
@@ -380,7 +381,7 @@ const cardStyles = StyleSheet.create({
   title: { fontSize: 15.5, fontWeight: '700', color: '#0F172A', lineHeight: 20, letterSpacing: -0.2 },
   company: { fontSize: 12.5, fontWeight: '400', color: '#64748B' },
   meta: { fontSize: 12, fontWeight: '400', color: '#64748B', lineHeight: 16 },
-  footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 2 },
+  footerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 },
   time: { fontSize: 12, color: '#64748B' },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   applyBtn: {

@@ -125,7 +125,8 @@ export function formatRelativeDate(iso: string | null): string {
   if (hrs < 1) return 'Just now';
   if (hrs < 24) return `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
+  if (days === 1) return '1 day ago';
+  if (days < 30) return `${days} days ago`;
   return new Date(iso).toLocaleDateString();
 }
 
