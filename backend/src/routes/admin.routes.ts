@@ -34,6 +34,12 @@ import {
 } from '../services/ingestion/adapters/hiredoor.js';
 import { checkLinkedInAuthorization, runLinkedInDiscovery } from '../services/ingestion/linkedinAdapter.js';
 import {
+  fetchPanIndiaJobs,
+  getPanIndiaDiscoveryStatus,
+  INDIA_STATES_AND_UTS,
+  PAN_INDIA_CATEGORIES,
+} from '../services/ingestion/adapters/panIndiaDiscovery.js';
+import {
   listCronSchedulesAndHistory,
   triggerCronNow,
   updateCronSchedule,
@@ -688,6 +694,45 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     const location = typeof req.body?.location === 'string' ? req.body.location : undefined;
     const result = await runLinkedInDiscovery({ keywords, location });
     res.status(result.blocked ? 403 : 200).json(result);
+  });
+
+  router.get('/pan-india/status', (_req, res) => {
+    res.json({
+      ...getPanIndiaDiscoveryStatus(),
+      regions: INDIA_STATES_AND_UTS,
+      categories: PAN_INDIA_CATEGORIES,
+    });
+  });
+
+  router.post('/pan-india/discover', async (req, res) => {
+    const bodySchema = z.object({
+      state: z.string().max(80).optional(),
+      city: z.string().max(80).optional(),
+      category: z.string().max(60).optional(),
+      keyword: z.string().max(120).optional(),
+      mode: z.enum(['jobs', 'startups', 'companies']).optional(),
+      regionsPerRun: z.number().int().min(1).max(4).optional(),
+      registerAtsBoards: z.boolean().optional(),
+    });
+    const parsed = bodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid PAN India discovery options' });
+      return;
+    }
+    try {
+      const result = await fetchPanIndiaJobs(parsed.data);
+      res.json({
+        regionsScanned: result.regionsScanned,
+        categoriesScanned: result.categoriesScanned,
+        discoveredCount: result.jobs.length,
+        atsBoardsDiscovered: result.atsBoardsDiscovered,
+        rejected: result.rejected,
+        errors: result.errors,
+        sample: result.jobs.slice(0, 10),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'PAN India discovery failed' });
+    }
   });
 
   const hireDoorStartSchema = z.object({
