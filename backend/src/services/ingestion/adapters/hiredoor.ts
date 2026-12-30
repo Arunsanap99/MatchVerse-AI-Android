@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page, Response as PwResponse } from 'playwright';
 
+import { isFirestoreConfigured, runFirestoreQuery } from '../../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../../lib/supabase.js';
 import {
   extractRecruitmentEmails,
@@ -674,8 +675,42 @@ async function fetchLinksFallback(
 
 async function loadExistingHireDoorExternalIds(): Promise<Set<string>> {
   const known = new Set<string>();
-  // In Firebase-only ingestion mode, skip Supabase preload (Firestore dedups on write by fingerprint/hash).
-  if (!shouldWriteToSupabaseTransition()) return known;
+  // In Firebase-only ingestion mode, preload directly from Firestore (single indexed query, ~160 docs).
+  if (!shouldWriteToSupabaseTransition()) {
+    if (isFirestoreConfigured()) {
+      try {
+        const docs = await runFirestoreQuery<{ sources?: Array<{ externalId?: unknown; jobDetailsUrl?: unknown }>; job_details_url?: unknown }>(
+          {
+            from: [{ collectionId: 'jobs' }],
+            where: { fieldFilter: { field: { fieldPath: 'source_id' }, op: 'EQUAL', value: { stringValue: SOURCE_ID } } },
+            select: { fields: [{ fieldPath: 'sources' }, { fieldPath: 'job_details_url' }] },
+            limit: 500,
+          },
+          500,
+        );
+        for (const d of docs) {
+          if (typeof d.data.job_details_url === 'string') {
+            const ext = extractExternalId(d.data.job_details_url);
+            if (ext) known.add(ext);
+          }
+          if (Array.isArray(d.data.sources)) {
+            for (const src of d.data.sources) {
+              if (typeof src?.externalId === 'string' && src.externalId.trim()) {
+                known.add(src.externalId.trim().toLowerCase());
+              }
+              if (typeof src?.jobDetailsUrl === 'string' && src.jobDetailsUrl.trim()) {
+                const ext = extractExternalId(src.jobDetailsUrl);
+                if (ext) known.add(ext);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        log(`Warning: Firestore HireDoor ID preload skipped: ${err instanceof Error ? err.message : String(err)}`, 'warn');
+      }
+    }
+    return known;
+  }
   const admin = getSupabaseAdminClient();
   if (!admin) return known;
   try {
@@ -741,6 +776,8 @@ async function scrapeListingPages(
       const hasPageLimit = maxPages > 0;
       let catQueued = 0;
       let stoppedAtDup = false;
+      const seenPageFingerprints = new Set<string>();
+      const seenCategoryUrls = new Set<string>();
 
       log(
         `Scanning ${category} listings (${baseListingUrl}, mode: ${mode}, limit: ${hasJobLimit ? limit : 'unlimited'}, maxPages: ${hasPageLimit ? maxPages : 'unlimited'})`,
@@ -814,11 +851,29 @@ async function scrapeListingPages(
           break;
         }
 
+        const pageFingerprint = Array.from(new Set(urls)).sort().join('|');
+        if (seenPageFingerprints.has(pageFingerprint)) {
+          state.duplicateCount += urls.length;
+          log(
+            `[${category}] Page ${pageNum}: ${urls.length} cards repeated previous page (0 new queued, ${urls.length} duplicates). Stopping pagination.`,
+            'info',
+          );
+          break;
+        }
+        seenPageFingerprints.add(pageFingerprint);
+
         let pageNew = 0;
         let pageDup = 0;
+        let pageSeenDup = 0;
         for (const cardUrl of urls) {
           if (stopRequested) break;
-          if (seenUrls.has(cardUrl)) continue;
+          if (seenCategoryUrls.has(cardUrl) || seenUrls.has(cardUrl)) {
+            pageDup++;
+            pageSeenDup++;
+            state.duplicateCount++;
+            continue;
+          }
+          seenCategoryUrls.add(cardUrl);
           seenUrls.add(cardUrl);
 
           const extId = extractExternalId(cardUrl);
@@ -843,7 +898,7 @@ async function scrapeListingPages(
         }
 
         log(
-          `[${category}] Page ${pageNum}: ${urls.length} cards (${pageNew} new queued, ${pageDup} duplicates).`,
+          `[${category}] Page ${pageNum}: ${urls.length} cards (${pageNew} new queued, ${pageDup} duplicates [${pageSeenDup} repeated/seen, ${pageDup - pageSeenDup} existing]).`,
         );
       }
     } finally {
