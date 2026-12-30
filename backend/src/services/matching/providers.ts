@@ -15,12 +15,15 @@ export function providers() {
     ...new Set(
       (process.env.AI_PROVIDER_ORDER || 'gemini,groq').split(',').map((v) => v.trim().toLowerCase()),
     ),
-  ].filter(
-    (v): v is Provider =>
-      (v === 'gemini' || v === 'groq') &&
-      process.env['ENABLE_' + v.toUpperCase()] === 'true' &&
-      !!process.env[v.toUpperCase() + '_API_KEY']?.trim(),
-  );
+  ].filter((v): v is Provider => {
+    if (v !== 'gemini' && v !== 'groq') return false;
+    const hasKey = !!process.env[v.toUpperCase() + '_API_KEY']?.trim();
+    if (!hasKey) return false;
+    const flag = (process.env['ENABLE_' + v.toUpperCase()] ?? '').trim().toLowerCase();
+    // Groq activates automatically when GROQ_API_KEY is configured unless explicitly disabled.
+    if (v === 'groq') return flag !== 'false';
+    return flag === 'true';
+  });
 }
 export function providerStatus() {
   const enabled = providers();
@@ -181,5 +184,62 @@ export function structured<T>(scope: string, prompt: string, schema: z.ZodType<T
   cache.set(key, { task, until: Date.now() + 3600000 });
   return task;
 }
+export const jobClassificationSchema = z.object({
+  category: z.enum(['tech', 'non-tech', 'general']),
+  experienceBucket: z.enum(['intern', 'fresher', 'experienced', 'unspecified']),
+  englishTitle: z.string().min(2).max(160),
+  skills: z.array(z.string().min(1).max(40)).max(15),
+  salaryText: z.string().max(120).nullable(),
+});
+
+/**
+ * Fast structured job classification, skills/salary extraction, and English title normalization.
+ * Uses existing cached `structured()` pipeline (Gemini <-> Groq fallback, Zod-validated).
+ * Never fabricates salaries, skills, or employers.
+ */
+export async function classifyJobStructured(input: {
+  title: string;
+  companyName: string;
+  description?: string | null;
+  salaryText?: string | null;
+}) {
+  const prompt = [
+    'Classify this job strictly from the provided text. Return JSON only.',
+    'Do NOT invent salaries, skills, or employer names. If salary is not stated, return null.',
+    'Schema: {"category":"tech"|"non-tech"|"general","experienceBucket":"intern"|"fresher"|"experienced"|"unspecified","englishTitle":"string","skills":["string"],"salaryText":"string|null"}',
+    `Company: ${redact(input.companyName)}`,
+    `Title: ${redact(input.title)}`,
+    `SalaryHint: ${input.salaryText ? redact(input.salaryText) : 'none'}`,
+    `Excerpt: ${redact((input.description ?? '').slice(0, 600))}`,
+  ].join('\n');
+  return structured('job_classify', prompt, jobClassificationSchema);
+}
+
+export const urlMatchSchema = z.object({
+  isSameJob: z.boolean(),
+  confidence: z.number().min(0).max(100),
+  reason: z.string().max(200),
+});
+
+/**
+ * Semantic comparison of a candidate direct apply URL discovered by Tavily/Grounding
+ * against a target job. Only evaluates supplied text — never fabricates or modifies URLs.
+ */
+export async function compareJobUrlCandidate(input: {
+  targetCompany: string;
+  targetTitle: string;
+  targetLocation?: string | null;
+  candidateTitle: string;
+  candidateSnippet?: string | null;
+}) {
+  const prompt = [
+    'Determine if the search result describes the exact same employer and job role.',
+    'Return strict JSON only: {"isSameJob":boolean,"confidence":0-100,"reason":"short reason"}.',
+    `Target: ${redact(input.targetCompany)} | ${redact(input.targetTitle)} | ${redact(input.targetLocation ?? '')}`,
+    `Candidate: ${redact(input.candidateTitle)} | ${redact((input.candidateSnippet ?? '').slice(0, 300))}`,
+  ].join('\n');
+  return structured('url_match', prompt, urlMatchSchema);
+}
+
 export const redact = (s: string) =>
   s.replace(/https?:\/\/\S+|\S+@\S+|\+?\d[\d ()-]{7,}\d/gi, '[private]').slice(0, 300);
