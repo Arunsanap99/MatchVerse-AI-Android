@@ -1,3 +1,4 @@
+import { PRIVACY_SAFE_RECOVERY_NOTICE } from '@/lib/authMessages';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { getSupabaseClient } from '@/lib/supabase';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -115,9 +116,7 @@ export default function ForgotPasswordScreen() {
       setOtp(Array(6).fill(''));
       setSentAt(Date.now());
       setNow(Date.now());
-      setInfoMsg(
-        'If an email-based account exists for this address, a recovery email was requested. Check Inbox and Spam/Junk (codes expire in 10 minutes). Google-only accounts should sign in with Google.',
-      );
+      setInfoMsg(PRIVACY_SAFE_RECOVERY_NOTICE);
     } catch {
       setErrorMsg('Unable to request recovery. Check your connection.');
     } finally {

@@ -1,4 +1,11 @@
-import { authMessage, digits, validCode } from '@/lib/authMessages';
+import {
+  authMessage,
+  digits,
+  PRIVACY_SAFE_RESEND_NOTICE,
+  PRIVACY_SAFE_SIGNUP_NOTICE,
+  UNCONFIRMED_SIGNIN_NOTICE,
+  validCode,
+} from '@/lib/authMessages';
 import * as WebBrowser from 'expo-web-browser';
 import { getSupabaseClient } from '@/lib/supabase';
 import { Text, TextInput } from '@/components/mv/Typography';
@@ -79,16 +86,12 @@ export default function AuthScreen() {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [pendingEmail, expired, sentAt]);
-  function issued(isResend = false) {
+  function issued(isResend = false, customNotice?: string) {
     const t = Date.now();
     setSentAt(t);
     setNow(t);
     setOtp('');
-    setInfoMsg(
-      isResend
-        ? 'A new verification email was requested. Check Inbox and Spam/Junk for the latest 6-digit code or link (expires in 10 minutes). If nothing arrives, email delivery may be rate-limited or blocked.'
-        : 'Verification email requested. Check Inbox and Spam/Junk for a 6-digit code or verification link (expires in 10 minutes). If nothing arrives, tap Resend or continue with Google.',
-    );
+    setInfoMsg(customNotice ?? (isResend ? PRIVACY_SAFE_RESEND_NOTICE : PRIVACY_SAFE_SIGNUP_NOTICE));
   }
   async function resend() {
     if (submitting || seconds || !pendingEmail) return;
@@ -246,7 +249,7 @@ export default function AuthScreen() {
           setPendingEmail(trimmedEmail.toLowerCase());
           setPassword('');
           setSentAt(0);
-          setInfoMsg('Enter the latest 6-digit code from your email, or tap "Resend verification email" below to request a new one.');
+          setInfoMsg(UNCONFIRMED_SIGNIN_NOTICE);
         }
         if (res.error) {
           setErrorMsg(res.error);
@@ -265,7 +268,7 @@ export default function AuthScreen() {
           return;
         }
         if (res.needsEmailConfirmation) {
-          issued();
+          issued(false, res.notice);
           setPassword('');
           setPendingEmail(trimmedEmail.toLowerCase());
           setMode('signin');
@@ -369,15 +372,20 @@ export default function AuthScreen() {
               <Pressable
                 disabled={submitting || seconds > 0}
                 onPress={resend}
-                style={{ paddingVertical: 14 }}
+                style={{ paddingVertical: 12 }}
               >
                 <Text style={styles.link}>
                   {seconds ? 'Resend in ' + seconds + 's' : 'Resend verification email'}
                 </Text>
               </Pressable>
-              <Pressable disabled={submitting} onPress={() => switchMode('signin')}>
-                <Text style={styles.link}>Back to sign in</Text>
-              </Pressable>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
+                <Pressable disabled={submitting} onPress={() => switchMode('signin')}>
+                  <Text style={styles.link}>Back to Sign In</Text>
+                </Pressable>
+                <Pressable disabled={submitting} onPress={() => router.push('/forgot-password')}>
+                  <Text style={styles.link}>Forgot Password?</Text>
+                </Pressable>
+              </View>
             </View>
           )}
           {!pendingEmail && (
