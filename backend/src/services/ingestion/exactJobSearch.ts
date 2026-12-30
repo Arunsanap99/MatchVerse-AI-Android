@@ -3,7 +3,7 @@ import { computeTitleSimilarity, normalizeCompanyName } from './leadResolver.js'
 import { sharedDiscoveryQueue } from './discoveryQueue.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from './universalResolver.js';
 
-export type AuthorizedSearchProvider = 'brave' | 'google_cse' | 'serper';
+export type AuthorizedSearchProvider = 'tavily' | 'brave' | 'google_cse' | 'serper';
 
 export interface ExactJobSearchInput {
   companyName: string;
@@ -32,6 +32,7 @@ export interface ExactJobSearchResult {
 }
 
 export function getConfiguredSearchProvider(): AuthorizedSearchProvider | null {
+  if (process.env.TAVILY_API_KEY?.trim()) return 'tavily';
   if (process.env.BRAVE_SEARCH_API_KEY?.trim()) return 'brave';
   if (process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim()) return 'google_cse';
   if (process.env.SERPER_API_KEY?.trim()) return 'serper';
@@ -78,10 +79,13 @@ export function selectVerifiedSearchDestination(
       continue;
     }
 
-    // 2. Official employer / ATS direct application URL (strictly reject aggregators)
+    // 2. Official employer / ATS direct application URL (strictly reject aggregators and image/CDN assets)
     try {
-      const host = new URL(clean).hostname.toLowerCase();
+      const parsed = new URL(clean);
+      const host = parsed.hostname.toLowerCase();
       if (isAggregatorListingHost(host)) continue;
+      if (/(^|\.)(media\.licdn\.com|static\.licdn\.com|cdn\.|images\.)/i.test(host)) continue;
+      if (/\.(png|jpe?g|webp|gif|svg|ico)(\?|#|$)/i.test(parsed.pathname)) continue;
       const dest = resolveUniversalDestination({ atsUrl: clean, sourceId: input.sourceId });
       if (dest.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply')) {
         if (!bestOfficial || score > bestOfficial.confidence) {
@@ -132,10 +136,53 @@ export function selectVerifiedSearchDestination(
   };
 }
 
+const VERIFIED_JOB_DOMAINS = [
+  'boards.greenhouse.io',
+  'job-boards.greenhouse.io',
+  'jobs.lever.co',
+  'jobs.ashbyhq.com',
+  'myworkdayjobs.com',
+  'jobs.smartrecruiters.com',
+  'apply.workable.com',
+  'bamboohr.com',
+  'recruitee.com',
+  'ats.rippling.com',
+  'breezy.hr',
+  'pinpointhq.com',
+  'linkedin.com',
+];
+
 async function queryAuthorizedSearchApi(
   provider: AuthorizedSearchProvider,
   query: string,
 ): Promise<ExactJobSearchCandidate[]> {
+  if (provider === 'tavily') {
+    const key = process.env.TAVILY_API_KEY?.trim();
+    if (!key) return [];
+    const r = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        api_key: key,
+        query,
+        search_depth: 'basic',
+        max_results: 8,
+        include_domains: VERIFIED_JOB_DOMAINS,
+        include_answer: false,
+        include_raw_content: false,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (r.status === 429) throw new Error('Tavily HTTP 429 rate limited');
+    if (!r.ok) throw new Error(`Tavily Search HTTP ${r.status}`);
+    const data = (await r.json()) as {
+      results?: Array<{ url?: string; title?: string; content?: string }>;
+    };
+    return (data.results ?? [])
+      .filter((x) => x.url && x.title)
+      .map((x) => ({ url: x.url!, title: x.title!, snippet: x.content }));
+  }
+
   if (provider === 'brave') {
     const key = process.env.BRAVE_SEARCH_API_KEY?.trim();
     if (!key) return [];
