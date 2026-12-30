@@ -81,15 +81,15 @@ function mapJobCard(row: Record<string, unknown>) {
 
 let overviewCache: { value: Record<string, unknown>; expiresAt: number } | null = null;
 let overviewInflight: Promise<Record<string, unknown>> | null = null;
-const OVERVIEW_TTL_MS = 30_000;
+const OVERVIEW_TTL_MS = 120_000;
 
 const suggestionsCache = new Map<string, { value: string[]; expiresAt: number }>();
-const SUGGESTIONS_TTL_MS = 20_000;
+const SUGGESTIONS_TTL_MS = 120_000;
 const SUGGESTIONS_MAX_ENTRIES = 100;
 
 const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
-const JOBS_LIST_TTL_MS = 15_000;
-const JOBS_LIST_MAX_ENTRIES = 60;
+const JOBS_LIST_TTL_MS = 60_000;
+const JOBS_LIST_MAX_ENTRIES = 120;
 const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
 
 const UUID_SCHEMA = z.string().uuid();
