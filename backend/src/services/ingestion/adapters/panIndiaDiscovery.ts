@@ -150,28 +150,31 @@ export function getPanIndiaDiscoveryStatus() {
   };
 }
 
+const BAD_SLUG_RE = /^(?:[a-z]{2}-[a-z]{2}|jobs|careers|en|fr|de|es|pt|apply|about|search)$/i;
+
 export function detectAtsBoardFromUrl(url: string): { type: string; slug: string; name: string } | null {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
     const parts = u.pathname.split('/').filter(Boolean);
-    if ((host === 'job-boards.greenhouse.io' || host === 'boards.greenhouse.io') && parts[0]) {
+    const validSlug = (s?: string) => Boolean(s && /^[a-z0-9][a-z0-9_-]{1,60}$/i.test(s) && !BAD_SLUG_RE.test(s));
+    if ((host === 'job-boards.greenhouse.io' || host === 'boards.greenhouse.io') && validSlug(parts[0])) {
       return { type: 'greenhouse', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
-    if (host === 'jobs.lever.co' && parts[0]) {
+    if (host === 'jobs.lever.co' && validSlug(parts[0])) {
       return { type: 'lever', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
-    if (host === 'jobs.ashbyhq.com' && parts[0]) {
+    if (host === 'jobs.ashbyhq.com' && validSlug(parts[0])) {
       return { type: 'ashby', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
-    if (host === 'jobs.smartrecruiters.com' && parts[0]) {
+    if (host === 'jobs.smartrecruiters.com' && validSlug(parts[0])) {
       return { type: 'smartrecruiters', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
-    if (host === 'ats.rippling.com' && parts[0]) {
+    if (host === 'ats.rippling.com' && validSlug(parts[0])) {
       return { type: 'rippling', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
     const subMatch = host.match(/^([a-z0-9-]+)\.(recruitee\.com|breezy\.hr|pinpointhq\.com)$/i);
-    if (subMatch) {
+    if (subMatch && validSlug(subMatch[1])) {
       const slug = subMatch[1];
       const type = subMatch[2].startsWith('recruitee') ? 'recruitee' : subMatch[2].startsWith('breezy') ? 'breezy' : 'pinpoint';
       return { type, slug, name: slug.replace(/[-_]+/g, ' ') };
