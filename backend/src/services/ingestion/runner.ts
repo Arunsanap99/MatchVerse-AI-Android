@@ -36,6 +36,7 @@ import {
   fetchWorkingNomads,
 } from './adapters/zeroKey.js';
 import { fetchDevsUnite } from './adapters/devsunite.js';
+import { fetchLinkedInPublicJobs } from './adapters/linkedinPublicSearch.js';
 import {
   EXPANDED_NEW_ATS_BOARDS,
   EXPANDED_NEW_ATS_IDS,
@@ -97,6 +98,7 @@ const ZERO_KEY_FETCHERS: Record<string, () => Promise<RawJobCandidate[]>> = {
   jobspresso: fetchJobspresso,
   nodesk: fetchNoDesk,
   devsunite: fetchDevsUnite,
+  linkedin_public_search: async () => (await fetchLinkedInPublicJobs()).jobs,
   cryptojobslist: fetchCryptoJobsList,
   jobtech_sweden: fetchJobTechSweden,
 };
