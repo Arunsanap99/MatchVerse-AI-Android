@@ -4,6 +4,7 @@ import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { emitScanLog } from './logStream.js';
 import { queue, state as getScanControlState } from './control.js';
 import { expireDueFirestoreJobs, shouldUseFirestoreForCatalog } from '../catalog/catalogProvider.js';
+import { retryDurableDiscoveryQueue } from './discoveryQueueRecovery.js';
 import {
   getHireDoorConfig,
   startHireDoorScan,
@@ -92,14 +93,21 @@ export function getExpiryWorkerStatus() {
   return { ...expiryState, active: Boolean(expiryTimer) };
 }
 
+let expiryTicks = 0;
+
 export async function runExpiryWorkerTick(): Promise<{ expired: number; skipped: boolean; error: string | null }> {
   if (expiryRunning) return { expired: 0, skipped: true, error: null };
   expiryRunning = true;
   expiryState.running = true;
+  expiryTicks++;
   try {
     let expired = await runExpirySweep();
     if (shouldUseFirestoreForCatalog()) {
       expired += await expireDueFirestoreJobs().catch(() => 0);
+    }
+    // Every 3rd tick (~15 min), drain a small quota-safe batch of due unresolved jobs from Firestore discovery_queue
+    if (expiryTicks % 3 === 0 && shouldUseFirestoreForCatalog()) {
+      await retryDurableDiscoveryQueue({ limit: 6 }).catch(() => {});
     }
     expiryState.lastRunAt = new Date().toISOString();
     expiryState.lastExpiredCount = expired;

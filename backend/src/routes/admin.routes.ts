@@ -58,6 +58,10 @@ import { verifyCatalogParity, verifyFirestoreSampleDocuments } from '../services
 import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
 import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
 import { sharedDiscoveryQueue } from '../services/ingestion/discoveryQueue.js';
+import {
+  getDurableDiscoveryQueueStatus,
+  retryDurableDiscoveryQueue,
+} from '../services/ingestion/discoveryQueueRecovery.js';
 import { verifier as jobVerifier, revalidatePublishedJobs } from '../services/ingestion/urlVerifier.js';
 
 const updateSourceSchema = z.object({
@@ -778,6 +782,27 @@ export function createAdminRouter(verifier?: TokenVerifier) {
 
   router.post('/hiredoor/stop', (_req, res) => {
     res.json({ state: stopHireDoorScan() });
+  });
+
+  router.get('/discovery-queue/status', async (_req, res) => {
+    try {
+      res.json(await getDurableDiscoveryQueueStatus());
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to read discovery queue status.' });
+    }
+  });
+
+  router.post('/discovery-queue/recover', async (req, res) => {
+    const sourceId = typeof req.body?.sourceId === 'string' ? req.body.sourceId.trim() : undefined;
+    const limit = Math.min(30, Math.max(1, Number.parseInt(String(req.body?.limit ?? '10'), 10) || 10));
+    const force = Boolean(req.body?.force);
+    try {
+      const summary = await retryDurableDiscoveryQueue({ sourceId: sourceId || undefined, limit, force });
+      if (summary.inserted > 0 || summary.updated > 0) clearPublicJobsCache();
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Discovery queue recovery failed.' });
+    }
   });
 
   router.post('/hiredoor/resume', async (_req, res) => {
