@@ -343,9 +343,34 @@ export async function fetchRawFromSource(
       }
     }
 
+    // On Render Free Tier, rotate large ATS registries (e.g. 390 Greenhouse boards) in resumable
+    // batches with a persistent Firestore checkpoint so RSS stays well under 512MB.
+    let activeTargets = validTargets;
+    let partialBatch = false;
+    const isRender = Boolean(process.env.RENDER_GIT_COMMIT || process.env.RENDER);
+    const maxBoardsPerRun = Number.parseInt(process.env.ATS_MAX_BOARDS_PER_RUN ?? '', 10) || (isRender ? 25 : 0);
+    if (maxBoardsPerRun > 0 && validTargets.length > maxBoardsPerRun) {
+      const cpDoc = await getFirestoreDoc<{ cursor?: number }>('sync_checkpoints', `ats_${sourceId}`).catch(() => null);
+      const start =
+        typeof cpDoc?.data?.cursor === 'number' && cpDoc.data.cursor >= 0 && cpDoc.data.cursor < validTargets.length
+          ? cpDoc.data.cursor
+          : 0;
+      activeTargets = validTargets.slice(start, start + maxBoardsPerRun);
+      const nextCursor = start + activeTargets.length >= validTargets.length ? 0 : start + activeTargets.length;
+      partialBatch = true;
+      await setFirestoreDoc('sync_checkpoints', `ats_${sourceId}`, {
+        sourceId,
+        cursor: nextCursor,
+        totalBoards: validTargets.length,
+        batchSize: activeTargets.length,
+        lastRunAt: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
     // Adaptive parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
     const envConcurrency = Number.parseInt(process.env.ATS_BOARD_CONCURRENCY ?? '', 10);
-    const defaultConcurrency = process.env.RENDER_GIT_COMMIT ? 6 : 10;
+    const defaultConcurrency = isRender ? 3 : 10;
     const baseConcurrency =
       sourceId === 'jazzhr' || sourceId === 'workday'
         ? 1
@@ -356,10 +381,10 @@ export async function fetchRawFromSource(
     const pressureHigh = qSnap.readPct >= 80 || qSnap.writePct >= 80;
     const BOARD_CONCURRENCY = pressureHigh ? Math.max(1, Math.floor(baseConcurrency / 2)) : baseConcurrency;
     const BATCH_GAP_MS = sourceId === 'workday' ? 500 : pressureHigh ? 250 : 40;
-    let scanComplete = true;
-    for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
+    let scanComplete = !partialBatch;
+    for (let i = 0; i < activeTargets.length; i += BOARD_CONCURRENCY) {
       if (i) await new Promise((resolve) => setTimeout(resolve, BATCH_GAP_MS));
-      const batch = validTargets.slice(i, i + BOARD_CONCURRENCY);
+      const batch = activeTargets.slice(i, i + BOARD_CONCURRENCY);
       await Promise.all(
         batch.map(async ({ identifier, companyName }) => {
           try {
