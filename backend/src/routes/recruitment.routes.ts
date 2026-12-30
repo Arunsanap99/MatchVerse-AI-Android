@@ -467,7 +467,7 @@ function mergeHybridJobItems(
     if (shouldUseHybridCatalog()) {
       const sbWithTimeout = Promise.race([
         runQuery(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 3_500)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 6_000)),
       ]);
       const isDefaultHomeFeed =
         page === 1 &&
@@ -526,7 +526,7 @@ function mergeHybridJobItems(
         return discoveryPoolInflight;
       };
 
-      const runHybrid = async (): Promise<Record<string, unknown>> => {
+      const runHybrid = async (): Promise<{ payload: Record<string, unknown>; cacheable: boolean }> => {
         const discoveryWithTimeout = Promise.race([
           fetchDiscoveryPool(),
           new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 1_500)),
@@ -586,30 +586,41 @@ function mergeHybridJobItems(
         const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
         const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
         const total = Math.max(fbTotal, sbTotal, merged.length);
+        // Never cache empty/degraded responses caused by upstream timeouts or errors.
+        const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
         return {
-          items: merged,
-          total,
-          page,
-          limit,
-          nextCursor: merged.length >= limit ? String(page + 1) : null,
+          payload: {
+            items: merged,
+            total,
+            page,
+            limit,
+            nextCursor: merged.length >= limit ? String(page + 1) : null,
+          },
+          cacheable: !anyFailed && merged.length > 0,
         };
       };
 
       if (canCache) {
         let inflight = jobsListInflight.get(cacheKey);
         if (!inflight) {
-          inflight = runHybrid().finally(() => jobsListInflight.delete(cacheKey));
+          inflight = runHybrid()
+            .then((r) => {
+              if (r.cacheable) {
+                if (jobsListCache.size >= JOBS_LIST_MAX_ENTRIES) {
+                  const oldest = jobsListCache.keys().next().value;
+                  if (oldest) jobsListCache.delete(oldest);
+                }
+                jobsListCache.set(cacheKey, { value: r.payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
+              }
+              return r.payload;
+            })
+            .finally(() => jobsListInflight.delete(cacheKey));
           jobsListInflight.set(cacheKey, inflight);
         }
         payload = await inflight;
-        if (jobsListCache.size >= JOBS_LIST_MAX_ENTRIES) {
-          const oldest = jobsListCache.keys().next().value;
-          if (oldest) jobsListCache.delete(oldest);
-        }
-        jobsListCache.set(cacheKey, { value: payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
         res.setHeader('X-Cache', 'MISS');
       } else {
-        payload = await runHybrid();
+        payload = (await runHybrid()).payload;
       }
       res.setHeader('X-Catalog-Provider', 'hybrid');
       res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
