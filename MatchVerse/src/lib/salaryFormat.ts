@@ -205,14 +205,21 @@ function parseSalaryComponents(
   // Strip trailing parenthetical qualifiers like "(Expected)" / "(Estimated)" when parsing amounts
   working = working.replace(/\s*\((?:expected|estimated|approx\.?|ote|base)\)\s*$/i, '').trim();
 
-  // Indian LPA format (e.g. "10-15 LPA", "₹15-30 LPA (Expected)", "12 lakhs per annum")
+  // Indian LPA / shorthand Lakh format (e.g. "10-15 LPA", "₹15-30 LPA (Expected)", "₹15L - ₹30L", "12 lakhs per annum")
   const lpaMatch =
-    /^(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)(?:\s*(?:-|–|—|to)\s*(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?))?\s*(?:LPA|lakhs?\s+per\s+annum|lakhs?\/(?:yr|year))$/i.exec(
+    /^(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)\s*(?:L|Lac|Lacs|Lakh|Lakhs)?(?:\s*(?:-|–|—|to)\s*(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)\s*(?:L|Lac|Lacs|Lakh|Lakhs)?)?\s*(?:LPA|lakhs?\s+per\s+annum|lakhs?\/(?:yr|year))$/i.exec(
       working,
     );
-  if (lpaMatch) {
-    const low = parseAmount(lpaMatch[1]);
-    const high = lpaMatch[2] ? parseAmount(lpaMatch[2]) : null;
+  const shorthandLakhMatch =
+    !lpaMatch
+      ? /^(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)\s*(?:L|Lac|Lacs|Lakh|Lakhs)(?:\s*(?:-|–|—|to)\s*(?:(?:INR|Rs\.?|₹)\s*)?(\d+(?:\.\d+)?)\s*(?:L|Lac|Lacs|Lakh|Lakhs)?)?$/i.exec(
+          working,
+        )
+      : null;
+  const activeLakhMatch = lpaMatch ?? shorthandLakhMatch;
+  if (activeLakhMatch) {
+    const low = parseAmount(activeLakhMatch[1]);
+    const high = activeLakhMatch[2] ? parseAmount(activeLakhMatch[2]) : null;
     if (!low) return null;
     return {
       labelPrefix,

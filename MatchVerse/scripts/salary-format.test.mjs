@@ -97,4 +97,14 @@ test('expands K/M suffixes and trailing (Expected) qualifiers cleanly', () => {
   assert.ok(lpa);
   assert.equal(lpa.isConverted, false);
   assert.equal(lpa.display, '₹15,00,000 – ₹30,00,000 / year');
+
+  const shortLakh = localizeSalary('₹15L - ₹30L', SAMPLE_FX, { location: 'Bengaluru' });
+  assert.ok(shortLakh);
+  assert.equal(shortLakh.isConverted, false);
+  assert.equal(shortLakh.display, '₹15,00,000 – ₹30,00,000 / year');
+
+  const lacRange = localizeSalary('₹10 Lac - ₹18 Lac', SAMPLE_FX, { location: 'Pune' });
+  assert.ok(lacRange);
+  assert.equal(lacRange.isConverted, false);
+  assert.equal(lacRange.display, '₹10,00,000 – ₹18,00,000 / year');
 });

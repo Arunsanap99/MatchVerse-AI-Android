@@ -121,13 +121,16 @@ export function formatRelativeDate(iso: string | null): string {
   if (!iso) return 'Recently';
   const diffMs = Date.now() - Date.parse(iso);
   if (Number.isNaN(diffMs) || diffMs < 0) return 'Recently';
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 5) return 'Just now';
   const hrs = Math.floor(diffMs / 3_600_000);
-  if (hrs < 1) return 'Just now';
-  if (hrs < 24) return `${hrs}h ago`;
+  if (hrs < 1) return `${mins} min ago`;
+  if (hrs === 1) return '1 hour ago';
+  if (hrs < 24) return `${hrs} hours ago`;
   const days = Math.floor(hrs / 24);
   if (days === 1) return '1 day ago';
   if (days < 30) return `${days} days ago`;
-  return new Date(iso).toLocaleDateString();
+  return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
 
 export async function fetchPublishedJobs(params?: {
