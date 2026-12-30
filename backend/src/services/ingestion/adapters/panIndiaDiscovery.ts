@@ -11,43 +11,43 @@ export interface IndiaRegion {
   hubs: string[];
 }
 
-/** Complete coverage: all 28 Indian States + 8 Union Territories (36 regions), including smaller hubs & districts. */
+/** Complete coverage: all 28 Indian States + 8 Union Territories (36 regions), expanding across metros, districts, towns, industrial areas, and IT parks. */
 export const INDIA_STATES_AND_UTS: IndiaRegion[] = [
-  { code: 'MH', name: 'Maharashtra', kind: 'state', hubs: ['Pune', 'Mumbai', 'Nashik', 'Jalgaon', 'Aurangabad', 'Nagpur', 'Thane'] },
-  { code: 'KA', name: 'Karnataka', kind: 'state', hubs: ['Bengaluru', 'Mysuru', 'Mangaluru', 'Hubballi', 'Belagavi'] },
-  { code: 'TS', name: 'Telangana', kind: 'state', hubs: ['Hyderabad', 'Warangal', 'Nizamabad'] },
-  { code: 'TN', name: 'Tamil Nadu', kind: 'state', hubs: ['Chennai', 'Coimbatore', 'Madurai', 'Tiruchirappalli', 'Salem'] },
-  { code: 'DL', name: 'Delhi', kind: 'ut', hubs: ['New Delhi', 'Delhi NCR'] },
-  { code: 'GJ', name: 'Gujarat', kind: 'state', hubs: ['Ahmedabad', 'Surat', 'Vadodara', 'Rajkot', 'Gandhinagar'] },
-  { code: 'RJ', name: 'Rajasthan', kind: 'state', hubs: ['Jaipur', 'Udaipur', 'Jodhpur', 'Kota'] },
-  { code: 'UP', name: 'Uttar Pradesh', kind: 'state', hubs: ['Noida', 'Lucknow', 'Kanpur', 'Varanasi', 'Agra', 'Prayagraj'] },
-  { code: 'HR', name: 'Haryana', kind: 'state', hubs: ['Gurugram', 'Faridabad', 'Panipat', 'Karnal', 'Hisar'] },
-  { code: 'WB', name: 'West Bengal', kind: 'state', hubs: ['Kolkata', 'Siliguri', 'Durgapur', 'Asansol'] },
-  { code: 'KL', name: 'Kerala', kind: 'state', hubs: ['Kochi', 'Thiruvananthapuram', 'Kozhikode', 'Thrissur'] },
-  { code: 'MP', name: 'Madhya Pradesh', kind: 'state', hubs: ['Indore', 'Bhopal', 'Gwalior', 'Jabalpur'] },
-  { code: 'AP', name: 'Andhra Pradesh', kind: 'state', hubs: ['Visakhapatnam', 'Vijayawada', 'Tirupati', 'Guntur'] },
-  { code: 'PB', name: 'Punjab', kind: 'state', hubs: ['Mohali', 'Ludhiana', 'Amritsar', 'Jalandhar'] },
-  { code: 'OD', name: 'Odisha', kind: 'state', hubs: ['Bhubaneswar', 'Cuttack', 'Rourkela'] },
-  { code: 'BR', name: 'Bihar', kind: 'state', hubs: ['Patna', 'Gaya', 'Bhagalpur', 'Muzaffarpur'] },
-  { code: 'CG', name: 'Chhattisgarh', kind: 'state', hubs: ['Raipur', 'Bhilai', 'Bilaspur'] },
-  { code: 'JH', name: 'Jharkhand', kind: 'state', hubs: ['Ranchi', 'Jamshedpur', 'Dhanbad', 'Bokaro'] },
-  { code: 'AS', name: 'Assam', kind: 'state', hubs: ['Guwahati', 'Silchar', 'Dibrugarh', 'Jorhat'] },
-  { code: 'UK', name: 'Uttarakhand', kind: 'state', hubs: ['Dehradun', 'Haridwar', 'Roorkee', 'Haldwani'] },
-  { code: 'GA', name: 'Goa', kind: 'state', hubs: ['Panaji', 'Margao', 'Vasco da Gama'] },
-  { code: 'HP', name: 'Himachal Pradesh', kind: 'state', hubs: ['Shimla', 'Dharamshala', 'Solan', 'Baddi'] },
-  { code: 'AR', name: 'Arunachal Pradesh', kind: 'state', hubs: ['Itanagar', 'Naharlagun'] },
-  { code: 'MN', name: 'Manipur', kind: 'state', hubs: ['Imphal'] },
-  { code: 'ML', name: 'Meghalaya', kind: 'state', hubs: ['Shillong'] },
-  { code: 'MZ', name: 'Mizoram', kind: 'state', hubs: ['Aizawl'] },
-  { code: 'NL', name: 'Nagaland', kind: 'state', hubs: ['Kohima', 'Dimapur'] },
-  { code: 'SK', name: 'Sikkim', kind: 'state', hubs: ['Gangtok'] },
-  { code: 'TR', name: 'Tripura', kind: 'state', hubs: ['Agartala'] },
-  { code: 'CH', name: 'Chandigarh', kind: 'ut', hubs: ['Chandigarh'] },
-  { code: 'JK', name: 'Jammu and Kashmir', kind: 'ut', hubs: ['Srinagar', 'Jammu'] },
-  { code: 'PY', name: 'Puducherry', kind: 'ut', hubs: ['Puducherry'] },
+  { code: 'MH', name: 'Maharashtra', kind: 'state', hubs: ['Pune', 'Mumbai', 'Nashik', 'Thane', 'Nagpur', 'Aurangabad', 'Jalgaon', 'Navi Mumbai', 'Kolhapur', 'Solapur', 'Amravati', 'Nanded', 'Sangli', 'Satara', 'Ahmednagar', 'Latur', 'Hinjawadi', 'MIDC Chakan'] },
+  { code: 'KA', name: 'Karnataka', kind: 'state', hubs: ['Bengaluru', 'Mysuru', 'Mangaluru', 'Hubballi', 'Belagavi', 'Kalaburagi', 'Davanagere', 'Ballari', 'Shivamogga', 'Tumakuru', 'Udupi', 'Manipal', 'Electronic City', 'Whitefield'] },
+  { code: 'TS', name: 'Telangana', kind: 'state', hubs: ['Hyderabad', 'Warangal', 'Nizamabad', 'Karimnagar', 'Khammam', 'Secunderabad', 'HITEC City', 'Gachibowli', 'Mahbubnagar'] },
+  { code: 'TN', name: 'Tamil Nadu', kind: 'state', hubs: ['Chennai', 'Coimbatore', 'Madurai', 'Tiruchirappalli', 'Salem', 'Tirunelveli', 'Erode', 'Vellore', 'Hosur', 'Thoothukudi', 'Thanjavur', 'Kanchipuram', 'OMR IT Corridor'] },
+  { code: 'DL', name: 'Delhi', kind: 'ut', hubs: ['New Delhi', 'Delhi NCR', 'South Delhi', 'Dwarka', 'Okhla Industrial Area', 'Connaught Place', 'Saket'] },
+  { code: 'GJ', name: 'Gujarat', kind: 'state', hubs: ['Ahmedabad', 'Surat', 'Vadodara', 'Rajkot', 'Gandhinagar', 'GIFT City', 'Bhavnagar', 'Jamnagar', 'Junagadh', 'Anand', 'Bharuch', 'Vapi', 'Mehsana'] },
+  { code: 'RJ', name: 'Rajasthan', kind: 'state', hubs: ['Jaipur', 'Udaipur', 'Jodhpur', 'Kota', 'Ajmer', 'Bikaner', 'Alwar', 'Bhilwara', 'Bhiwadi', 'Sikar'] },
+  { code: 'UP', name: 'Uttar Pradesh', kind: 'state', hubs: ['Noida', 'Greater Noida', 'Lucknow', 'Kanpur', 'Varanasi', 'Agra', 'Prayagraj', 'Ghaziabad', 'Meerut', 'Bareilly', 'Aligarh', 'Gorakhpur', 'Moradabad', 'Jhansi'] },
+  { code: 'HR', name: 'Haryana', kind: 'state', hubs: ['Gurugram', 'Faridabad', 'Panipat', 'Karnal', 'Hisar', 'Rohtak', 'Ambala', 'Sonipat', 'Manesar', 'Cyber City'] },
+  { code: 'WB', name: 'West Bengal', kind: 'state', hubs: ['Kolkata', 'Salt Lake Sector V', 'New Town', 'Siliguri', 'Durgapur', 'Asansol', 'Howrah', 'Kharagpur', 'Haldia'] },
+  { code: 'KL', name: 'Kerala', kind: 'state', hubs: ['Kochi', 'Infopark Kochi', 'Thiruvananthapuram', 'Technopark', 'Kozhikode', 'Thrissur', 'Kollam', 'Kannur', 'Kottayam', 'Palakkad'] },
+  { code: 'MP', name: 'Madhya Pradesh', kind: 'state', hubs: ['Indore', 'Bhopal', 'Gwalior', 'Jabalpur', 'Ujjain', 'Sagar', 'Dewas', 'Satna', 'Rewa', 'Pithampur'] },
+  { code: 'AP', name: 'Andhra Pradesh', kind: 'state', hubs: ['Visakhapatnam', 'Vijayawada', 'Amaravati', 'Tirupati', 'Guntur', 'Nellore', 'Kurnool', 'Kakinada', 'Rajahmundry', 'Anantapur', 'Sri City'] },
+  { code: 'PB', name: 'Punjab', kind: 'state', hubs: ['Mohali', 'Ludhiana', 'Amritsar', 'Jalandhar', 'Patiala', 'Bathinda', 'Zirakpur', 'Pathankot'] },
+  { code: 'OD', name: 'Odisha', kind: 'state', hubs: ['Bhubaneswar', 'Cuttack', 'Rourkela', 'Sambalpur', 'Berhampur', 'Balasore', 'Puri', 'Infocity'] },
+  { code: 'BR', name: 'Bihar', kind: 'state', hubs: ['Patna', 'Gaya', 'Bhagalpur', 'Muzaffarpur', 'Darbhanga', 'Purnia', 'Begusarai', 'Bihar Sharif'] },
+  { code: 'CG', name: 'Chhattisgarh', kind: 'state', hubs: ['Raipur', 'Nava Raipur', 'Bhilai', 'Bilaspur', 'Korba', 'Durg', 'Raigarh'] },
+  { code: 'JH', name: 'Jharkhand', kind: 'state', hubs: ['Ranchi', 'Jamshedpur', 'Dhanbad', 'Bokaro', 'Deoghar', 'Hazaribagh'] },
+  { code: 'AS', name: 'Assam', kind: 'state', hubs: ['Guwahati', 'Silchar', 'Dibrugarh', 'Jorhat', 'Tezpur', 'Nagaon'] },
+  { code: 'UK', name: 'Uttarakhand', kind: 'state', hubs: ['Dehradun', 'Haridwar', 'Roorkee', 'Haldwani', 'Rudrapur', 'Rishikesh', 'Kashipur'] },
+  { code: 'GA', name: 'Goa', kind: 'state', hubs: ['Panaji', 'Margao', 'Vasco da Gama', 'Mapusa', 'Verna Industrial Estate'] },
+  { code: 'HP', name: 'Himachal Pradesh', kind: 'state', hubs: ['Shimla', 'Dharamshala', 'Solan', 'Baddi', 'Kangra', 'Mandi', 'Kullu'] },
+  { code: 'AR', name: 'Arunachal Pradesh', kind: 'state', hubs: ['Itanagar', 'Naharlagun', 'Pasighat', 'Tawang'] },
+  { code: 'MN', name: 'Manipur', kind: 'state', hubs: ['Imphal', 'Thoubal', 'Bishnupur'] },
+  { code: 'ML', name: 'Meghalaya', kind: 'state', hubs: ['Shillong', 'Tura', 'Jowai'] },
+  { code: 'MZ', name: 'Mizoram', kind: 'state', hubs: ['Aizawl', 'Lunglei'] },
+  { code: 'NL', name: 'Nagaland', kind: 'state', hubs: ['Kohima', 'Dimapur', 'Mokokchung'] },
+  { code: 'SK', name: 'Sikkim', kind: 'state', hubs: ['Gangtok', 'Namchi', 'Gyalshing'] },
+  { code: 'TR', name: 'Tripura', kind: 'state', hubs: ['Agartala', 'Udaipur', 'Dharmanagar'] },
+  { code: 'CH', name: 'Chandigarh', kind: 'ut', hubs: ['Chandigarh', 'IT Park Chandigarh'] },
+  { code: 'JK', name: 'Jammu and Kashmir', kind: 'ut', hubs: ['Srinagar', 'Jammu', 'Anantnag', 'Baramulla'] },
+  { code: 'PY', name: 'Puducherry', kind: 'ut', hubs: ['Puducherry', 'Karaikal'] },
   { code: 'AN', name: 'Andaman and Nicobar Islands', kind: 'ut', hubs: ['Port Blair'] },
-  { code: 'DN', name: 'Dadra and Nagar Haveli and Daman and Diu', kind: 'ut', hubs: ['Silvassa', 'Daman'] },
-  { code: 'LA', name: 'Ladakh', kind: 'ut', hubs: ['Leh'] },
+  { code: 'DN', name: 'Dadra and Nagar Haveli and Daman and Diu', kind: 'ut', hubs: ['Silvassa', 'Daman', 'Diu'] },
+  { code: 'LA', name: 'Ladakh', kind: 'ut', hubs: ['Leh', 'Kargil'] },
   { code: 'LD', name: 'Lakshadweep', kind: 'ut', hubs: ['Kavaratti'] },
 ];
 
@@ -89,6 +89,7 @@ interface PanIndiaState {
     tavily: { calls: number; hits: number };
     exa: { calls: number; hits: number };
   };
+  stateStats: Record<string, { scans: number; discovered: number }>;
   lastRunAt: string | null;
   lastRegion: string | null;
   lastCategory: string | null;
@@ -107,6 +108,7 @@ const state: PanIndiaState = {
     tavily: { calls: 0, hits: 0 },
     exa: { calls: 0, hits: 0 },
   },
+  stateStats: {},
   lastRunAt: null,
   lastRegion: null,
   lastCategory: null,
@@ -129,6 +131,9 @@ async function loadCheckpointOnce(): Promise<void> {
           exa: doc.data.providerStats.exa ?? state.providerStats.exa,
         };
       }
+      if (doc.data.stateStats && typeof doc.data.stateStats === 'object') {
+        state.stateStats = doc.data.stateStats;
+      }
       if (typeof doc.data.totalRuns === 'number') state.totalRuns = doc.data.totalRuns;
       if (typeof doc.data.totalDiscovered === 'number') state.totalDiscovered = doc.data.totalDiscovered;
       if (typeof doc.data.totalAtsBoardsRegistered === 'number') state.totalAtsBoardsRegistered = doc.data.totalAtsBoardsRegistered;
@@ -150,6 +155,7 @@ async function saveCheckpoint(): Promise<void> {
     totalDiscovered: state.totalDiscovered,
     totalAtsBoardsRegistered: state.totalAtsBoardsRegistered,
     providerStats: state.providerStats,
+    stateStats: state.stateStats,
     lastRunAt: state.lastRunAt,
     lastRegion: state.lastRegion,
     lastCategory: state.lastCategory,
@@ -164,6 +170,7 @@ export function getPanIndiaDiscoveryStatus() {
     statesCount: INDIA_STATES_AND_UTS.filter((r) => r.kind === 'state').length,
     unionTerritoriesCount: INDIA_STATES_AND_UTS.filter((r) => r.kind === 'ut').length,
     totalRegions: INDIA_STATES_AND_UTS.length,
+    totalHubs: INDIA_STATES_AND_UTS.reduce((sum, r) => sum + r.hubs.length, 0),
     categoriesCount: PAN_INDIA_CATEGORIES.length,
     providersConfigured: getConfiguredSearchProviders().filter((p) => p === 'tavily' || p === 'exa'),
   };
@@ -465,6 +472,7 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
 
     out.regionsScanned.push(`${cityLabel}, ${region.name}`);
     if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);
+    const regionStartJobs = out.jobs.length;
 
     // Pass 1: Official ATS boards ONLY (prevents LinkedIn directory pages crowding out ATS hits)
     let atsHits = 0;
@@ -502,6 +510,12 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         }
       }
     }
+    // Record persistent per-state coverage metrics
+    const prev = state.stateStats[region.code] ?? { scans: 0, discovered: 0 };
+    state.stateStats[region.code] = {
+      scans: prev.scans + 1,
+      discovered: prev.discovered + (out.jobs.length - regionStartJobs),
+    };
   }
 
   state.totalRuns += 1;
