@@ -1,4 +1,4 @@
-import { setFirestoreDoc } from '../../../lib/firestore.js';
+import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../directApply.js';
 import { getConfiguredSearchProviders } from '../exactJobSearch.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from '../universalResolver.js';
@@ -11,58 +11,57 @@ export interface IndiaRegion {
   hubs: string[];
 }
 
-/** Complete coverage: all 28 Indian States + 8 Union Territories (36 regions). */
+/** Complete coverage: all 28 Indian States + 8 Union Territories (36 regions), including smaller hubs & districts. */
 export const INDIA_STATES_AND_UTS: IndiaRegion[] = [
-  // 28 States
-  { code: 'AP', name: 'Andhra Pradesh', kind: 'state', hubs: ['Visakhapatnam', 'Vijayawada', 'Tirupati', 'Guntur'] },
-  { code: 'AR', name: 'Arunachal Pradesh', kind: 'state', hubs: ['Itanagar', 'Naharlagun'] },
-  { code: 'AS', name: 'Assam', kind: 'state', hubs: ['Guwahati', 'Silchar', 'Dibrugarh', 'Jorhat'] },
-  { code: 'BR', name: 'Bihar', kind: 'state', hubs: ['Patna', 'Gaya', 'Bhagalpur', 'Muzaffarpur'] },
-  { code: 'CG', name: 'Chhattisgarh', kind: 'state', hubs: ['Raipur', 'Bhilai', 'Bilaspur'] },
-  { code: 'GA', name: 'Goa', kind: 'state', hubs: ['Panaji', 'Margao', 'Vasco da Gama'] },
-  { code: 'GJ', name: 'Gujarat', kind: 'state', hubs: ['Ahmedabad', 'Surat', 'Vadodara', 'Rajkot', 'Gandhinagar'] },
-  { code: 'HR', name: 'Haryana', kind: 'state', hubs: ['Gurugram', 'Faridabad', 'Panipat', 'Karnal', 'Hisar'] },
-  { code: 'HP', name: 'Himachal Pradesh', kind: 'state', hubs: ['Shimla', 'Dharamshala', 'Solan', 'Baddi'] },
-  { code: 'JH', name: 'Jharkhand', kind: 'state', hubs: ['Ranchi', 'Jamshedpur', 'Dhanbad', 'Bokaro'] },
+  { code: 'MH', name: 'Maharashtra', kind: 'state', hubs: ['Pune', 'Mumbai', 'Nashik', 'Jalgaon', 'Aurangabad', 'Nagpur', 'Thane'] },
   { code: 'KA', name: 'Karnataka', kind: 'state', hubs: ['Bengaluru', 'Mysuru', 'Mangaluru', 'Hubballi', 'Belagavi'] },
+  { code: 'TS', name: 'Telangana', kind: 'state', hubs: ['Hyderabad', 'Warangal', 'Nizamabad'] },
+  { code: 'TN', name: 'Tamil Nadu', kind: 'state', hubs: ['Chennai', 'Coimbatore', 'Madurai', 'Tiruchirappalli', 'Salem'] },
+  { code: 'DL', name: 'Delhi', kind: 'ut', hubs: ['New Delhi', 'Delhi NCR'] },
+  { code: 'GJ', name: 'Gujarat', kind: 'state', hubs: ['Ahmedabad', 'Surat', 'Vadodara', 'Rajkot', 'Gandhinagar'] },
+  { code: 'RJ', name: 'Rajasthan', kind: 'state', hubs: ['Jaipur', 'Udaipur', 'Jodhpur', 'Kota'] },
+  { code: 'UP', name: 'Uttar Pradesh', kind: 'state', hubs: ['Noida', 'Lucknow', 'Kanpur', 'Varanasi', 'Agra', 'Prayagraj'] },
+  { code: 'HR', name: 'Haryana', kind: 'state', hubs: ['Gurugram', 'Faridabad', 'Panipat', 'Karnal', 'Hisar'] },
+  { code: 'WB', name: 'West Bengal', kind: 'state', hubs: ['Kolkata', 'Siliguri', 'Durgapur', 'Asansol'] },
   { code: 'KL', name: 'Kerala', kind: 'state', hubs: ['Kochi', 'Thiruvananthapuram', 'Kozhikode', 'Thrissur'] },
   { code: 'MP', name: 'Madhya Pradesh', kind: 'state', hubs: ['Indore', 'Bhopal', 'Gwalior', 'Jabalpur'] },
-  { code: 'MH', name: 'Maharashtra', kind: 'state', hubs: ['Mumbai', 'Pune', 'Nagpur', 'Nashik', 'Aurangabad', 'Thane'] },
+  { code: 'AP', name: 'Andhra Pradesh', kind: 'state', hubs: ['Visakhapatnam', 'Vijayawada', 'Tirupati', 'Guntur'] },
+  { code: 'PB', name: 'Punjab', kind: 'state', hubs: ['Mohali', 'Ludhiana', 'Amritsar', 'Jalandhar'] },
+  { code: 'OD', name: 'Odisha', kind: 'state', hubs: ['Bhubaneswar', 'Cuttack', 'Rourkela'] },
+  { code: 'BR', name: 'Bihar', kind: 'state', hubs: ['Patna', 'Gaya', 'Bhagalpur', 'Muzaffarpur'] },
+  { code: 'CG', name: 'Chhattisgarh', kind: 'state', hubs: ['Raipur', 'Bhilai', 'Bilaspur'] },
+  { code: 'JH', name: 'Jharkhand', kind: 'state', hubs: ['Ranchi', 'Jamshedpur', 'Dhanbad', 'Bokaro'] },
+  { code: 'AS', name: 'Assam', kind: 'state', hubs: ['Guwahati', 'Silchar', 'Dibrugarh', 'Jorhat'] },
+  { code: 'UK', name: 'Uttarakhand', kind: 'state', hubs: ['Dehradun', 'Haridwar', 'Roorkee', 'Haldwani'] },
+  { code: 'GA', name: 'Goa', kind: 'state', hubs: ['Panaji', 'Margao', 'Vasco da Gama'] },
+  { code: 'HP', name: 'Himachal Pradesh', kind: 'state', hubs: ['Shimla', 'Dharamshala', 'Solan', 'Baddi'] },
+  { code: 'AR', name: 'Arunachal Pradesh', kind: 'state', hubs: ['Itanagar', 'Naharlagun'] },
   { code: 'MN', name: 'Manipur', kind: 'state', hubs: ['Imphal'] },
   { code: 'ML', name: 'Meghalaya', kind: 'state', hubs: ['Shillong'] },
   { code: 'MZ', name: 'Mizoram', kind: 'state', hubs: ['Aizawl'] },
   { code: 'NL', name: 'Nagaland', kind: 'state', hubs: ['Kohima', 'Dimapur'] },
-  { code: 'OD', name: 'Odisha', kind: 'state', hubs: ['Bhubaneswar', 'Cuttack', 'Rourkela'] },
-  { code: 'PB', name: 'Punjab', kind: 'state', hubs: ['Mohali', 'Ludhiana', 'Amritsar', 'Jalandhar'] },
-  { code: 'RJ', name: 'Rajasthan', kind: 'state', hubs: ['Jaipur', 'Udaipur', 'Jodhpur', 'Kota'] },
   { code: 'SK', name: 'Sikkim', kind: 'state', hubs: ['Gangtok'] },
-  { code: 'TN', name: 'Tamil Nadu', kind: 'state', hubs: ['Chennai', 'Coimbatore', 'Madurai', 'Tiruchirappalli', 'Salem'] },
-  { code: 'TS', name: 'Telangana', kind: 'state', hubs: ['Hyderabad', 'Warangal', 'Nizamabad'] },
   { code: 'TR', name: 'Tripura', kind: 'state', hubs: ['Agartala'] },
-  { code: 'UP', name: 'Uttar Pradesh', kind: 'state', hubs: ['Noida', 'Lucknow', 'Kanpur', 'Varanasi', 'Agra', 'Prayagraj'] },
-  { code: 'UK', name: 'Uttarakhand', kind: 'state', hubs: ['Dehradun', 'Haridwar', 'Roorkee', 'Haldwani'] },
-  { code: 'WB', name: 'West Bengal', kind: 'state', hubs: ['Kolkata', 'Siliguri', 'Durgapur', 'Asansol'] },
-  // 8 Union Territories
-  { code: 'AN', name: 'Andaman and Nicobar Islands', kind: 'ut', hubs: ['Port Blair'] },
   { code: 'CH', name: 'Chandigarh', kind: 'ut', hubs: ['Chandigarh'] },
-  { code: 'DN', name: 'Dadra and Nagar Haveli and Daman and Diu', kind: 'ut', hubs: ['Silvassa', 'Daman'] },
-  { code: 'DL', name: 'Delhi', kind: 'ut', hubs: ['New Delhi', 'Delhi NCR'] },
   { code: 'JK', name: 'Jammu and Kashmir', kind: 'ut', hubs: ['Srinagar', 'Jammu'] },
+  { code: 'PY', name: 'Puducherry', kind: 'ut', hubs: ['Puducherry'] },
+  { code: 'AN', name: 'Andaman and Nicobar Islands', kind: 'ut', hubs: ['Port Blair'] },
+  { code: 'DN', name: 'Dadra and Nagar Haveli and Daman and Diu', kind: 'ut', hubs: ['Silvassa', 'Daman'] },
   { code: 'LA', name: 'Ladakh', kind: 'ut', hubs: ['Leh'] },
   { code: 'LD', name: 'Lakshadweep', kind: 'ut', hubs: ['Kavaratti'] },
-  { code: 'PY', name: 'Puducherry', kind: 'ut', hubs: ['Puducherry'] },
 ];
 
+/** Tech-first category ordering while covering Non-Tech, core engineering, services, freshers & startups. */
 export const PAN_INDIA_CATEGORIES = [
-  { id: 'software_it', label: 'Software / IT / AI / Cybersecurity', terms: 'Software Engineer Developer Data' },
-  { id: 'non_tech', label: 'Non-Tech / HR / Marketing / Finance / Sales', terms: 'Marketing HR Finance Sales Operations' },
+  { id: 'software_it', label: 'Software / IT / AI / Cybersecurity', terms: 'Software Engineer Developer' },
+  { id: 'fresher_intern', label: 'Freshers / Internships / Graduate', terms: 'Software Intern Fresher Graduate Engineer' },
+  { id: 'startup', label: 'IT Startups & Product Engineering', terms: 'Product Engineer Backend Frontend AI Startup' },
+  { id: 'non_tech', label: 'Non-Tech / HR / Marketing / Finance / Sales', terms: 'Marketing HR Finance Sales Analyst' },
   { id: 'core_eng', label: 'Mechanical / Civil / Electrical / Manufacturing', terms: 'Mechanical Civil Electrical Engineer' },
   { id: 'services', label: 'Healthcare / Banking / Education / Retail / Logistics', terms: 'Operations Retail Banking Logistics' },
-  { id: 'fresher_intern', label: 'Freshers / Internships / Graduate / Off-Campus', terms: 'Intern Fresher Graduate Trainee' },
-  { id: 'startup', label: 'Startups & Emerging Companies', terms: 'Product Engineer Designer Startup' },
 ] as const;
 
-const ATS_INCLUDE_DOMAINS = [
+const ATS_ONLY_DOMAINS = [
   'boards.greenhouse.io',
   'job-boards.greenhouse.io',
   'jobs.lever.co',
@@ -74,10 +73,10 @@ const ATS_INCLUDE_DOMAINS = [
   'ats.rippling.com',
   'breezy.hr',
   'pinpointhq.com',
-  'linkedin.com',
 ];
 
 const SPAM_EXCLUDE_DOMAINS = ['youtube.com', 'medium.com', 'substack.com', 'reddit.com', 'quora.com', 'facebook.com', 'instagram.com'];
+const CHECKPOINT_ID = 'pan_india_discovery';
 
 interface PanIndiaState {
   regionCursor: number;
@@ -89,6 +88,7 @@ interface PanIndiaState {
   lastRegion: string | null;
   lastCategory: string | null;
   lastError: string | null;
+  loadedFromFirestore: boolean;
 }
 
 const state: PanIndiaState = {
@@ -101,7 +101,43 @@ const state: PanIndiaState = {
   lastRegion: null,
   lastCategory: null,
   lastError: null,
+  loadedFromFirestore: false,
 };
+
+async function loadCheckpointOnce(): Promise<void> {
+  if (state.loadedFromFirestore) return;
+  state.loadedFromFirestore = true;
+  try {
+    const doc = await getFirestoreDoc<Partial<PanIndiaState>>('sync_checkpoints', CHECKPOINT_ID);
+    if (doc?.data) {
+      if (typeof doc.data.regionCursor === 'number') state.regionCursor = doc.data.regionCursor;
+      if (typeof doc.data.categoryCursor === 'number') state.categoryCursor = doc.data.categoryCursor;
+      if (typeof doc.data.totalRuns === 'number') state.totalRuns = doc.data.totalRuns;
+      if (typeof doc.data.totalDiscovered === 'number') state.totalDiscovered = doc.data.totalDiscovered;
+      if (typeof doc.data.totalAtsBoardsRegistered === 'number') state.totalAtsBoardsRegistered = doc.data.totalAtsBoardsRegistered;
+      if (typeof doc.data.lastRunAt === 'string') state.lastRunAt = doc.data.lastRunAt;
+      if (typeof doc.data.lastRegion === 'string') state.lastRegion = doc.data.lastRegion;
+      if (typeof doc.data.lastCategory === 'string') state.lastCategory = doc.data.lastCategory;
+    }
+  } catch {
+    // non-fatal; starts from cursor 0
+  }
+}
+
+async function saveCheckpoint(): Promise<void> {
+  await setFirestoreDoc('sync_checkpoints', CHECKPOINT_ID, {
+    regionCursor: state.regionCursor,
+    categoryCursor: state.categoryCursor,
+    totalRuns: state.totalRuns,
+    totalDiscovered: state.totalDiscovered,
+    totalAtsBoardsRegistered: state.totalAtsBoardsRegistered,
+    lastRunAt: state.lastRunAt,
+    lastRegion: state.lastRegion,
+    lastCategory: state.lastCategory,
+    lastError: state.lastError,
+    updated_at: new Date().toISOString(),
+  }).catch(() => {});
+}
 
 export function getPanIndiaDiscoveryStatus() {
   return {
@@ -146,27 +182,47 @@ export function detectAtsBoardFromUrl(url: string): { type: string; slug: string
   return null;
 }
 
-function cleanCompanyFromTitle(raw: string, fallbackHost: string): string {
+function parseIndexedJobTitle(raw: string, fallbackHost: string, isLinkedIn: boolean): { title: string; companyName: string } | null {
   const cleaned = raw.replace(/\s*\|\s*(LinkedIn|Greenhouse|Lever|Ashby|Workable|SmartRecruiters).*$/i, '').trim();
-  const atMatch = cleaned.match(/\bat\s+(.+?)(?:\s+[—–-]\s+|$)/i);
-  if (atMatch?.[1]) return atMatch[1].replace(/\s*\([^)]*\)\s*$/g, '').trim();
+  if (!cleaned) return null;
+
+  if (isLinkedIn) {
+    const hiring = cleaned.match(/^(.+?)\s+hiring\s+(.+?)\s+in\s+.+$/i);
+    if (hiring) return { companyName: hiring[1].trim(), title: hiring[2].trim() };
+
+    const atMatch = cleaned.match(/^(.+?)\s+at\s+(.+?)(?:\s+[—–-]\s+.*)?$/i);
+    if (atMatch) {
+      return {
+        title: atMatch[1].trim(),
+        companyName: atMatch[2].replace(/\s*\((?:trusted by|hiring|we are)[^)]*\)/gi, '').trim(),
+      };
+    }
+
+    const dash = cleaned.split(/\s+[—–-]\s+/);
+    if (dash.length >= 2) {
+      return { title: dash[0].trim(), companyName: dash[1].trim() };
+    }
+    return null;
+  }
+
+  const atMatch = cleaned.match(/^(.+?)\s+at\s+(.+?)(?:\s+[—–-]\s+.*)?$/i);
+  if (atMatch) {
+    return { title: atMatch[1].trim().slice(0, 140), companyName: atMatch[2].replace(/\s*\([^)]*\)\s*$/g, '').trim() };
+  }
   const dash = cleaned.split(/\s+[—–-]\s+/);
   if (dash.length >= 2 && dash[1].trim().length >= 2 && dash[1].trim().length <= 60) {
-    return dash[1].trim();
+    return { title: dash[0].trim().slice(0, 140), companyName: dash[1].trim() };
   }
   const slug = fallbackHost.replace(/^www\./, '').split('.')[0] || 'Employer';
-  return slug.charAt(0).toUpperCase() + slug.slice(1);
+  return { title: cleaned.slice(0, 140), companyName: slug.charAt(0).toUpperCase() + slug.slice(1) };
 }
 
-function cleanJobTitle(raw: string): string {
-  return raw
-    .replace(/\s*\|\s*(LinkedIn|Greenhouse|Lever|Ashby|Workable|SmartRecruiters).*$/i, '')
-    .replace(/\s+at\s+.+$/i, '')
-    .trim()
-    .slice(0, 140);
-}
-
-async function runProviderQuery(provider: 'tavily' | 'exa', query: string, maxResults = 8): Promise<Array<{ url: string; title: string; snippet?: string }>> {
+async function runProviderQuery(
+  provider: 'tavily' | 'exa',
+  query: string,
+  includeDomains: string[],
+  maxResults = 8,
+): Promise<Array<{ url: string; title: string; snippet?: string }>> {
   if (provider === 'tavily') {
     const key = process.env.TAVILY_API_KEY?.trim();
     if (!key) return [];
@@ -178,7 +234,7 @@ async function runProviderQuery(provider: 'tavily' | 'exa', query: string, maxRe
         query,
         search_depth: 'basic',
         max_results: maxResults,
-        include_domains: ATS_INCLUDE_DOMAINS,
+        include_domains: includeDomains,
         exclude_domains: SPAM_EXCLUDE_DOMAINS,
         include_answer: false,
         include_raw_content: false,
@@ -200,7 +256,7 @@ async function runProviderQuery(provider: 'tavily' | 'exa', query: string, maxRe
       query,
       type: 'lite',
       numResults: maxResults,
-      includeDomains: ATS_INCLUDE_DOMAINS,
+      includeDomains,
       excludeDomains: SPAM_EXCLUDE_DOMAINS,
       contents: { highlights: { numSentences: 2 } },
     }),
@@ -226,6 +282,7 @@ export interface PanIndiaDiscoveryOptions {
   mode?: 'jobs' | 'startups' | 'companies';
   regionsPerRun?: number;
   registerAtsBoards?: boolean;
+  includeLinkedInFallback?: boolean;
 }
 
 export interface PanIndiaDiscoveryResult {
@@ -233,17 +290,22 @@ export interface PanIndiaDiscoveryResult {
   regionsScanned: string[];
   categoriesScanned: string[];
   atsBoardsDiscovered: Array<{ type: string; slug: string; name: string }>;
+  officialJobsCount: number;
+  linkedinFallbackCount: number;
   rejected: number;
   errors: number;
 }
 
 export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Promise<PanIndiaDiscoveryResult> {
+  await loadCheckpointOnce();
   const providers = getConfiguredSearchProviders().filter((p): p is 'tavily' | 'exa' => p === 'tavily' || p === 'exa');
   const out: PanIndiaDiscoveryResult = {
     jobs: [],
     regionsScanned: [],
     categoriesScanned: [],
     atsBoardsDiscovered: [],
+    officialJobsCount: 0,
+    linkedinFallbackCount: 0,
     rejected: 0,
     errors: 0,
   };
@@ -277,105 +339,136 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
   const seenUrls = new Set<string>();
   const seenBoards = new Set<string>();
   const registerBoards = options?.registerAtsBoards ?? true;
+  const useLinkedInFallback = options?.includeLinkedInFallback ?? true;
 
-  for (const region of selectedRegions) {
-    const locTerm = options?.city?.trim() || region.hubs[0] || region.name;
-    const q = options?.keyword?.trim()
-      ? `${options.keyword.trim()} ${locTerm} India job`
-      : `${category.terms} ${locTerm} India job`;
-    out.regionsScanned.push(options?.city?.trim() ? `${options.city.trim()}, ${region.name}` : region.name);
-    if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);
-
-    const registerBoardsFor = async (finalUrl: string, code: string) => {
-      const board = detectAtsBoardFromUrl(finalUrl);
-      if (board && !seenBoards.has(`${board.type}:${board.slug}`)) {
-        seenBoards.add(`${board.type}:${board.slug}`);
-        out.atsBoardsDiscovered.push(board);
-        if (registerBoards) {
-          await setFirestoreDoc('ats_boards', `${board.type}__${board.slug.toLowerCase()}`, {
-            id: `${board.type}__${board.slug.toLowerCase()}`,
-            type: board.type,
-            slug: board.slug,
-            name: board.name,
-            enabled: true,
-            evidence: finalUrl,
-            discovered_via: 'pan_india_discovery',
-            region_code: code,
-            updated_at: new Date().toISOString(),
-          }).catch(() => {});
-          state.totalAtsBoardsRegistered += 1;
-        }
+  const acceptRows = async (
+    rows: Array<{ url: string; title: string; snippet?: string }>,
+    region: IndiaRegion,
+    cityLabel: string,
+    linkedInOnly: boolean,
+  ): Promise<number> => {
+    let accepted = 0;
+    for (const row of rows) {
+      const clean = sanitizeHttpUrl(row.url);
+      if (!clean || seenUrls.has(clean)) {
+        out.rejected += 1;
+        continue;
       }
-      return board;
-    };
-
-    const regionStartCount = out.jobs.length;
-    for (const provider of providers) {
-      let rows: Array<{ url: string; title: string; snippet?: string }> = [];
+      let host = '';
       try {
-        rows = await runProviderQuery(provider, q, 10);
-      } catch (err) {
-        out.errors += 1;
-        state.lastError = err instanceof Error ? err.message : String(err);
+        host = new URL(clean).hostname.toLowerCase();
+      } catch {
+        out.rejected += 1;
+        continue;
+      }
+      if (isAggregatorListingHost(host) || /\.(png|jpe?g|webp|gif|svg|ico)(\?|#|$)/i.test(clean)) {
+        out.rejected += 1;
         continue;
       }
 
-      for (const row of rows) {
-        const clean = sanitizeHttpUrl(row.url);
-        if (!clean || seenUrls.has(clean)) {
-          out.rejected += 1;
-          continue;
-        }
-        let host = '';
-        try {
-          host = new URL(clean).hostname.toLowerCase();
-        } catch {
-          out.rejected += 1;
-          continue;
-        }
-        if (isAggregatorListingHost(host) || /\.(png|jpe?g|webp|gif|svg|ico)(\?|#|$)/i.test(clean)) {
-          out.rejected += 1;
-          continue;
-        }
-
-        const li = extractExactLinkedInJob(clean);
-        const dest = li ? null : resolveUniversalDestination({ atsUrl: clean, sourceId: 'pan_india_discovery' });
-        const isOfficial = Boolean(dest?.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply'));
-        if (!li && !isOfficial) {
-          out.rejected += 1;
-          continue;
-        }
-
-        seenUrls.add(clean);
-        const finalUrl = li ? li.canonicalUrl : dest!.selectedUrl!;
-        const board = !li ? await registerBoardsFor(finalUrl, region.code) : null;
-
-        const title = cleanJobTitle(row.title);
-        const companyName = board?.name
-          ? board.name.replace(/\b\w/g, (c) => c.toUpperCase())
-          : cleanCompanyFromTitle(row.title, host);
-        if (!title || !companyName) {
-          out.rejected += 1;
-          continue;
-        }
-
-        const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
-        out.jobs.push({
-          sourceId: 'pan_india_discovery',
-          externalId: li ? `li-${li.jobId}` : `pan-${Buffer.from(finalUrl).toString('base64url').slice(0, 32)}`,
-          title,
-          companyName,
-          location: options?.city?.trim() ? `${options.city.trim()}, ${region.name}, India` : `${region.name}, India`,
-          country: 'IN',
-          remote: isRemote,
-          applyUrl: finalUrl,
-          jobDetailsUrl: finalUrl,
-          descriptionText: row.snippet || `${title} at ${companyName} in ${region.name}, India`,
-        });
+      const li = extractExactLinkedInJob(clean);
+      if (linkedInOnly && !li) {
+        out.rejected += 1;
+        continue;
+      }
+      const dest = li ? null : resolveUniversalDestination({ atsUrl: clean, sourceId: 'pan_india_discovery' });
+      const isOfficial = Boolean(dest?.selectedUrl && (dest.destinationType === 'official_direct_apply' || dest.destinationType === 'official_ats_apply'));
+      if (!li && !isOfficial) {
+        out.rejected += 1;
+        continue;
       }
 
-      // Move to next provider (e.g., Exa Lite) if this provider yielded 0 accepted verified jobs
-      if (out.jobs.length > regionStartCount) break;
+      const parsed = parseIndexedJobTitle(row.title, host, Boolean(li));
+      if (!parsed || !parsed.title || !parsed.companyName) {
+        out.rejected += 1;
+        continue;
+      }
+
+      seenUrls.add(clean);
+      const finalUrl = li ? li.canonicalUrl : dest!.selectedUrl!;
+      let companyName = parsed.companyName;
+
+      if (!li) {
+        const board = detectAtsBoardFromUrl(finalUrl);
+        if (board) {
+          companyName = board.name.replace(/\b\w/g, (c) => c.toUpperCase());
+          if (!seenBoards.has(`${board.type}:${board.slug}`)) {
+            seenBoards.add(`${board.type}:${board.slug}`);
+            out.atsBoardsDiscovered.push(board);
+            if (registerBoards) {
+              await setFirestoreDoc('ats_boards', `${board.type}__${board.slug.toLowerCase()}`, {
+                id: `${board.type}__${board.slug.toLowerCase()}`,
+                type: board.type,
+                slug: board.slug,
+                name: board.name,
+                enabled: true,
+                evidence: finalUrl,
+                discovered_via: 'pan_india_discovery',
+                region_code: region.code,
+                updated_at: new Date().toISOString(),
+              }).catch(() => {});
+              state.totalAtsBoardsRegistered += 1;
+            }
+          }
+        }
+        out.officialJobsCount += 1;
+      } else {
+        out.linkedinFallbackCount += 1;
+      }
+
+      const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
+      out.jobs.push({
+        sourceId: 'pan_india_discovery',
+        externalId: li ? `li-${li.jobId}` : `pan-${Buffer.from(finalUrl).toString('base64url').slice(0, 32)}`,
+        title: parsed.title,
+        companyName,
+        location: `${cityLabel}, ${region.name}, India`,
+        country: 'IN',
+        remote: isRemote,
+        applyUrl: finalUrl,
+        jobDetailsUrl: finalUrl,
+        descriptionText: row.snippet || `${parsed.title} at ${companyName} in ${cityLabel}, ${region.name}, India`,
+      });
+      accepted += 1;
+    }
+    return accepted;
+  };
+
+  for (const region of selectedRegions) {
+    const cityLabel = options?.city?.trim() || region.hubs[0] || region.name;
+    const baseQuery = options?.keyword?.trim()
+      ? `${options.keyword.trim()} ${cityLabel} India`
+      : `${category.terms} ${cityLabel} India`;
+
+    out.regionsScanned.push(options?.city?.trim() ? `${cityLabel}, ${region.name}` : region.name);
+    if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);
+
+    // Pass 1: Official ATS boards ONLY (prevents LinkedIn directory pages crowding out ATS hits)
+    let atsHits = 0;
+    for (const provider of providers) {
+      try {
+        const rows = await runProviderQuery(provider, baseQuery, ATS_ONLY_DOMAINS, 8);
+        atsHits += await acceptRows(rows, region, cityLabel, false);
+        if (atsHits > 0) break;
+      } catch (err) {
+        out.errors += 1;
+        state.lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    // Pass 2: Canonical LinkedIn /jobs/view/ fallback when ATS yields < 2 verified jobs for this city/region
+    if (useLinkedInFallback && atsHits < 2) {
+      const liQuery = `${baseQuery} site:linkedin.com/jobs/view`;
+      for (const provider of providers) {
+        try {
+          const rows = await runProviderQuery(provider, liQuery, ['linkedin.com'], 8);
+          const liHits = await acceptRows(rows, region, cityLabel, true);
+          if (liHits > 0) break;
+        } catch (err) {
+          out.errors += 1;
+          state.lastError = err instanceof Error ? err.message : String(err);
+        }
+      }
     }
   }
 
@@ -384,5 +477,6 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
   state.lastRunAt = new Date().toISOString();
   state.lastRegion = out.regionsScanned.join(', ');
   state.lastCategory = out.categoriesScanned.join(', ');
+  await saveCheckpoint();
   return out;
 }

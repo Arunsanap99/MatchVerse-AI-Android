@@ -5,6 +5,7 @@ import {fetchJson} from './lib/api';
 import { Support } from './Support';
 import { AutoLogoFinderCard } from './AutoLogoFinderCard';
 import { FirestoreStatusCard } from './FirestoreStatusCard';
+import { PanIndiaDiscoveryCard } from './PanIndiaDiscoveryCard';
 import { DoorOpen, Wallet, Briefcase, Database, LayoutDashboard, LogOut, Menu, Play, RefreshCw, Users, X } from 'lucide-react';
 import React, { useCallback, useEffect, useState } from 'react';
 
@@ -702,6 +703,7 @@ function DashboardView() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <FirestoreStatusCard />
               <AutoLogoFinderCard />
+              <PanIndiaDiscoveryCard />
               <div className="kpi-grid">
                 <div className="card">
                   <div className="kpi-label">Registered Sources</div>

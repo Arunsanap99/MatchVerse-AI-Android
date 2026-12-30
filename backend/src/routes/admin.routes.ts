@@ -725,6 +725,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         regionsScanned: result.regionsScanned,
         categoriesScanned: result.categoriesScanned,
         discoveredCount: result.jobs.length,
+        officialJobsCount: result.officialJobsCount,
+        linkedinFallbackCount: result.linkedinFallbackCount,
         atsBoardsDiscovered: result.atsBoardsDiscovered,
         rejected: result.rejected,
         errors: result.errors,
