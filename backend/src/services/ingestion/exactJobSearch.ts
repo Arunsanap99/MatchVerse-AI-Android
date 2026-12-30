@@ -240,8 +240,22 @@ const VERIFIED_JOB_DOMAINS = [
   'ats.rippling.com',
   'breezy.hr',
   'pinpointhq.com',
+  'zohorecruit.com',
+  'zohorecruit.in',
+  'darwinbox.in',
+  'keka.com',
+  'freshteam.com',
+  'csod.com',
+  'oraclecloud.com',
+  'icims.com',
+  'taleo.net',
+  'successfactors.com',
+  'successfactors.eu',
+  'dayforcehcm.com',
   'linkedin.com',
 ];
+
+const SHARED_ATS_HOST_RE = /(greenhouse\.io|lever\.co|ashbyhq\.com|workdayjobs\.com|smartrecruiters\.com|workable\.com|bamboohr\.com|recruitee\.com|rippling\.com|breezy\.hr|pinpointhq\.com|zohorecruit\.(com|in)|darwinbox\.in|keka\.com|freshteam\.com|csod\.com|oraclecloud\.com|icims\.com|taleo\.net|successfactors\.(com|eu)|dayforcehcm\.com|linkedin\.com)$/i;
 
 const EXCLUDED_SPAM_DOMAINS = ['youtube.com', 'medium.com', 'substack.com', 'reddit.com', 'quora.com', 'facebook.com', 'instagram.com'];
 
@@ -263,6 +277,15 @@ function buildIncludeDomains(input?: ExactJobSearchInput): string[] {
   const careersHost = extractSafeHost(input?.careersUrl);
   if (compHost) domains.add(compHost);
   if (careersHost) domains.add(careersHost);
+  if (input?.companyName) {
+    const norm = normalizeCompanyName(input.companyName);
+    if (norm.length >= 3) {
+      const cachedDom = sharedDiscoveryQueue.getCached(`company_domain:${norm}`);
+      if (cachedDom.hit && cachedDom.value && !cachedDom.negative) {
+        domains.add(cachedDom.value);
+      }
+    }
+  }
   return Array.from(domains);
 }
 
@@ -516,6 +539,14 @@ export async function discoverExactJobUrl(
       if (result.status === 'matched' && result.url) {
         if (!options?.skipCache) {
           sharedDiscoveryQueue.markResolved(cacheKey, result.url);
+        }
+        // Cache verified employer domain for future searches on the same company
+        if (result.destinationType === 'official_direct_apply' || result.destinationType === 'official_ats_apply') {
+          const matchedHost = extractSafeHost(result.url);
+          const norm = normalizeCompanyName(input.companyName);
+          if (matchedHost && norm.length >= 3 && !SHARED_ATS_HOST_RE.test(matchedHost)) {
+            sharedDiscoveryQueue.setPositiveCache(`company_domain:${norm}`, matchedHost);
+          }
         }
         return result;
       }
