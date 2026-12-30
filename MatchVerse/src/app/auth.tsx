@@ -14,18 +14,47 @@ import { COLORS } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 
 import { googleReturn, oncePerCallback } from '@/lib/oauthReturn';
+import type { EmailOtpType } from '@supabase/supabase-js';
+
 const finishOAuth = oncePerCallback(async (code) => {
   const { data, error } = await getSupabaseClient().auth.exchangeCodeForSession(code);
   return !error && !!data.session;
 });
+const finishTokenHash = oncePerCallback(async (payload) => {
+  const [tokenHash, otpType] = payload.split('|');
+  const allowedTypes = new Set<EmailOtpType>(['signup', 'email', 'magiclink', 'invite', 'recovery', 'email_change']);
+  const type: EmailOtpType = allowedTypes.has(otpType as EmailOtpType) ? (otpType as EmailOtpType) : 'signup';
+  const { data, error } = await getSupabaseClient().auth.verifyOtp({
+    token_hash: tokenHash,
+    type,
+  });
+  return !error && !!data.session;
+});
+const finishImplicitTokens = oncePerCallback(async (payload) => {
+  const sep = payload.indexOf('\n');
+  if (sep < 1) return false;
+  const accessToken = payload.slice(0, sep);
+  const refreshToken = payload.slice(sep + 1);
+  if (!accessToken || !refreshToken) return false;
+  const { data, error } = await getSupabaseClient().auth.setSession({
+    access_token: accessToken,
+    refresh_token: refreshToken,
+  });
+  return !error && !!data.session;
+});
+
 export default function AuthScreen() {
   const params = useLocalSearchParams<{
     mode?: string;
     code?: string;
+    token_hash?: string;
+    type?: string;
+    access_token?: string;
+    refresh_token?: string;
     error?: string;
     error_code?: string;
   }>();
-  const { signIn, signUp, isConfigured } = useAuth();
+  const { signIn, signUp, isConfigured, isAuthenticated, loading: authLoading } = useAuth();
   const [mode, setMode] = useState<'signin' | 'register'>(params.mode === 'register' ? 'register' : 'signin');
   const [showPwd, setShowPwd] = useState(false);
   const [agreed, setAgreed] = useState(true);
@@ -83,25 +112,53 @@ export default function AuthScreen() {
   const [processed, setProcessed] = useState('');
   const denied = params.error || params.error_code;
   const code = denied ? undefined : params.code;
-  const visibleError = errorMsg || (denied ? 'Sign-in was not completed. Please try again.' : null);
-  const submitting = formBusy || (isConfigured && typeof code === 'string' && !!code && processed !== code);
+  const tokenHash = denied ? undefined : params.token_hash;
+  const tokenType = typeof params.type === 'string' && params.type ? params.type : 'signup';
+  const accessToken = denied ? undefined : params.access_token;
+  const refreshToken = denied ? undefined : params.refresh_token;
+  const linkKey =
+    typeof code === 'string' && code
+      ? `code:${code}`
+      : typeof tokenHash === 'string' && tokenHash
+        ? `hash:${tokenHash}|${tokenType}`
+        : typeof accessToken === 'string' && accessToken && typeof refreshToken === 'string' && refreshToken
+          ? `tokens:${accessToken.slice(0, 16)}:${refreshToken.slice(0, 16)}`
+          : '';
+  const visibleError = errorMsg || (denied ? 'Sign-in or verification was not completed. Please try again.' : null);
+  const submitting = formBusy || (isConfigured && !!linkKey && processed !== linkKey);
+
+  // Auto-navigate to Home if a session is restored/established while on the auth screen.
   React.useEffect(() => {
-    if (typeof code !== 'string' || !code || !isConfigured || processed === code) return;
+    if (!authLoading && isAuthenticated && !denied) {
+      router.replace('/home');
+    }
+  }, [authLoading, isAuthenticated, denied]);
+
+  React.useEffect(() => {
+    if (!linkKey || !isConfigured || processed === linkKey) return;
     let active = true;
-    finishOAuth(code)
+    const run =
+      typeof code === 'string' && code
+        ? finishOAuth(code)
+        : typeof tokenHash === 'string' && tokenHash
+          ? finishTokenHash(`${tokenHash}|${tokenType}`)
+          : finishImplicitTokens(`${accessToken}\n${refreshToken}`);
+    run
       .then((ok) => {
-        if (active) {
-          if (ok) router.replace('/home');
-          else setErrorMsg('Sign-in link expired. Please try again.');
+        if (!active) return;
+        if (ok) {
+          router.replace('/home');
+        } else {
+          setErrorMsg('Verification link expired or already used. Please sign in or request a new code.');
         }
       })
       .finally(() => {
-        if (active) setProcessed(code);
+        if (active) setProcessed(linkKey);
       });
     return () => {
       active = false;
     };
-  }, [code, isConfigured, processed]);
+  }, [linkKey, code, tokenHash, tokenType, accessToken, refreshToken, isConfigured, processed]);
   const google = async () => {
     if (!isSignIn && !agreed) {
       setErrorMsg('Accept the terms to create an account.');
@@ -141,7 +198,7 @@ export default function AuthScreen() {
         token: otp,
       });
       if (error || !data.session) throw error;
-      router.replace('/upload-resume');
+      router.replace('/home');
     } catch (error) {
       setErrorMsg(authMessage(error));
     } finally {

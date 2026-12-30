@@ -27,19 +27,48 @@ export default function ForgotPasswordScreen() {
   const [codeVerified, setCodeVerified] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const { code } = useLocalSearchParams<{ code?: string }>();
-  const recovery = useRef<{ code: string; task: Promise<string> } | null>(null);
+  const { code, token_hash, access_token, refresh_token } = useLocalSearchParams<{
+    code?: string;
+    token_hash?: string;
+    access_token?: string;
+    refresh_token?: string;
+  }>();
+  const recovery = useRef<{ key: string; task: Promise<string> } | null>(null);
   useEffect(() => {
-    if (!code || typeof code !== 'string') return;
+    const key =
+      typeof code === 'string' && code
+        ? `code:${code}`
+        : typeof token_hash === 'string' && token_hash
+          ? `hash:${token_hash}`
+          : typeof access_token === 'string' && access_token && typeof refresh_token === 'string' && refresh_token
+            ? `tokens:${access_token.slice(0, 16)}`
+            : '';
+    if (!key) return;
     let live = true;
-    if (recovery.current?.code !== code) {
+    if (recovery.current?.key !== key) {
       const task = Promise.resolve().then(async () => {
-        const { data, error } = await getSupabaseClient().auth.exchangeCodeForSession(code);
-        if (error || !('redirectType' in data) || data.redirectType !== 'recovery' || !data.user?.email)
-          throw Error();
+        if (typeof code === 'string' && code) {
+          const { data, error } = await getSupabaseClient().auth.exchangeCodeForSession(code);
+          if (error || !('redirectType' in data) || data.redirectType !== 'recovery' || !data.user?.email)
+            throw Error();
+          return data.user.email;
+        }
+        if (typeof token_hash === 'string' && token_hash) {
+          const { data, error } = await getSupabaseClient().auth.verifyOtp({
+            token_hash,
+            type: 'recovery',
+          });
+          if (error || !data.session || !data.user?.email) throw Error();
+          return data.user.email;
+        }
+        const { data, error } = await getSupabaseClient().auth.setSession({
+          access_token: String(access_token),
+          refresh_token: String(refresh_token),
+        });
+        if (error || !data.session || !data.user?.email) throw Error();
         return data.user.email;
       });
-      recovery.current = { code, task };
+      recovery.current = { key, task };
     }
     recovery.current.task
       .then((address) => {
@@ -54,7 +83,7 @@ export default function ForgotPasswordScreen() {
     return () => {
       live = false;
     };
-  }, [code]);
+  }, [code, token_hash, access_token, refresh_token]);
   const refs = useRef<({ focus?: () => void } | null)[]>([]);
 
   useEffect(() => {
