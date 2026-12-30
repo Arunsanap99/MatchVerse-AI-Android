@@ -10,7 +10,7 @@ import { enrichSkills } from '../services/matching/gemini.js';
 import { Router } from 'express';
 import { z } from 'zod';
 
-import { getSupabaseUserClient } from '../lib/supabase.js';
+import { getSupabaseAdminClient, getSupabaseUserClient } from '../lib/supabase.js';
 import { isFirestoreConfigured } from '../lib/firestore.js';
 import { getFirestoreJobById, getFirestoreJobsByIds } from '../services/catalog/catalogProvider.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
@@ -486,6 +486,44 @@ export function createCandidateRouter() {
     res.json({ items: items.slice(offset, offset + limit), total: items.length });
   });
 
+async function ensureLightweightJobRef(jobId: string): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin || !isFirestoreConfigured()) return;
+  const { data: existing } = await admin.from('jobs').select('id').eq('id', jobId).maybeSingle();
+  if (existing?.id) return;
+  const fb = await getFirestoreJobById(jobId).catch(() => null);
+  if (!fb) return;
+  // On-demand single-row reference ONLY for explicitly saved/applied Firebase-only jobs.
+  // Keeps existing FK constraints intact for already-installed APK versions without mirroring the catalog.
+  await admin
+    .from('jobs')
+    .upsert(
+      {
+        id: fb.id,
+        fingerprint: fb.fingerprint,
+        canonical_key: fb.canonical_key,
+        company_name: fb.company_name,
+        title: fb.title,
+        location: fb.location,
+        country: fb.country,
+        remote: Boolean(fb.remote),
+        employment_type: fb.employment_type,
+        experience_level: fb.experience_level,
+        salary_text: fb.salary_text,
+        apply_url: fb.apply_url,
+        apply_url_kind: fb.apply_url_kind,
+        source_id: fb.source_id,
+        skills: Array.isArray(fb.skills) ? fb.skills : [],
+        status: fb.status,
+        posted_at: fb.posted_at,
+        expires_at: fb.expires_at,
+        last_seen_at: fb.last_seen_at || new Date().toISOString(),
+      },
+      { onConflict: 'id', ignoreDuplicates: true },
+    )
+    .then(() => {}, () => {});
+}
+
 async function buildJobSnapshot(sb: ReturnType<typeof getSupabaseUserClient>, jobId: string): Promise<{ source: string; snapshot: Record<string, unknown> } | null> {
   if (isFirestoreConfigured()) {
     const fb = await getFirestoreJobById(jobId).catch(() => null);
@@ -608,6 +646,7 @@ async function hydrateJobsMap(
       return;
     }
     const sb = clientFor(req);
+    await ensureLightweightJobRef(req.params.jobId);
     const snap = await buildJobSnapshot(sb, req.params.jobId);
     const withSnap = await sb
       .from('saved_jobs')
@@ -726,6 +765,7 @@ async function hydrateJobsMap(
         (input.status === 'applied' ? new Date().toISOString() : null),
     };
     const snap = old.data ? null : await buildJobSnapshot(sb, input.jobId);
+    if (!old.data) await ensureLightweightJobRef(input.jobId);
     const baseInsert = { ...change, job_id: input.jobId, user_id: uid };
     const query = old.data
       ? sb

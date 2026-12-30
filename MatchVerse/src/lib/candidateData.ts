@@ -76,12 +76,56 @@ export interface NotificationItem {
   created_at: string;
 }
 
+const CANDIDATE_API_BASE = (
+  process.env.EXPO_PUBLIC_API_BASE_URL ??
+  process.env.EXPO_PUBLIC_ADMIN_API ??
+  ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+async function candidateApi<T>(
+  path: string,
+  init?: { method?: string; body?: unknown },
+): Promise<{ ok: true; data: T } | { ok: false; status: number; error?: string }> {
+  if (!CANDIDATE_API_BASE || !isSupabaseConfigured) return { ok: false, status: 0 };
+  const session = await getSupabaseClient().auth.getSession().catch(() => null);
+  const token = session?.data?.session?.access_token;
+  if (!token) return { ok: false, status: 401 };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch(`${CANDIDATE_API_BASE}/api/v1/candidate${path}`, {
+      method: init?.method ?? 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      signal: controller.signal,
+    });
+    if (res.status === 204) return { ok: true, data: undefined as T };
+    const json = (await res.json().catch(() => null)) as { error?: string } | null;
+    if (!res.ok) return { ok: false, status: res.status, error: json?.error };
+    return { ok: true, data: json as T };
+  } catch {
+    return { ok: false, status: 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function sb() {
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
   return getSupabaseClient();
 }
 
 export async function listSavedJobs(userId: string): Promise<SavedJobItem[]> {
+  const api = await candidateApi<{ items?: SavedJobItem[] }>('/saved-jobs');
+  if (api.ok && Array.isArray(api.data?.items)) {
+    return api.data.items;
+  }
   const { data, error } = await sb()
     .from('saved_jobs')
     .select(
@@ -94,6 +138,9 @@ export async function listSavedJobs(userId: string): Promise<SavedJobItem[]> {
 }
 
 export async function saveJobForUser(userId: string, jobId: string): Promise<void> {
+  const api = await candidateApi(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'POST' });
+  if (api.ok) return;
+  if (api.status >= 400 && api.status < 500) throw new Error(api.error || 'Unable to save job.');
   const { error } = await sb()
     .from('saved_jobs')
     .upsert({ user_id: userId, job_id: jobId }, { onConflict: 'user_id,job_id' });
@@ -101,11 +148,18 @@ export async function saveJobForUser(userId: string, jobId: string): Promise<voi
 }
 
 export async function unsaveJobForUser(userId: string, jobId: string): Promise<void> {
+  const api = await candidateApi(`/saved-jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+  if (api.ok) return;
+  if (api.status >= 400 && api.status < 500) throw new Error(api.error || 'Unable to remove saved job.');
   const { error } = await sb().from('saved_jobs').delete().eq('user_id', userId).eq('job_id', jobId);
   if (error) throw new Error(error.message);
 }
 
 export async function listApplications(userId: string): Promise<ApplicationItem[]> {
+  const api = await candidateApi<{ items?: ApplicationItem[] }>('/applications');
+  if (api.ok && Array.isArray(api.data?.items)) {
+    return api.data.items;
+  }
   const { data, error } = await sb()
     .from('job_applications')
     .select(
@@ -130,6 +184,19 @@ export async function upsertApplication(
   status: ApplicationStatus,
   notes?: string,
 ): Promise<void> {
+  const api = await candidateApi('/applications', {
+    method: 'PUT',
+    body: {
+      jobId,
+      status,
+      ...(notes !== undefined ? { notes } : {}),
+      ...(status === 'applied' ? { appliedAt: new Date().toISOString() } : {}),
+    },
+  });
+  if (api.ok) return;
+  if (api.status >= 400 && api.status < 500) {
+    throw new Error(api.error || 'Unable to update application.');
+  }
   if(status==='applied'){
     const now=new Date().toISOString();
     const payload={status,applied_at:now,updated_at:now,...(notes===undefined?{}:{notes})};
@@ -159,6 +226,9 @@ export async function upsertApplication(
 }
 
 export async function deleteApplication(userId: string, applicationId: string): Promise<void> {
+  const api = await candidateApi(`/applications/${encodeURIComponent(applicationId)}`, { method: 'DELETE' });
+  if (api.ok) return;
+  if (api.status >= 400 && api.status < 500) throw new Error(api.error || 'Unable to delete application.');
   const { error } = await sb()
     .from('job_applications')
     .delete()
@@ -169,11 +239,16 @@ export async function deleteApplication(userId: string, applicationId: string): 
 
 export async function deleteApplications(userId: string, applicationIds: string[]): Promise<void> {
   if (!applicationIds.length) return;
+  const results = await Promise.all(
+    applicationIds.map((id) => candidateApi(`/applications/${encodeURIComponent(id)}`, { method: 'DELETE' })),
+  );
+  if (results.every((r) => r.ok)) return;
+  const remaining = applicationIds.filter((_, i) => !results[i].ok);
   const { error } = await sb()
     .from('job_applications')
     .delete()
     .eq('user_id', userId)
-    .in('id', applicationIds);
+    .in('id', remaining);
   if (error) throw new Error(error.message);
 }
 
