@@ -115,19 +115,68 @@ function extractUrlPathText(url: string): string {
   }
 }
 
+const TITLE_NOISE_TOKENS = new Set([
+  'job', 'jobs', 'details', 'detail', 'career', 'careers', 'apply', 'now', 'hiring',
+  'india', 'remote', 'hybrid', 'onsite', 'full', 'time', 'part', 'contract',
+  '2024', '2025', '2026', '2027', 'bank', 'corp', 'corporation', 'inc', 'ltd', 'pvt',
+  'the', 'and', 'for', 'with', 'at', 'in', 'of', 'to', 'a', 'an', 'en', 'gb', 'us',
+]);
+
+function stemTitleToken(tok: string): string {
+  const t = tok.toLowerCase().trim();
+  if (t.length > 4 && t.endsWith('s') && !t.endsWith('ss')) return t.slice(0, -1);
+  return t;
+}
+
+function meaningfulTitleTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(/\s+/)
+    .map(stemTitleToken)
+    .filter((t) => t.length >= 2 && !TITLE_NOISE_TOKENS.has(t));
+}
+
+function computeTargetTitleCoverage(targetTitle: string, candidateText: string): number {
+  const targetTokens = Array.from(new Set(meaningfulTitleTokens(targetTitle)));
+  if (targetTokens.length < 2) return 0;
+  const candSet = new Set(meaningfulTitleTokens(candidateText));
+  if (!candSet.size) return 0;
+  let hits = 0;
+  for (const t of targetTokens) {
+    if (candSet.has(t)) hits++;
+  }
+  return hits / targetTokens.length;
+}
+
+const KNOWN_SEARCH_AGGREGATOR_RE =
+  /(^|\.)(openingsfirst\.com|jobstore\.com|getjobme\.com|hirecept\.com|careerinsight\.co|warwicktracker\.com|tal\.club|glassdoor\.[a-z.]+|indeed\.[a-z.]+|naukri\.com|foundit\.in|internshala\.com|unstop\.com|wellfound\.com|shine\.com|timesjobs\.com|apna\.co|workindia\.in|cutshort\.io|instahyre\.com|hirist\.tech|jobrapido\.com|jooble\.org|adzuna\.[a-z.]+|careerjet\.[a-z.]+|ziprecruiter\.com|simplyhired\.com|talent\.com|grabjobs\.co|beBee\.com|freshersworld\.com|offcampusjobs\d*\.com|prepinsta\.com|mycareersfuture\.gov\.sg)$/i;
+
 function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCandidate): number {
   const targetComp = normalizeCompanyName(input.companyName);
   const hay = normalizeCompanyName(`${cand.title} ${cand.snippet ?? ''}`);
   const companyHit = targetComp.length >= 3 && hay.includes(targetComp);
   const urlPathText = extractUrlPathText(cand.url);
+  let candHost = '';
+  try {
+    candHost = new URL(cand.url).hostname.toLowerCase();
+  } catch {
+    return 0;
+  }
+  if (KNOWN_SEARCH_AGGREGATOR_RE.test(candHost)) return 0;
+
   const titleSim = computeTitleSimilarity(input.title, cand.title);
   const slugSim = urlPathText ? computeTitleSimilarity(input.title, urlPathText) : 0;
+  const titleCov = computeTargetTitleCoverage(input.title, cand.title);
+  const slugCov = urlPathText ? computeTargetTitleCoverage(input.title, urlPathText) : 0;
+  const bestSim = Math.max(titleSim, slugSim);
+  const bestCov = Math.max(titleCov, slugCov);
 
   // 1. Never upgrade solely on company identity or snippet keywords.
   if (!companyHit) return 0;
 
-  // 2. Require strong job-title compatibility (prevents Software Engineer -> IT Product Owner false positives).
-  if (titleSim < 0.65 && slugSim < 0.65) return 0;
+  // 2. Require strong job-title compatibility (either Jaccard >= 0.65 OR >= 85% stemmed target token coverage).
+  if (bestSim < 0.65 && bestCov < 0.85) return 0;
 
   // 3. Reject conflicting role categories in either the candidate title or its URL path slug.
   if (hasRoleCategoryConflict(input.title, cand.title)) return 0;
@@ -143,7 +192,16 @@ function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCa
     }
   }
 
-  return 40 + Math.round(Math.max(titleSim, slugSim) * 50) + reqBonus;
+  // 5. Require either an exact LinkedIn job, a known ATS host, or a company-owned domain (blocks unknown third-party job boards).
+  const compactHost = candHost.replace(/[^a-z0-9]/g, '');
+  const compactComp = targetComp.replace(/[^a-z0-9]/g, '');
+  const isOfficialCompanyDomain = compactComp.length >= 3 && compactHost.includes(compactComp);
+  const isKnownAtsOrLinkedIn = SHARED_ATS_HOST_RE.test(candHost);
+  if (!isOfficialCompanyDomain && !isKnownAtsOrLinkedIn) return 0;
+
+  const officialDomainBonus = 15;
+  const effectiveScore = Math.max(bestSim, bestCov * 0.9);
+  return Math.min(100, 40 + Math.round(effectiveScore * 50) + reqBonus + officialDomainBonus);
 }
 
 export function selectVerifiedSearchDestination(
@@ -305,7 +363,11 @@ async function queryAuthorizedSearchApi(
         query,
         search_depth: 'basic',
         max_results: 8,
-        include_domains: extraDomains?.length ? extraDomains : VERIFIED_JOB_DOMAINS,
+        ...(extraDomains === undefined
+          ? { include_domains: VERIFIED_JOB_DOMAINS }
+          : extraDomains.length > 0
+            ? { include_domains: extraDomains }
+            : {}),
         exclude_domains: EXCLUDED_SPAM_DOMAINS,
         include_answer: false,
         include_raw_content: false,
@@ -336,7 +398,11 @@ async function queryAuthorizedSearchApi(
         query,
         type: 'lite',
         numResults: 8,
-        includeDomains: extraDomains?.length ? extraDomains : VERIFIED_JOB_DOMAINS,
+        ...(extraDomains === undefined
+          ? { includeDomains: VERIFIED_JOB_DOMAINS }
+          : extraDomains.length > 0
+            ? { includeDomains: extraDomains }
+            : {}),
         excludeDomains: EXCLUDED_SPAM_DOMAINS,
         contents: {
           highlights: { numSentences: 2 },
@@ -492,15 +558,13 @@ export async function discoverExactJobUrl(
       let candidates = await fetcher(activeProvider, query, includeDomains);
       let result = selectVerifiedSearchDestination(input, candidates, activeProvider, query);
 
-      // Targeted clean-title variation (strips parentheticals like (+PPO)/(Remote)) before LinkedIn fallback
+      // Targeted open-web official employer careers pass (discovers company-owned domains like jobs.company.com / careers.company.com)
       if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
         const cleanTitle = input.title.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
-        if (cleanTitle && cleanTitle !== input.title.trim()) {
-          const altQuery = `${input.companyName.trim()} ${cleanTitle} ${input.location ? input.location.split(',')[0].trim() : ''} careers apply`.trim();
-          const altCandidates = await fetcher(activeProvider, altQuery, includeDomains);
-          candidates = [...candidates, ...altCandidates];
-          result = selectVerifiedSearchDestination(input, candidates, activeProvider, altQuery);
-        }
+        const openQuery = `${input.companyName.trim()} ${cleanTitle || input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} careers apply`.trim();
+        const openCandidates = await fetcher(activeProvider, openQuery, []);
+        candidates = [...candidates, ...openCandidates];
+        result = selectVerifiedSearchDestination(input, candidates, activeProvider, openQuery);
       }
 
       // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
