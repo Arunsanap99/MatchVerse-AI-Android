@@ -39,12 +39,12 @@ export function advertisedPay(description?:string|null):string|null {
   if(!description)return null;
   const text=description.replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/<[^>]*>/g,' ')
     .replace(/&(?:nbsp|#160);/gi,' ').replace(/&(?:ndash|mdash);/gi,'-').replace(/\s+/g,' ');
-  const pattern=/\b(salary|stipend|ctc|base pay|salary range|pay range)\s*[:=-]\s*((?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:-|to|\u2013|\u2014)\s*(?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?)?\s*(?:LPA|lakhs? per annum|(?:\/|per)\s*(?:month|annum|year|hour|day|week))\b)/gi;
+  const pattern=/\b(salary|stipend|ctc|base pay|salary range|pay range)\s*[:=-]\s*((?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:L|Lac|Lacs|Lakhs?)?(?:\s*(?:-|to|\u2013|\u2014)\s*(?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:L|Lac|Lacs|Lakhs?)?)?\s*(?:LPA|lakhs? per annum|(?:\/|per)\s*(?:month|annum|year|hour|day|week))|(?:INR|Rs\.?|\u20b9)\s*\d[\d,]*(?:\.\d+)?\s*(?:L|Lac|Lacs|Lakhs?)(?:\s*(?:-|to|\u2013|\u2014)\s*(?:(?:INR|Rs\.?|\u20b9)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:L|Lac|Lacs|Lakhs?)?)?)\b/gi;
   const matches=[...text.matchAll(pattern)];
   if(matches.length!==1)return null;
   const [,label,amount]=matches[0];
-  if(!/^(?:INR|Rs\.?|\u20b9)|LPA|lakhs?/i.test(amount))return null;
+  if(!/^(?:INR|Rs\.?|\u20b9)|LPA|lakhs?|lac\b/i.test(amount))return null;
   const nums=(amount.match(/[\d,.]+/g)??[]).map(n=>Number(n.replaceAll(',','')));
   if(nums.some(n=>!(n>0))||nums[1]<nums[0])return null;
-  return (/stipend/i.test(label)?'Stipend: ':'')+amount;
+  return (/stipend/i.test(label)?'Stipend: ':'')+amount.trim();
 }
