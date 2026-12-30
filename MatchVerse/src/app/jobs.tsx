@@ -12,7 +12,7 @@ import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
 import { resolveApplyTarget } from '@/lib/directApply';
-import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatAddedLabel, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
@@ -187,7 +187,7 @@ export default function Jobs() {
           {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
           <View style={cardStyles.footerRow}>
             <Text style={cardStyles.time} numberOfLines={1}>
-              {j.postedAt ? formatRelativeDate(j.postedAt) : 'Recently'}
+              {formatAddedLabel(j)}
             </Text>
             <View style={cardStyles.actions}>
               {available ? (

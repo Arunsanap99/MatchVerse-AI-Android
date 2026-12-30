@@ -28,7 +28,7 @@ import { BackHeader } from '@/components/mv/AppHeader';
 import { MatchPill, PrimaryButton, StickyFooter } from '@/components/mv/Primitives';
 import { COLORS } from '@/constants/mockData';
 import { resolveApplyTarget } from '@/lib/directApply';
-import { verifiedJobUrl,resolveApplication, fetchPublishedJobById, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl,resolveApplication, fetchPublishedJobById, formatAddedLabel, formatOriginalPostedDate, type LiveJob } from '@/lib/jobsData';
 import { useAuth } from '@/providers/AuthProvider';
 
 type Tab = 'Company' | 'AI Insights' | 'Overview' | 'Skills' | 'Sources';
@@ -233,7 +233,8 @@ export default function JobDetailScreen() {
               job.experienceLevel ? job.experienceLevel.replace(/[_-]+/g, ' ') : '',
               job.minYears && job.minYears > 0 ? `${job.minYears}+ yrs` : '',
               job.remote ? 'Remote' : job.location ? '' : 'Onsite / Hybrid',
-              `Posted ${formatRelativeDate(job.postedAt)}`,
+              formatAddedLabel(job),
+              formatOriginalPostedDate(job),
             ]
               .filter(Boolean)
               .join(' · ')}

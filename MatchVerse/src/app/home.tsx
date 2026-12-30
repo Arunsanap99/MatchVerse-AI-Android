@@ -16,7 +16,7 @@ import { ui, Mark } from '@/components/mv/Guide';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
-import { fetchPublishedJobs, formatRelativeDate, type LiveJob } from '@/lib/jobsData';
+import { fetchPublishedJobs, formatAddedLabel, type LiveJob } from '@/lib/jobsData';
 import { getSupabaseClient } from '@/lib/supabase';
 const go = (s: string) => router.push(s as never);
 export default function Home() {
@@ -148,7 +148,7 @@ export default function Home() {
         </View>
           <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-          <Text style={ui.muted}>{j.postedAt ? formatRelativeDate(j.postedAt) : 'Recent'}</Text>
+          <Text style={ui.muted}>{formatAddedLabel(j)}</Text>
           {target.kind !== 'unavailable' ? (
             <Pressable
               accessibilityRole="button"

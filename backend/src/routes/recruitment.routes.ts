@@ -24,13 +24,20 @@ import {
   DISCOVERY_FEED_SOURCES,
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
+import {
+  DAY_MS,
+  formatAddedLabel,
+  getFreshnessBucket,
+  MAX_JOB_AGE_DAYS,
+  resolveFreshnessTimestamp,
+} from '../services/catalog/jobFreshness.js';
 import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export const recruitmentRouter = Router();
 
 const CARD_COLUMNS =
-  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, apply_url_kind, source_id, sources, skills, posted_at, expires_at';
+  'id, title, company_id, company_name, location, country, remote, employment_type, experience_level, min_years, max_years, salary_min, salary_max, salary_currency, salary_text, apply_url, apply_url_kind, source_id, sources, skills, posted_at, expires_at, created_at';
 
 function mapJobCard(row: Record<string, unknown>) {
   const sources = Array.isArray(row.sources) ? (row.sources as Array<Record<string, unknown>>) : [];
@@ -55,6 +62,14 @@ function mapJobCard(row: Record<string, unknown>) {
     recruitmentEmail: row.apply_url_kind === 'direct' && /^mailto:[^?]+$/i.test(rawApplyStr) ? rawApplyStr.slice(7) : null,
     recruitmentPhone: row.apply_url_kind === 'direct' && /^tel:\+?\d{7,15}$/i.test(rawApplyStr) ? rawApplyStr.slice(4) : null,
   });
+  const postedAt = typeof row.posted_at === 'string' ? row.posted_at : null;
+  const firstDiscoveredAt =
+    typeof row.first_discovered_at === 'string'
+      ? row.first_discovered_at
+      : typeof row.created_at === 'string'
+        ? row.created_at
+        : null;
+  const freshnessMeta = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
   return {
     id: row.id,
     title: row.title,
@@ -92,7 +107,11 @@ function mapJobCard(row: Record<string, unknown>) {
     source: row.source_id ?? undefined,
     sources,
     skills: Array.isArray(row.skills) ? row.skills : [],
-    postedAt: row.posted_at ?? undefined,
+    postedAt: postedAt ?? undefined,
+    firstDiscoveredAt: firstDiscoveredAt ?? undefined,
+    postedDateSource: freshnessMeta.source,
+    freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
+    addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
     deadline: row.expires_at ?? null,
     description: typeof row.description_text === 'string' ? row.description_text : undefined,
   };
@@ -369,6 +388,7 @@ function mergeHybridJobItems(
     const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
     const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
     const nowIso = new Date().toISOString();
+    const freshnessCutoffIso = new Date(Date.now() - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
     const hasSelectiveFilter = Boolean(
       q || location || company || source || companyId || remote !== undefined ||
       workMode === 'hybrid' || employmentType || category || experience ||
@@ -383,6 +403,7 @@ function mergeHybridJobItems(
       .eq('status', 'published')
       .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
       .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+      .or(`posted_at.gte.${freshnessCutoffIso},and(posted_at.is.null,created_at.gte.${freshnessCutoffIso})`)
       .order(orderCol, { ascending, nullsFirst: false })
       .order('id')
       .range(from, to);

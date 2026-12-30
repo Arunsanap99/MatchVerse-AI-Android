@@ -25,6 +25,10 @@ export interface LiveJob {
   sources: { sourceId?: string; applyUrl?: string; jobDetailsUrl?: string; companyWebsiteUrl?: string; companyCareersUrl?: string; applyUrlKind?: ApplyUrlKind }[];
   skills: string[];
   postedAt: string | null;
+  firstDiscoveredAt?: string | null;
+  postedDateSource?: 'employer' | 'discovered';
+  freshnessBucket?: 'today' | '24h' | '7d' | '30d' | 'stale';
+  addedLabel?: string | null;
   expiresAt: string | null;
 }
 
@@ -85,6 +89,10 @@ function mapApiJob(r: Record<string, unknown>): LiveJob {
     sources: rawSources,
     skills: r.skills,
     posted_at: r.postedAt,
+    first_discovered_at: r.firstDiscoveredAt,
+    posted_date_source: r.postedDateSource,
+    freshness_bucket: r.freshnessBucket,
+    added_label: r.addedLabel,
     expires_at: r.deadline ?? r.expiresAt,
   });
 }
@@ -171,6 +179,27 @@ function mapJob(r: Record<string, unknown>): LiveJob {
     sources,
     skills: Array.isArray(r.skills) ? r.skills.map(String) : [],
     postedAt: typeof r.posted_at === 'string' ? r.posted_at : null,
+    firstDiscoveredAt:
+      typeof r.first_discovered_at === 'string'
+        ? r.first_discovered_at
+        : typeof r.created_at === 'string'
+          ? r.created_at
+          : null,
+    postedDateSource:
+      r.posted_date_source === 'employer' || r.posted_date_source === 'discovered'
+        ? r.posted_date_source
+        : typeof r.posted_at === 'string' && r.posted_at
+          ? 'employer'
+          : 'discovered',
+    freshnessBucket:
+      r.freshness_bucket === 'today' ||
+      r.freshness_bucket === '24h' ||
+      r.freshness_bucket === '7d' ||
+      r.freshness_bucket === '30d' ||
+      r.freshness_bucket === 'stale'
+        ? r.freshness_bucket
+        : undefined,
+    addedLabel: typeof r.added_label === 'string' ? r.added_label : null,
     expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
   };
 }
@@ -189,6 +218,45 @@ export function formatRelativeDate(iso: string | null): string {
   if (days === 1) return '1 day ago';
   if (days < 30) return `${days} days ago`;
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+export function formatAddedLabel(job: Pick<LiveJob, 'addedLabel' | 'firstDiscoveredAt' | 'postedAt'>): string {
+  if (job.addedLabel) return job.addedLabel;
+  const iso = job.firstDiscoveredAt ?? job.postedAt;
+  if (!iso) return 'Recently added';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return 'Recently added';
+  const prefix = job.firstDiscoveredAt ? 'Added' : 'Posted';
+  const diffMs = Math.max(0, Date.now() - ms);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 5) return `${prefix} just now`;
+  if (mins < 60) return `${prefix} ${mins} min ago`;
+  const hrs = Math.floor(diffMs / 3_600_000);
+  if (hrs === 1) return `${prefix} 1 hour ago`;
+  if (hrs < 12) return `${prefix} ${hrs} hours ago`;
+  const now = new Date();
+  const d = new Date(ms);
+  if (
+    now.getFullYear() === d.getFullYear() &&
+    now.getMonth() === d.getMonth() &&
+    now.getDate() === d.getDate()
+  ) {
+    return `${prefix} Today`;
+  }
+  const days = Math.floor(diffMs / 86_400_000);
+  if (days <= 1) return `${prefix} yesterday`;
+  if (days < 30) return `${prefix} ${days} days ago`;
+  return `${prefix} ${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
+}
+
+export function formatOriginalPostedDate(job: Pick<LiveJob, 'postedAt' | 'firstDiscoveredAt' | 'postedDateSource'>): string {
+  if (job.postedAt && !Number.isNaN(Date.parse(job.postedAt))) {
+    return `Posted by employer: ${new Date(job.postedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  }
+  if (job.firstDiscoveredAt && !Number.isNaN(Date.parse(job.firstDiscoveredAt))) {
+    return `Posting date unavailable · Discovered: ${new Date(job.firstDiscoveredAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  }
+  return 'Posting date unavailable';
 }
 
 export async function fetchPublishedJobs(params?: {

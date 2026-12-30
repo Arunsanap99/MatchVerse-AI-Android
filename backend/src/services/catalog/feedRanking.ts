@@ -1,3 +1,8 @@
+import {
+  freshnessBucketRank,
+  getFreshnessBucket,
+  isJobWithinFreshnessWindow,
+} from './jobFreshness.js';
 import { isIndiaEligibleLocation } from './catalogProvider.js';
 
 export const DISCOVERY_FEED_SOURCES = [
@@ -148,6 +153,14 @@ export function mergeAndRankHybridJobs(
   const seenKeys = new Set<string>();
   const merged: Record<string, unknown>[] = [];
   for (const item of [...primary, ...secondary]) {
+    if (
+      !isJobWithinFreshnessWindow(
+        typeof item.postedAt === 'string' ? item.postedAt : null,
+        typeof item.firstDiscoveredAt === 'string' ? item.firstDiscoveredAt : null,
+      )
+    ) {
+      continue;
+    }
     const id = typeof item.id === 'string' ? item.id : '';
     const key = dedupKeyForJobCard(item);
     if ((id && seenIds.has(id)) || seenKeys.has(key)) continue;
@@ -169,7 +182,20 @@ export function mergeAndRankHybridJobs(
       const rankDiff = indiaPriorityRank(a) - indiaPriorityRank(b);
       if (rankDiff !== 0) return rankDiff;
     }
-    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
+    const bucketA = freshnessBucketRank(
+      getFreshnessBucket(
+        typeof a.postedAt === 'string' ? a.postedAt : null,
+        typeof a.firstDiscoveredAt === 'string' ? a.firstDiscoveredAt : null,
+      ),
+    );
+    const bucketB = freshnessBucketRank(
+      getFreshnessBucket(
+        typeof b.postedAt === 'string' ? b.postedAt : null,
+        typeof b.firstDiscoveredAt === 'string' ? b.firstDiscoveredAt : null,
+      ),
+    );
+    if (bucketA !== bucketB) return bucketA - bucketB;
+    return (Date.parse(String(b.postedAt ?? b.firstDiscoveredAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? a.firstDiscoveredAt ?? '')) || 0);
   });
 
   if (options?.balanceSources && sort === 'newest') {

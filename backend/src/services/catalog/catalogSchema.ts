@@ -49,6 +49,7 @@ export interface FirestoreJobRecord {
   vacancy_verified_at: string | null;
   vacancy_verification_evidence: string | null;
   posted_at: string | null;
+  first_discovered_at?: string | null;
   expires_at: string | null;
   last_seen_at: string;
   created_at: string;
