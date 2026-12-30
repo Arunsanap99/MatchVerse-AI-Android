@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 
 import { env } from '../config/env.js';
-import { getFirestoreDoc } from '../lib/firestore.js';
+import { firestoreQuota, getFirestoreDoc } from '../lib/firestore.js';
 import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
@@ -107,9 +107,13 @@ const SUGGESTIONS_TTL_MS = 20_000;
 const SUGGESTIONS_MAX_ENTRIES = 100;
 
 const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
-const JOBS_LIST_TTL_MS = 15_000;
+const JOBS_LIST_TTL_MS = 60_000;
 const JOBS_LIST_MAX_ENTRIES = 60;
 const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
+
+let discoveryPoolCache: { value: Record<string, unknown>[]; expiresAt: number } | null = null;
+let discoveryPoolInflight: Promise<Record<string, unknown>[]> | null = null;
+const DISCOVERY_POOL_TTL_MS = 120_000;
 
 const UUID_SCHEMA = z.string().uuid();
 
@@ -122,6 +126,7 @@ function syncCacheWithCatalogVersion(): void {
     overviewCache = null;
     jobsListCache.clear();
     suggestionsCache.clear();
+    discoveryPoolCache = null;
   }
 }
 
@@ -129,6 +134,7 @@ export function clearPublicJobsCache(): void {
   overviewCache = null;
   jobsListCache.clear();
   suggestionsCache.clear();
+  discoveryPoolCache = null;
   clearFirestoreCatalogCache();
   lastSeenCatalogVersion = getCatalogCacheVersion();
 }
@@ -482,8 +488,13 @@ function mergeHybridJobItems(
 
       const fetchDiscoveryPool = async (): Promise<Record<string, unknown>[]> => {
         if (!isDefaultHomeFeed) return [];
-        const nowIso = new Date().toISOString();
-        const slices = await Promise.allSettled(
+        const nowMs = Date.now();
+        if (discoveryPoolCache && discoveryPoolCache.expiresAt > nowMs) {
+          return discoveryPoolCache.value;
+        }
+        if (discoveryPoolInflight) return discoveryPoolInflight;
+        const nowIso = new Date(nowMs).toISOString();
+        discoveryPoolInflight = Promise.allSettled(
           DISCOVERY_FEED_SOURCES.map((srcId) =>
             supabase
               .from('jobs')
@@ -498,79 +509,110 @@ function mergeHybridJobItems(
               .order('posted_at', { ascending: false, nullsFirst: false })
               .limit(4),
           ),
-        );
-        const rows: Record<string, unknown>[] = [];
-        for (const s of slices) {
-          if (s.status === 'fulfilled' && Array.isArray(s.value.data)) {
-            for (const r of s.value.data) rows.push(mapJobCard(r as Record<string, unknown>));
-          }
-        }
-        return rows;
+        )
+          .then((slices) => {
+            const rows: Record<string, unknown>[] = [];
+            for (const s of slices) {
+              if (s.status === 'fulfilled' && Array.isArray(s.value.data)) {
+                for (const r of s.value.data) rows.push(mapJobCard(r as Record<string, unknown>));
+              }
+            }
+            discoveryPoolCache = { value: rows, expiresAt: Date.now() + DISCOVERY_POOL_TTL_MS };
+            return rows;
+          })
+          .finally(() => {
+            discoveryPoolInflight = null;
+          });
+        return discoveryPoolInflight;
       };
 
-      const discoveryWithTimeout = Promise.race([
-        fetchDiscoveryPool(),
-        new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 2_000)),
-      ]);
+      const runHybrid = async (): Promise<Record<string, unknown>> => {
+        const discoveryWithTimeout = Promise.race([
+          fetchDiscoveryPool(),
+          new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 1_500)),
+        ]);
 
-      const [fbRes, sbRes, discoveryItems] = await Promise.allSettled([
-        listFirestoreJobs({
-          q,
-          location,
-          company,
-          source,
-          companyId,
-          workMode,
-          experience,
-          employmentType,
-          category,
-          driveType,
-          skill,
-          market,
-          postedWithinDays: Number.isNaN(postedWithinDays) ? undefined : postedWithinDays,
-          hasSalary,
-          salaryMin: Number.isFinite(salaryMin) ? salaryMin : undefined,
-          salaryMax: Number.isFinite(salaryMax) ? salaryMax : undefined,
+        // Skip Firestore roundtrip immediately while remote HTTP 429 cooldown is active.
+        const fbPromise = firestoreQuota.isRemoteExhausted()
+          ? Promise.resolve({ items: [], total: 0, page, limit, nextCursor: null })
+          : listFirestoreJobs({
+              q,
+              location,
+              company,
+              source,
+              companyId,
+              workMode,
+              experience,
+              employmentType,
+              category,
+              driveType,
+              skill,
+              market,
+              postedWithinDays: Number.isNaN(postedWithinDays) ? undefined : postedWithinDays,
+              hasSalary,
+              salaryMin: Number.isFinite(salaryMin) ? salaryMin : undefined,
+              salaryMax: Number.isFinite(salaryMax) ? salaryMax : undefined,
+              sort,
+              remote,
+              page,
+              limit,
+            });
+
+        const [fbRes, sbRes, discoveryItems] = await Promise.allSettled([
+          fbPromise,
+          sbWithTimeout,
+          discoveryWithTimeout,
+        ]);
+        const fbItems =
+          fbRes.status === 'fulfilled'
+            ? fbRes.value.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>))
+            : [];
+        const sbItems =
+          sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
+        const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
+        if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
+        if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
+        const indiaFirst =
+          market === 'india' ||
+          Boolean(!location && !source && !company && !companyId && market !== 'all');
+        const merged = mergeHybridJobItems(
+          fbItems,
+          [...sbItems, ...extraDiscovery],
           sort,
-          remote,
+          limit,
+          indiaFirst,
+          isDefaultHomeFeed,
+        );
+        const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
+        const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
+        const total = Math.max(fbTotal, sbTotal, merged.length);
+        return {
+          items: merged,
+          total,
           page,
           limit,
-        }),
-        sbWithTimeout,
-        discoveryWithTimeout,
-      ]);
-      const fbItems =
-        fbRes.status === 'fulfilled'
-          ? fbRes.value.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>))
-          : [];
-      const sbItems =
-        sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
-      const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
-      if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
-      if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
-      const indiaFirst =
-        market === 'india' ||
-        Boolean(!location && !source && !company && !companyId && market !== 'all');
-      const merged = mergeHybridJobItems(
-        fbItems,
-        [...sbItems, ...extraDiscovery],
-        sort,
-        limit,
-        indiaFirst,
-        isDefaultHomeFeed,
-      );
-      const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
-      const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
-      const total = Math.max(fbTotal, sbTotal, merged.length);
-      payload = {
-        items: merged,
-        total,
-        page,
-        limit,
-        nextCursor: merged.length >= limit ? String(page + 1) : null,
+          nextCursor: merged.length >= limit ? String(page + 1) : null,
+        };
       };
+
+      if (canCache) {
+        let inflight = jobsListInflight.get(cacheKey);
+        if (!inflight) {
+          inflight = runHybrid().finally(() => jobsListInflight.delete(cacheKey));
+          jobsListInflight.set(cacheKey, inflight);
+        }
+        payload = await inflight;
+        if (jobsListCache.size >= JOBS_LIST_MAX_ENTRIES) {
+          const oldest = jobsListCache.keys().next().value;
+          if (oldest) jobsListCache.delete(oldest);
+        }
+        jobsListCache.set(cacheKey, { value: payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
+        res.setHeader('X-Cache', 'MISS');
+      } else {
+        payload = await runHybrid();
+      }
       res.setHeader('X-Catalog-Provider', 'hybrid');
-      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=90');
+      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
       res.json(payload);
       return;
     }
