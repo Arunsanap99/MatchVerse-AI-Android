@@ -14,6 +14,7 @@ import {
   getFirestoreCompanyById,
   getFirestoreJobById,
   getFirestoreSuggestions,
+  isIndiaEligibleLocation,
   listFirestoreCompanies,
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
@@ -277,11 +278,8 @@ function dedupKeyForCard(item: Record<string, unknown>): string {
   return `k::${company}::${title}::${loc}`;
 }
 
-const HYBRID_INDIA_RE = /\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurugram|gurgaon|chennai|kolkata|ahmedabad|jaipur|indore|kochi|coimbatore|nashik|aurangabad|nagpur|surat|vadodara)\b|,\s*in\b/i;
-
 function hybridIndiaRank(item: Record<string, unknown>): number {
-  const loc = `${String(item.country ?? '')} ${String(item.location ?? '')}`;
-  if (HYBRID_INDIA_RE.test(loc)) return 0;
+  if (isIndiaEligibleLocation(String(item.country ?? ''), String(item.location ?? ''))) return 0;
   if (item.remote === true) return 1;
   return 2;
 }

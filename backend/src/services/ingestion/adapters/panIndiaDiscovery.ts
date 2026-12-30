@@ -80,10 +80,15 @@ const CHECKPOINT_ID = 'pan_india_discovery';
 
 interface PanIndiaState {
   regionCursor: number;
+  hubCursor: number;
   categoryCursor: number;
   totalRuns: number;
   totalDiscovered: number;
   totalAtsBoardsRegistered: number;
+  providerStats: {
+    tavily: { calls: number; hits: number };
+    exa: { calls: number; hits: number };
+  };
   lastRunAt: string | null;
   lastRegion: string | null;
   lastCategory: string | null;
@@ -93,10 +98,15 @@ interface PanIndiaState {
 
 const state: PanIndiaState = {
   regionCursor: 0,
+  hubCursor: 0,
   categoryCursor: 0,
   totalRuns: 0,
   totalDiscovered: 0,
   totalAtsBoardsRegistered: 0,
+  providerStats: {
+    tavily: { calls: 0, hits: 0 },
+    exa: { calls: 0, hits: 0 },
+  },
   lastRunAt: null,
   lastRegion: null,
   lastCategory: null,
@@ -111,7 +121,14 @@ async function loadCheckpointOnce(): Promise<void> {
     const doc = await getFirestoreDoc<Partial<PanIndiaState>>('sync_checkpoints', CHECKPOINT_ID);
     if (doc?.data) {
       if (typeof doc.data.regionCursor === 'number') state.regionCursor = doc.data.regionCursor;
+      if (typeof doc.data.hubCursor === 'number') state.hubCursor = doc.data.hubCursor;
       if (typeof doc.data.categoryCursor === 'number') state.categoryCursor = doc.data.categoryCursor;
+      if (doc.data.providerStats) {
+        state.providerStats = {
+          tavily: doc.data.providerStats.tavily ?? state.providerStats.tavily,
+          exa: doc.data.providerStats.exa ?? state.providerStats.exa,
+        };
+      }
       if (typeof doc.data.totalRuns === 'number') state.totalRuns = doc.data.totalRuns;
       if (typeof doc.data.totalDiscovered === 'number') state.totalDiscovered = doc.data.totalDiscovered;
       if (typeof doc.data.totalAtsBoardsRegistered === 'number') state.totalAtsBoardsRegistered = doc.data.totalAtsBoardsRegistered;
@@ -127,10 +144,12 @@ async function loadCheckpointOnce(): Promise<void> {
 async function saveCheckpoint(): Promise<void> {
   await setFirestoreDoc('sync_checkpoints', CHECKPOINT_ID, {
     regionCursor: state.regionCursor,
+    hubCursor: state.hubCursor,
     categoryCursor: state.categoryCursor,
     totalRuns: state.totalRuns,
     totalDiscovered: state.totalDiscovered,
     totalAtsBoardsRegistered: state.totalAtsBoardsRegistered,
+    providerStats: state.providerStats,
     lastRunAt: state.lastRunAt,
     lastRegion: state.lastRegion,
     lastCategory: state.lastCategory,
@@ -438,21 +457,27 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
   };
 
   for (const region of selectedRegions) {
-    const cityLabel = options?.city?.trim() || region.hubs[0] || region.name;
+    const cityLabel = options?.city?.trim() || region.hubs[state.hubCursor % region.hubs.length] || region.name;
+    if (!options?.city?.trim()) state.hubCursor += 1;
     const baseQuery = options?.keyword?.trim()
       ? `${options.keyword.trim()} ${cityLabel} India`
       : `${category.terms} ${cityLabel} India`;
 
-    out.regionsScanned.push(options?.city?.trim() ? `${cityLabel}, ${region.name}` : region.name);
+    out.regionsScanned.push(`${cityLabel}, ${region.name}`);
     if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);
 
     // Pass 1: Official ATS boards ONLY (prevents LinkedIn directory pages crowding out ATS hits)
     let atsHits = 0;
     for (const provider of providers) {
       try {
+        state.providerStats[provider].calls += 1;
         const rows = await runProviderQuery(provider, baseQuery, ATS_ONLY_DOMAINS, 8);
-        atsHits += await acceptRows(rows, region, cityLabel, false);
-        if (atsHits > 0) break;
+        const hits = await acceptRows(rows, region, cityLabel, false);
+        atsHits += hits;
+        if (hits > 0) {
+          state.providerStats[provider].hits += hits;
+          break;
+        }
       } catch (err) {
         out.errors += 1;
         state.lastError = err instanceof Error ? err.message : String(err);
@@ -464,9 +489,13 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
       const liQuery = `${baseQuery} site:linkedin.com/jobs/view`;
       for (const provider of providers) {
         try {
+          state.providerStats[provider].calls += 1;
           const rows = await runProviderQuery(provider, liQuery, ['linkedin.com'], 8);
           const liHits = await acceptRows(rows, region, cityLabel, true);
-          if (liHits > 0) break;
+          if (liHits > 0) {
+            state.providerStats[provider].hits += liHits;
+            break;
+          }
         } catch (err) {
           out.errors += 1;
           state.lastError = err instanceof Error ? err.message : String(err);

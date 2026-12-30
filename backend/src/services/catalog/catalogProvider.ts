@@ -155,8 +155,17 @@ export interface JobListFilter {
   limit: number;
 }
 
+const INDIANA_USA_RE = /\b(fort\s+wayne|indianapolis|south\s+bend|evansville|bloomington|lafayette|west\s+lafayette|muncie|terre\s+haute|carmel|fishers|noblesville|kokomo|elkhart|mishawaka|hammond|gary|anderson|columbus,\s*in|indiana)\b/i;
 const INDIA_MATCH_RE =
-  /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|maharashtra|karnataka|tamil\s+nadu|telangana|gujarat|rajasthan|worldwide|anywhere|global|apac)\b|,\s*in$/i;
+  /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|nashik|aurangabad|nagpur|surat|vadodara|coimbatore|mysuru|bhubaneswar|lucknow|kanpur|maharashtra|karnataka|tamil\s+nadu|telangana|gujarat|rajasthan|worldwide|anywhere|global|apac)\b|\bin\s*$/i;
+export function isIndiaEligibleLocation(country?: string | null, location?: string | null): boolean {
+  const c = (country ?? '').trim().toLowerCase();
+  const loc = (location ?? '').trim();
+  if (c === 'us' || c === 'usa' || INDIANA_USA_RE.test(loc)) return false;
+  if (c === 'in' || c === 'ind' || c === 'india') return true;
+  if (INDIA_MATCH_RE.test(loc)) return true;
+  return false;
+}
 const NON_ENGLISH_BOARD_SET = new Set(['jobtech_sweden', 'gupy']);
 const NON_ENGLISH_TEXT_RE =
   /\b(till|och|för|med|sverige|söker|vi\s+söker|tjänst|anställning|händig|tekniker|m\/w\/d|w\/m\/d|d\/m\/w|h\/f|f\/h|gesucht|für|und|desenvolvedor|analista\s+de|estágio|vaga\s+de|código\s+da\s+vaga|ingenieur|kaufmann|kauffrau|mitarbeiter|chargé|technicien|technicienne)\b|[åäöÅÄÖ]/i;
@@ -293,8 +302,7 @@ export async function listFirestoreJobs(
         if (NON_ENGLISH_BOARD_SET.has(j.source_id)) return false;
         const hay = `${j.title ?? ''} ${j.location ?? ''}`;
         if (NON_ENGLISH_TEXT_RE.test(hay)) return false;
-        const locHay = `${j.country ?? ''} ${j.location ?? ''}`;
-        return INDIA_MATCH_RE.test(locHay);
+        return isIndiaEligibleLocation(j.country, j.location);
       });
     }
 
@@ -309,8 +317,7 @@ export async function listFirestoreJobs(
       if (filter.market !== 'all' && !filter.location) {
         const rank = (j: FirestoreJobRecord) => {
           if (NON_ENGLISH_BOARD_SET.has(j.source_id)) return 3;
-          const locHay = `${j.country ?? ''} ${j.location ?? ''}`;
-          if (INDIA_MATCH_RE.test(locHay)) return 0;
+          if (isIndiaEligibleLocation(j.country, j.location)) return 0;
           if (j.remote && !NON_ENGLISH_TEXT_RE.test(`${j.title ?? ''} ${j.location ?? ''}`)) return 1;
           return 2;
         };
