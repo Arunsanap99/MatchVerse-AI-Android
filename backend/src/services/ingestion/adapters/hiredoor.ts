@@ -10,6 +10,7 @@ import {
 } from '../../jobDiscovery/companyContactExtractor.js';
 import { extractDirectApplyLinkFromHtml, isValidCompanyLogo } from '../../jobDiscovery/directApplyExtractor.js';
 import { deduplicateJobs } from '../dedup.js';
+import { sharedDiscoveryQueue } from '../discoveryQueue.js';
 import { emitScanLog } from '../logStream.js';
 import { persistJobs } from '../runner.js';
 import {
@@ -1410,7 +1411,12 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
 
           if (!channel.shouldPublish || !channel.url || !officialApplyUrl) {
             state.skippedNoApplyCount++;
-            log(`Skipped "${cleanTitle}" (${cleanCompany}) — no official external apply URL found.`, 'warn');
+            sharedDiscoveryQueue.enqueue(
+              `hiredoor:${`${cleanCompany}|${cleanTitle}`.toLowerCase()}`,
+              'application_url',
+              { sourceId: 'hiredoor', companyName: cleanCompany },
+            );
+            log(`Queued unresolved "${cleanTitle}" (${cleanCompany}) for independent URL resolution.`, 'warn');
             continue;
           }
 

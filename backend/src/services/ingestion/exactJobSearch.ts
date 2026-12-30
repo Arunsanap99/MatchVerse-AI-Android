@@ -452,7 +452,19 @@ export async function discoverExactJobUrl(
   let lastResult: ExactJobSearchResult | null = null;
   let lastError: string | null = null;
 
+  const PROVIDER_HOST: Partial<Record<AuthorizedSearchProvider, string>> = {
+    tavily: 'api.tavily.com',
+    exa: 'api.exa.ai',
+    brave: 'api.search.brave.com',
+    google_cse: 'www.googleapis.com',
+    serper: 'google.serper.dev',
+  };
+
   for (const activeProvider of providerList) {
+    const pHost = PROVIDER_HOST[activeProvider];
+    if (pHost && !options?.fetchCandidates && sharedDiscoveryQueue.isDomainCoolingDown(pHost)) {
+      continue;
+    }
     try {
       let candidates = await fetcher(activeProvider, query, includeDomains);
       let result = selectVerifiedSearchDestination(input, candidates, activeProvider, query);
@@ -499,7 +511,12 @@ export async function discoverExactJobUrl(
       // Otherwise continue to next configured provider (e.g. Tavily -> Exa)
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
-      // Graceful fallback to next provider on timeout / HTTP 429 / transient error
+      // Put quota-exhausted / rate-limited providers into cooldown so subsequent lookups skip straight to fallback
+      if (pHost && /HTTP\s+(402|429|432)\b/i.test(lastError)) {
+        const cooldownMs = /432|402/.test(lastError) ? 6 * 60 * 60 * 1000 : 5 * 60 * 1000;
+        sharedDiscoveryQueue.setDomainCooldown(pHost, cooldownMs);
+      }
+      // Graceful fallback to next provider on timeout / HTTP 429 / HTTP 432 / transient error
     }
   }
 
