@@ -11,6 +11,11 @@ import { extractDirectApplyLinkFromHtml, isValidCompanyLogo } from '../../jobDis
 import { deduplicateJobs } from '../dedup.js';
 import { emitScanLog } from '../logStream.js';
 import { persistJobs } from '../runner.js';
+import {
+  persistJobsToFirestorePrimary,
+  shouldWriteToFirestoreIngestion,
+  shouldWriteToSupabaseTransition,
+} from '../../catalog/firestoreIngestion.js';
 import type { NormalizedJob, RawJobCandidate } from '../types.js';
 import { isValidCompanyLogoUrl, validateAndNormalizeJobWithReason } from '../validator.js';
 
@@ -1083,22 +1088,49 @@ async function extractJobDetail(
 
 async function flushBatch(batch: NormalizedJob[]): Promise<void> {
   if (!batch.length) return;
-  const admin = getSupabaseAdminClient();
-  if (!admin) {
-    throw new Error('Supabase admin client is not configured.');
-  }
   const deduped = deduplicateJobs(batch);
-  const res = await persistJobs(admin, deduped);
-  state.savedCount += res.inserted;
-  state.updatedCount += res.updated;
-  state.duplicateCount += res.skipped;
-  if (res.errors.length) {
-    state.errorsCount += res.errors.length;
-    state.lastError = res.errors[0];
-    log(`Batch persist warnings: ${res.errors.slice(0, 3).join(' | ')}`, 'warn');
+  let inserted = 0;
+  let updated = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+
+  if (shouldWriteToFirestoreIngestion()) {
+    try {
+      const fb = await persistJobsToFirestorePrimary(deduped);
+      inserted = fb.jobs.inserted;
+      updated = fb.jobs.updated;
+      skipped = Math.max(0, deduped.length - inserted - updated);
+      errors.push(...fb.companies.errors, ...fb.jobs.errors);
+    } catch (err) {
+      errors.push(`firebase: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const admin = getSupabaseAdminClient();
+  if (admin && shouldWriteToSupabaseTransition()) {
+    try {
+      const sb = await persistJobs(admin, deduped);
+      if (!shouldWriteToFirestoreIngestion()) {
+        inserted = sb.inserted;
+        updated = sb.updated;
+        skipped = sb.skipped;
+      }
+      errors.push(...sb.errors);
+    } catch (err) {
+      errors.push(`supabase: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  state.savedCount += inserted;
+  state.updatedCount += updated;
+  state.duplicateCount += skipped;
+  if (errors.length) {
+    state.errorsCount += errors.length;
+    state.lastError = errors[0];
+    log(`Batch persist warnings: ${errors.slice(0, 3).join(' | ')}`, 'warn');
   } else {
     log(
-      `Batch saved: +${res.inserted} inserted, ${res.updated} updated, ${res.skipped} duplicates (total saved: ${state.savedCount}).`,
+      `Batch saved: +${inserted} inserted, ${updated} updated, ${skipped} duplicates (total saved: ${state.savedCount}).`,
     );
   }
 }
