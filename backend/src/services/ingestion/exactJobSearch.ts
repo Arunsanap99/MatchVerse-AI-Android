@@ -469,6 +469,17 @@ export async function discoverExactJobUrl(
       let candidates = await fetcher(activeProvider, query, includeDomains);
       let result = selectVerifiedSearchDestination(input, candidates, activeProvider, query);
 
+      // Targeted clean-title variation (strips parentheticals like (+PPO)/(Remote)) before LinkedIn fallback
+      if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
+        const cleanTitle = input.title.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+        if (cleanTitle && cleanTitle !== input.title.trim()) {
+          const altQuery = `${input.companyName.trim()} ${cleanTitle} ${input.location ? input.location.split(',')[0].trim() : ''} careers apply`.trim();
+          const altCandidates = await fetcher(activeProvider, altQuery, includeDomains);
+          candidates = [...candidates, ...altCandidates];
+          result = selectVerifiedSearchDestination(input, candidates, activeProvider, altQuery);
+        }
+      }
+
       // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
       if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
         const liQuery = `${input.companyName.trim()} ${input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} site:linkedin.com/jobs/view`.trim();

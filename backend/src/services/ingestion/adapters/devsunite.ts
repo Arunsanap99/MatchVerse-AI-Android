@@ -1,3 +1,4 @@
+import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../../lib/supabase.js';
 import { shouldWriteToSupabaseTransition } from '../../catalog/firestoreIngestion.js';
 import type { RawJobCandidate } from '../types.js';
@@ -271,12 +272,19 @@ async function discoverPathsFromHubs(): Promise<SitemapJobEntry[]> {
 }
 
 export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
-  const [sitemapEntries, existingSlugs] = await Promise.all([
+  const [sitemapEntries, existingSlugs, cpDoc] = await Promise.all([
     discoverPathsFromSitemaps(),
     fetchExistingDevsUniteSlugs(),
+    getFirestoreDoc<{ cursor?: number }>('sync_checkpoints', 'devsunite').catch(() => null),
   ]);
   const entries = sitemapEntries.length > 0 ? sitemapEntries : await discoverPathsFromHubs();
-  const paths = prioritizeDevsUniteEntries(entries, existingSlugs, MAX_JOBS);
+  const ordered = prioritizeDevsUniteEntries(entries, existingSlugs, 0);
+  const batchLimit = MAX_JOBS > 0 ? MAX_JOBS : 60;
+  const startCursor = typeof cpDoc?.data?.cursor === 'number' && cpDoc.data.cursor >= 0 && cpDoc.data.cursor < ordered.length
+    ? cpDoc.data.cursor
+    : 0;
+  const paths = ordered.slice(startCursor, startCursor + batchLimit);
+  const nextCursor = startCursor + paths.length >= ordered.length ? 0 : startCursor + paths.length;
 
   const jobs: RawJobCandidate[] = [];
   const seenIds = new Set<string>();
@@ -305,5 +313,14 @@ export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
     }
     if (i + CONCURRENCY < paths.length) await new Promise((r) => setTimeout(r, BATCH_DELAY_MS));
   }
+
+  await setFirestoreDoc('sync_checkpoints', 'devsunite', {
+    cursor: nextCursor,
+    totalEntries: ordered.length,
+    batchFetched: jobs.length,
+    lastRunAt: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  }).catch(() => {});
+
   return jobs;
 }
