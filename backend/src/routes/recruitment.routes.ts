@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { z } from 'zod';
 
 import { env } from '../config/env.js';
+import { getFirestoreDoc } from '../lib/firestore.js';
 import { logError } from '../lib/logger.js';
 import { getSupabaseAdminClient, getSupabasePublicClient } from '../lib/supabase.js';
 import { batchResolveCompanyBrands, resolveCompanyOverview } from '../services/companyBrand.js';
@@ -127,18 +128,41 @@ function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, '\\$&');
 }
 
+let latestScanCache: { value: string | null; expiresAt: number } | null = null;
+async function resolveLatestScanAt(baseLastScan: string | null): Promise<string | null> {
+  if (latestScanCache && latestScanCache.expiresAt > Date.now()) {
+    const baseMs = baseLastScan ? Date.parse(baseLastScan) : 0;
+    const cachedMs = latestScanCache.value ? Date.parse(latestScanCache.value) : 0;
+    return baseMs >= cachedMs ? baseLastScan : latestScanCache.value;
+  }
+  const candidates = [baseLastScan].filter((x): x is string => Boolean(x));
+  const [panCp, liCp] = await Promise.all([
+    getFirestoreDoc<{ lastRunAt?: string }>('sync_checkpoints', 'pan_india_discovery').catch(() => null),
+    getFirestoreDoc<{ lastRunAt?: string }>('sync_checkpoints', 'linkedin_public_search').catch(() => null),
+  ]);
+  if (panCp?.data?.lastRunAt) candidates.push(panCp.data.lastRunAt);
+  if (liCp?.data?.lastRunAt) candidates.push(liCp.data.lastRunAt);
+  const best = candidates
+    .map((ts) => ({ ts, ms: Date.parse(ts) }))
+    .filter((x) => Number.isFinite(x.ms))
+    .sort((a, b) => b.ms - a.ms)[0]?.ts ?? null;
+  latestScanCache = { value: best, expiresAt: Date.now() + 60_000 };
+  return best;
+}
+
 recruitmentRouter.get('/overview', async (_req, res) => {
   if (shouldUseFirestoreForCatalog()) {
     try {
       const stats = await getFirestoreCatalogStats();
       if (stats) {
+        const lastScanAt = await resolveLatestScanAt(stats.last_scan_at ?? null);
         res.setHeader('X-Catalog-Provider', 'firebase');
         res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
         res.json({
           totalJobs: stats.published_jobs,
           totalCompanies: stats.total_companies,
           totalSources: stats.total_sources,
-          lastScanAt: stats.last_scan_at,
+          lastScanAt,
         });
         return;
       }
@@ -253,11 +277,21 @@ function dedupKeyForCard(item: Record<string, unknown>): string {
   return `k::${company}::${title}::${loc}`;
 }
 
+const HYBRID_INDIA_RE = /\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurugram|gurgaon|chennai|kolkata|ahmedabad|jaipur|indore|kochi|coimbatore|nashik|aurangabad|nagpur|surat|vadodara)\b|,\s*in\b/i;
+
+function hybridIndiaRank(item: Record<string, unknown>): number {
+  const loc = `${String(item.country ?? '')} ${String(item.location ?? '')}`;
+  if (HYBRID_INDIA_RE.test(loc)) return 0;
+  if (item.remote === true) return 1;
+  return 2;
+}
+
 function mergeHybridJobItems(
   primary: Record<string, unknown>[],
   secondary: Record<string, unknown>[],
   sort: string,
   limit: number,
+  indiaFirst = false,
 ): Record<string, unknown>[] {
   const seenIds = new Set<string>();
   const seenKeys = new Set<string>();
@@ -279,6 +313,10 @@ function mergeHybridJobItems(
     }
     if (sort === 'oldest') {
       return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
+    }
+    if (indiaFirst) {
+      const rankDiff = hybridIndiaRank(a) - hybridIndiaRank(b);
+      if (rankDiff !== 0) return rankDiff;
     }
     return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
   });
@@ -477,7 +515,7 @@ function mergeHybridJobItems(
         sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
       if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
       if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
-      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit);
+      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit, Boolean(q && market !== 'all' && !location));
       const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
       const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
       const total = Math.max(fbTotal, sbTotal, merged.length);
@@ -584,7 +622,8 @@ recruitmentRouter.get('/companies', async (req, res) => {
           name: c.name,
           website: c.website ?? undefined,
           careersUrl: c.careers_url ?? undefined,
-          logoUrl: c.logo_url ?? undefined,
+          logoUrl: c.logo_url ?? null,
+          logo_url: c.logo_url ?? null,
           industry: c.industry ?? undefined,
           location: c.location ?? undefined,
         })),

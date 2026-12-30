@@ -263,7 +263,9 @@ export async function listFirestoreJobs(
         (filter.salaryMin && filter.salaryMin > 0) ||
         (filter.salaryMax && filter.salaryMax > 0),
     );
-    const fetchLimit = needsPostFilter ? Math.min(250, Math.max(120, page * limit * 6)) : limit + 1;
+    const fetchLimit = needsPostFilter
+      ? Math.min(filter.q ? 500 : 250, Math.max(120, page * limit * 6))
+      : limit + 1;
     const offset = needsPostFilter ? 0 : (page - 1) * limit;
 
     const query: Record<string, unknown> = {
