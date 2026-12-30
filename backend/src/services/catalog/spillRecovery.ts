@@ -1,0 +1,244 @@
+import { firestoreQuota, getPacificDayKey, isFirestoreConfigured } from '../../lib/firestore.js';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+import {
+  claimSpillBatchSupabase,
+  markSpillItemDone,
+  markSpillItemRetryOrDeadLetter,
+  reserveDistributedFirestoreQuota,
+} from './distributedReliability.js';
+import { upsertCompaniesIncremental, upsertJobsIncremental } from './catalogProvider.js';
+import { syncDiscoveredBoardsToFirestore, type DiscoveredBoardRecord } from './firestoreDiscoverySync.js';
+import {
+  computeContentHash,
+  type FirestoreCompanyRecord,
+  type FirestoreJobRecord,
+} from './catalogSchema.js';
+import { isDeadlineOpen } from '../ingestion/discoveryIntegrity.js';
+
+export interface DurableSpillQueueCounts {
+  pending: number;
+  processing: number;
+  done: number;
+  dead_letter: number;
+  total: number;
+}
+
+export interface DistributedQuotaSnapshot {
+  day_pt: string;
+  reads: number;
+  writes: number;
+  deletes: number;
+  by_subsystem: Record<string, { reads?: number; writes?: number; deletes?: number }>;
+  updated_at: string | null;
+}
+
+export async function getDurableSpillQueueCounts(): Promise<DurableSpillQueueCounts> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return { pending: 0, processing: 0, done: 0, dead_letter: 0, total: 0 };
+  const statuses = ['pending', 'processing', 'done', 'dead_letter'] as const;
+  const counts = await Promise.all(
+    statuses.map((st) =>
+      admin
+        .from('firestore_spill_queue')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', st)
+        .then((r) => r.count ?? 0),
+    ),
+  );
+  const [pending, processing, done, dead_letter] = counts;
+  return { pending, processing, done, dead_letter, total: pending + processing + done + dead_letter };
+}
+
+export async function getDistributedQuotaToday(): Promise<DistributedQuotaSnapshot | null> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return null;
+  const dayPt = getPacificDayKey();
+  const { data, error } = await admin
+    .from('firestore_quota_daily')
+    .select('day_pt, reads, writes, deletes, by_subsystem, updated_at')
+    .eq('day_pt', dayPt)
+    .maybeSingle();
+  if (error || !data) {
+    return { day_pt: dayPt, reads: 0, writes: 0, deletes: 0, by_subsystem: {}, updated_at: null };
+  }
+  return {
+    day_pt: String(data.day_pt),
+    reads: Number(data.reads ?? 0),
+    writes: Number(data.writes ?? 0),
+    deletes: Number(data.deletes ?? 0),
+    by_subsystem: (data.by_subsystem ?? {}) as DistributedQuotaSnapshot['by_subsystem'],
+    updated_at: typeof data.updated_at === 'string' ? data.updated_at : null,
+  };
+}
+
+/**
+ * Hydrates in-memory FirestoreQuotaGuard from Supabase `firestore_quota_daily`
+ * so daily quota usage survives Render restarts and container deploys.
+ */
+export async function hydrateFirestoreQuotaFromLedger(): Promise<DistributedQuotaSnapshot | null> {
+  const snap = await getDistributedQuotaToday().catch(() => null);
+  if (snap) {
+    firestoreQuota.applyLedgerState({
+      dayPt: snap.day_pt,
+      reads: snap.reads,
+      writes: snap.writes,
+      deletes: snap.deletes,
+      updatedAt: snap.updated_at,
+    });
+  }
+  return snap;
+}
+
+/**
+ * Persists accumulated local quota deltas to `firestore_quota_daily` in Supabase.
+ * Never throws; restores deltas on transient Supabase failure.
+ */
+export async function flushFirestoreQuotaToLedger(subsystem: 'ingestion' | 'discovery' = 'ingestion'): Promise<void> {
+  const delta = firestoreQuota.consumePendingDelta();
+  if (!delta.reads && !delta.writes && !delta.deletes) return;
+  try {
+    if (delta.reads > 0) await reserveDistributedFirestoreQuota('read', subsystem, delta.reads);
+    if (delta.writes > 0) await reserveDistributedFirestoreQuota('write', subsystem, delta.writes);
+    if (delta.deletes > 0) await reserveDistributedFirestoreQuota('delete', subsystem, delta.deletes);
+    await hydrateFirestoreQuotaFromLedger();
+  } catch {
+    firestoreQuota.restorePendingDelta(delta);
+  }
+}
+
+/**
+ * Requeues a claimed spill row back to `pending` WITHOUT burning `attempts`
+ * when blocked by global Firestore daily quota exhaustion (`HTTP 429`).
+ */
+export async function releaseSpillItemForQuotaReset(id: string, prevAttempts: number, reason: string): Promise<void> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  const nextTry = new Date(Date.now() + 15 * 60_000).toISOString();
+  await admin
+    .from('firestore_spill_queue')
+    .update({
+      status: 'pending',
+      attempts: Math.max(0, prevAttempts - 1),
+      next_try_at: nextTry,
+      claimed_by: null,
+      claimed_until: null,
+      last_error: reason.slice(0, 500),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id);
+}
+
+export interface SpillDrainResult {
+  claimed: number;
+  replayed: number;
+  quotaBlocked: boolean;
+  failed: number;
+  skipped: boolean;
+}
+
+let drainRunning = false;
+
+/**
+ * Safely drains a bounded batch from durable `public.firestore_spill_queue`.
+ * Uses atomic leases (SKIP LOCKED), never burns attempts on global HTTP 429 quota exhaustion,
+ * and stops immediately on the first 429 so Firestore is never hammered.
+ */
+export async function drainSpillQueueOnce(options?: {
+  workerId?: string;
+  limit?: number;
+  deadlineMs?: number;
+}): Promise<SpillDrainResult> {
+  if (drainRunning || !isFirestoreConfigured()) {
+    return { claimed: 0, replayed: 0, quotaBlocked: false, failed: 0, skipped: true };
+  }
+  await hydrateFirestoreQuotaFromLedger();
+  if (firestoreQuota.snapshot().throttled) {
+    return { claimed: 0, replayed: 0, quotaBlocked: true, failed: 0, skipped: true };
+  }
+
+  drainRunning = true;
+  try {
+    const workerId = options?.workerId ?? `spill-${process.pid}`;
+    const limit = Math.min(100, Math.max(1, options?.limit ?? 25));
+    const deadline = Date.now() + (options?.deadlineMs ?? 60_000);
+    const claimed = await claimSpillBatchSupabase(workerId, limit, 180);
+    if (!claimed.length) {
+      return { claimed: 0, replayed: 0, quotaBlocked: false, failed: 0, skipped: false };
+    }
+
+    let replayed = 0;
+    let failed = 0;
+    let quotaBlocked = false;
+
+    for (let i = 0; i < claimed.length; i++) {
+      const row = claimed[i];
+      if (quotaBlocked || Date.now() >= deadline) {
+        await releaseSpillItemForQuotaReset(row.id, row.attempts, quotaBlocked ? 'firestore_quota_429' : 'drain_deadline');
+        continue;
+      }
+
+      const sub = row.kind === 'source' ? 'discovery' : 'ingestion';
+      const cap = row.kind === 'source' ? 1800 : 3600;
+      const quota = await reserveDistributedFirestoreQuota('write', sub, 1, { subsystemWriteCap: cap });
+      if (!quota.allowed) {
+        quotaBlocked = true;
+        await releaseSpillItemForQuotaReset(row.id, row.attempts, quota.reason ?? 'distributed_quota_limit');
+        continue;
+      }
+
+      try {
+        let ok = false;
+        let hitQuota = false;
+        let errMsg = 'replay_unacknowledged';
+
+        if (row.kind === 'company') {
+          const r = await upsertCompaniesIncremental([row.payload as unknown as FirestoreCompanyRecord]);
+          hitQuota = r.quotaBlocked;
+          ok = !r.quotaBlocked && !r.errors.length && r.inserted + r.updated + r.skippedUnchanged === 1;
+          if (r.errors.length) errMsg = r.errors[0];
+        } else if (row.kind === 'job') {
+          const job = { ...row.payload } as unknown as FirestoreJobRecord;
+          if (!isDeadlineOpen(job.expires_at)) job.status = 'expired';
+          job.content_hash = computeContentHash(job as unknown as Record<string, unknown>);
+          const r = await upsertJobsIncremental([job], undefined, { skipIfNewer: true });
+          hitQuota = r.quotaBlocked;
+          ok = !r.quotaBlocked && !r.errors.length && r.inserted + r.updated + r.skippedUnchanged === 1;
+          if (r.errors.length) errMsg = r.errors[0];
+        } else if (row.kind === 'source' && row.id.startsWith('board_')) {
+          const board = row.payload as unknown as DiscoveredBoardRecord;
+          if (board.ownershipEvidence && board.type && board.slug && board.name) {
+            const r = await syncDiscoveredBoardsToFirestore([board], undefined, { boardsOnly: true });
+            hitQuota = r.quotaBlocked;
+            ok = !r.quotaBlocked && !r.errors.length && r.boardsInserted + r.boardsUpdated + r.boardsSkippedUnchanged === 1;
+            if (r.errors.length) errMsg = r.errors[0];
+          }
+        }
+
+        if (hitQuota) {
+          quotaBlocked = true;
+          await releaseSpillItemForQuotaReset(row.id, row.attempts, errMsg);
+        } else if (ok) {
+          await markSpillItemDone(row.id);
+          replayed++;
+        } else {
+          await markSpillItemRetryOrDeadLetter(row, errMsg);
+          failed++;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+          quotaBlocked = true;
+          await releaseSpillItemForQuotaReset(row.id, row.attempts, msg);
+        } else {
+          await markSpillItemRetryOrDeadLetter(row, msg);
+          failed++;
+        }
+      }
+    }
+
+    await flushFirestoreQuotaToLedger('ingestion');
+    return { claimed: claimed.length, replayed, quotaBlocked, failed, skipped: false };
+  } finally {
+    drainRunning = false;
+  }
+}

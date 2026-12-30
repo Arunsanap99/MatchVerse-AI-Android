@@ -60,6 +60,15 @@ const AGGREGATOR_LISTING_HOSTS = new Set([
   'wellfound.com',
   'jobgether.com',
   'www.jobgether.com',
+  'talentd.in',
+  'www.talentd.in',
+  'freshershunt.in',
+  'www.freshershunt.in',
+  'freshersvoice.com',
+  'www.freshersvoice.com',
+  'weekday.works',
+  'jobs.weekday.works',
+  'www.weekday.works',
   'foundit.in',
   'www.foundit.in',
   'glassdoor.com',
@@ -173,7 +182,15 @@ export function classifyJobUrl(raw: string | null | undefined, sourceId?: string
     ) {
       return 'direct';
     }
-    if (u.searchParams.has('gh_jid') || u.searchParams.has('jobId') || u.searchParams.has('pid')) {
+    if (
+      u.searchParams.has('gh_jid') ||
+      u.searchParams.has('jobId') ||
+      u.searchParams.has('job_id') ||
+      u.searchParams.has('jbID') ||
+      u.searchParams.has('jbid') ||
+      u.searchParams.has('reqId') ||
+      u.searchParams.has('pid')
+    ) {
       return 'direct';
     }
     // Fall back for known direct ATS source IDs whose custom domains host job pages

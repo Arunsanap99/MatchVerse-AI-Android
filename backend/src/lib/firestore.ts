@@ -40,6 +40,11 @@ export interface QuotaSnapshot {
   writePct: number;
   deletePct: number;
   throttled: boolean;
+  remoteQuotaExhausted?: boolean;
+  remoteQuotaBlockedUntil?: string | null;
+  remoteQuotaReason?: string | null;
+  persistedDayPt?: string | null;
+  lastSyncedAt?: string | null;
 }
 
 export class FirestoreQuotaError extends Error {
@@ -98,6 +103,11 @@ export class FirestoreQuotaGuard {
   private readLimit: number;
   private writeLimit: number;
   private deleteLimit: number;
+  private remoteBlockedUntilMs = 0;
+  private remoteBlockedReason: string | null = null;
+  private persistedDayPt: string | null = null;
+  private lastSyncedAt: string | null = null;
+  private pendingDelta = { reads: 0, writes: 0, deletes: 0 };
 
   constructor(limits?: { readLimit?: number; writeLimit?: number; deleteLimit?: number }) {
     this.readLimit = limits?.readLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_READ_LIMIT, 45_000, 100, 50_000);
@@ -112,7 +122,47 @@ export class FirestoreQuotaGuard {
       this.reads = 0;
       this.writes = 0;
       this.deletes = 0;
+      this.remoteBlockedUntilMs = 0;
+      this.remoteBlockedReason = null;
+      this.pendingDelta = { reads: 0, writes: 0, deletes: 0 };
     }
+  }
+
+  markRemoteExhausted(reason: string, cooldownMs = 5 * 60_000, nowMs = Date.now()): void {
+    this.remoteBlockedUntilMs = Math.max(this.remoteBlockedUntilMs, nowMs + Math.max(10_000, cooldownMs));
+    this.remoteBlockedReason = reason.slice(0, 200);
+  }
+
+  clearRemoteExhausted(): void {
+    this.remoteBlockedUntilMs = 0;
+    this.remoteBlockedReason = null;
+  }
+
+  isRemoteExhausted(nowMs = Date.now()): boolean {
+    return this.remoteBlockedUntilMs > nowMs;
+  }
+
+  consumePendingDelta(): { reads: number; writes: number; deletes: number } {
+    const out = { ...this.pendingDelta };
+    this.pendingDelta = { reads: 0, writes: 0, deletes: 0 };
+    return out;
+  }
+
+  restorePendingDelta(delta: { reads: number; writes: number; deletes: number }): void {
+    this.pendingDelta.reads += delta.reads;
+    this.pendingDelta.writes += delta.writes;
+    this.pendingDelta.deletes += delta.deletes;
+  }
+
+  applyLedgerState(state: { dayPt: string; reads: number; writes: number; deletes: number; updatedAt?: string | null }): void {
+    const today = pacificDayKey();
+    if (state.dayPt !== today) return;
+    this.rollIfNeeded();
+    this.reads = Math.max(this.reads, Math.max(0, state.reads));
+    this.writes = Math.max(this.writes, Math.max(0, state.writes));
+    this.deletes = Math.max(this.deletes, Math.max(0, state.deletes));
+    this.persistedDayPt = state.dayPt;
+    this.lastSyncedAt = state.updatedAt ?? new Date().toISOString();
   }
 
   snapshot(now = new Date()): QuotaSnapshot {
@@ -120,6 +170,7 @@ export class FirestoreQuotaGuard {
     const readPct = Math.round((this.reads / Math.max(1, this.readLimit)) * 1000) / 10;
     const writePct = Math.round((this.writes / Math.max(1, this.writeLimit)) * 1000) / 10;
     const deletePct = Math.round((this.deletes / Math.max(1, this.deleteLimit)) * 1000) / 10;
+    const remoteQuotaExhausted = this.isRemoteExhausted(now.getTime());
     return {
       dayUtc: this.dayUtc,
       reads: this.reads,
@@ -131,13 +182,29 @@ export class FirestoreQuotaGuard {
       readPct,
       writePct,
       deletePct,
-      throttled: this.reads >= this.readLimit || this.writes >= this.writeLimit || this.deletes >= this.deleteLimit,
+      throttled:
+        remoteQuotaExhausted ||
+        this.reads >= this.readLimit ||
+        this.writes >= this.writeLimit ||
+        this.deletes >= this.deleteLimit,
+      remoteQuotaExhausted,
+      remoteQuotaBlockedUntil: remoteQuotaExhausted ? new Date(this.remoteBlockedUntilMs).toISOString() : null,
+      remoteQuotaReason: remoteQuotaExhausted ? this.remoteBlockedReason : null,
+      persistedDayPt: this.persistedDayPt,
+      lastSyncedAt: this.lastSyncedAt,
     };
   }
 
   assertCan(op: 'read' | 'write' | 'delete', count = 1, now = new Date()): void {
     this.rollIfNeeded(now);
     if (count <= 0) return;
+    if (this.isRemoteExhausted(now.getTime())) {
+      throw new FirestoreQuotaError(
+        op,
+        `Firestore remote quota cooldown active (${this.remoteBlockedReason ?? 'RESOURCE_EXHAUSTED'})`,
+        this.snapshot(now),
+      );
+    }
     if (op === 'read' && this.reads + count > this.readLimit) {
       throw new FirestoreQuotaError(op, `Firestore daily read budget reached (${this.reads}/${this.readLimit})`, this.snapshot(now));
     }
@@ -152,9 +219,16 @@ export class FirestoreQuotaGuard {
   record(op: 'read' | 'write' | 'delete', count = 1, now = new Date()): void {
     this.rollIfNeeded(now);
     if (count <= 0) return;
-    if (op === 'read') this.reads += count;
-    else if (op === 'write') this.writes += count;
-    else this.deletes += count;
+    if (op === 'read') {
+      this.reads += count;
+      this.pendingDelta.reads += count;
+    } else if (op === 'write') {
+      this.writes += count;
+      this.pendingDelta.writes += count;
+    } else {
+      this.deletes += count;
+      this.pendingDelta.deletes += count;
+    }
   }
 
   setLimits(limits: { readLimit?: number; writeLimit?: number; deleteLimit?: number }): void {
@@ -175,6 +249,9 @@ export class FirestoreQuotaGuard {
     this.reads = 0;
     this.writes = 0;
     this.deletes = 0;
+    this.remoteBlockedUntilMs = 0;
+    this.remoteBlockedReason = null;
+    this.pendingDelta = { reads: 0, writes: 0, deletes: 0 };
   }
 }
 
@@ -465,10 +542,17 @@ async function firestoreFetch(
         },
         signal: init.signal ?? AbortSignal.timeout(15_000),
       });
-      if ((res.status === 429 || res.status === 503 || res.status === 504) && attempt < retries) {
+      if ((res.status === 503 || res.status === 504) && attempt < retries) {
         const delay = 350 * 2 ** attempt + Math.floor(Math.random() * 250);
         await sleep(delay);
         continue;
+      }
+      if (res.status === 429) {
+        firestoreQuota.markRemoteExhausted('Firestore HTTP 429 RESOURCE_EXHAUSTED');
+        return res;
+      }
+      if (res.ok && firestoreQuota.isRemoteExhausted()) {
+        firestoreQuota.clearRemoteExhausted();
       }
       return res;
     } catch (err) {
@@ -493,6 +577,9 @@ async function assertOk(res: Response): Promise<void> {
     grpcStatus = body.error?.status;
   } catch {
     // ignore json parse failure
+  }
+  if (res.status === 429 || grpcStatus === 'RESOURCE_EXHAUSTED') {
+    firestoreQuota.markRemoteExhausted(msg);
   }
   throw new FirestoreApiError(res.status, msg, grpcStatus);
 }
@@ -755,4 +842,8 @@ export async function probeFirestoreConnection(): Promise<{
       databaseId,
     };
   }
+}
+
+export function getPacificDayKey(now = new Date()): string {
+  return pacificDayKey(now);
 }

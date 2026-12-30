@@ -55,6 +55,7 @@ import {
   shouldWriteToFirestoreIngestion,
   shouldWriteToSupabaseTransition,
 } from '../catalog/firestoreIngestion.js';
+import { flushFirestoreQuotaToLedger } from '../catalog/spillRecovery.js';
 import {
   expireDueFirestoreJobs,
   listEnabledFirestoreAtsBoards,
@@ -86,6 +87,8 @@ export interface ScanSummary {
   jobsInserted: number;
   jobsUpdated: number;
   jobsExpired: number;
+  jobsQueuedPending?: number;
+  quotaBlocked?: boolean;
   errorCount: number;
   errors: string[];
 }
@@ -965,24 +968,50 @@ export async function scanOnceFirestoreOnly(
     fetchRows?: () => Promise<{ jobs: RawJobCandidate[]; errors: string[]; scanComplete?: boolean }>;
     adapter?: CatalogWriteAdapter;
     skipMetadataWrites?: boolean;
+    recordSupabaseMeta?: boolean;
   },
 ): Promise<ScanSummary> {
+  const admin = options?.recordSupabaseMeta ? getSupabaseAdminClient() : null;
   let sourceConfig = options?.sourceConfig;
   if (!sourceConfig) {
-    const doc = await getFirestoreDoc<{ enabled?: boolean; config?: Record<string, unknown> }>('job_sources', sourceId);
-    if (!doc) throw new Error(`Source not found in Firestore: ${sourceId}`);
-    if (doc.data.enabled === false) throw new Error('Source disabled');
-    sourceConfig = (doc.data.config ?? {}) as Record<string, unknown>;
+    if (admin) {
+      const { data: sbRow } = await admin
+        .from('job_sources')
+        .select('id, enabled, config')
+        .eq('id', sourceId)
+        .maybeSingle();
+      if (sbRow) {
+        if (sbRow.enabled === false) throw new Error('Source disabled');
+        sourceConfig = (sbRow.config ?? {}) as Record<string, unknown>;
+      }
+    }
+    if (!sourceConfig) {
+      const doc = await getFirestoreDoc<{ enabled?: boolean; config?: Record<string, unknown> }>('job_sources', sourceId);
+      if (!doc) throw new Error(`Source not found in Firestore: ${sourceId}`);
+      if (doc.data.enabled === false) throw new Error('Source disabled');
+      sourceConfig = (doc.data.config ?? {}) as Record<string, unknown>;
+    }
   }
 
-  const scanRunId = randomUUID();
+  let scanRunId: string = randomUUID();
   const started = Date.now();
   const errors: string[] = [];
   let jobsFetched = 0;
   let jobsInserted = 0;
   let jobsUpdated = 0;
   let jobsExpired = 0;
+  let jobsQueuedPending = 0;
+  let quotaBlocked = false;
   let status: 'completed' | 'failed' = 'completed';
+
+  if (!options?.skipMetadataWrites && admin) {
+    const { data: runRow } = await admin
+      .from('scan_runs')
+      .insert({ source_id: sourceId, status: 'running' })
+      .select('id')
+      .maybeSingle();
+    if (runRow?.id) scanRunId = String(runRow.id);
+  }
 
   if (!options?.skipMetadataWrites) {
     await recordFirestoreScanRun({
@@ -1029,20 +1058,34 @@ export async function scanOnceFirestoreOnly(
       const persisted = await persistJobsToFirestorePrimary(deduped, { adapter: options?.adapter });
       jobsInserted = persisted.jobs.inserted;
       jobsUpdated = persisted.jobs.updated;
+      jobsQueuedPending = persisted.jobs.queuedPending;
+      quotaBlocked = persisted.jobs.quotaBlocked || persisted.companies.quotaBlocked;
       errors.push(...persisted.companies.errors, ...persisted.jobs.errors);
     }
 
-    if (!options?.skipMetadataWrites && !errors.length && deduped.length && fetched.scanComplete !== false) {
+    if (!options?.skipMetadataWrites && !errors.length && !quotaBlocked && deduped.length && fetched.scanComplete !== false) {
       jobsExpired = await expireDueFirestoreJobs().catch(() => 0);
     }
-    if (errors.length > 0) status = 'failed';
+    if (errors.length > 0 || quotaBlocked) status = 'failed';
   } catch (err) {
     status = 'failed';
-    errors.push(err instanceof Error ? err.message : String(err));
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) quotaBlocked = true;
+    errors.push(msg);
+  } finally {
+    if (!options?.adapter) {
+      await flushFirestoreQuotaToLedger('ingestion').catch(() => {});
+    }
   }
 
   for (let i = 0; i < errors.length; i++) errors[i] = scanMessage(errors[i]);
   const finishedAt = new Date().toISOString();
+  const meta = {
+    durationMs: Date.now() - started,
+    provider: 'firebase_only',
+    queuedPending: jobsQueuedPending,
+    quotaBlocked,
+  };
 
   if (!options?.skipMetadataWrites) {
     await recordFirestoreScanRun({
@@ -1054,10 +1097,53 @@ export async function scanOnceFirestoreOnly(
       jobs_updated: jobsUpdated,
       jobs_expired: jobsExpired,
       error_count: errors.length,
-      meta: { durationMs: Date.now() - started, provider: 'firebase_primary' },
+      meta,
       finished_at: finishedAt,
     }).catch(() => {});
+
+    if (admin) {
+      if (errors.length > 0) {
+        await admin.from('scan_errors').insert(
+          errors.slice(0, 20).map((message) => ({
+            scan_run_id: scanRunId,
+            source_id: sourceId,
+            stage: quotaBlocked ? 'quota' : 'persist',
+            message: message.slice(0, 1000),
+          })),
+        );
+      }
+      await admin
+        .from('scan_runs')
+        .update({
+          status,
+          jobs_fetched: jobsFetched,
+          jobs_inserted: jobsInserted,
+          jobs_updated: jobsUpdated,
+          jobs_expired: jobsExpired,
+          meta,
+          error_count: errors.length,
+          finished_at: finishedAt,
+        })
+        .eq('id', scanRunId);
+      await admin
+        .from('job_sources')
+        .update({
+          last_scan_at: finishedAt,
+          last_status: status,
+          last_error: errors[0]?.slice(0, 500) ?? null,
+        })
+        .eq('id', sourceId);
+    }
   }
+
+  emitScanLog({
+    sourceId,
+    sourceName: MASTER_SOURCE_CATALOG.find((s) => s.id === sourceId)?.name || sourceId,
+    scanRunId,
+    level: status === 'failed' ? 'error' : 'info',
+    message: `Fetched: ${jobsFetched} | Saved (Firebase): ${jobsInserted} | Updated: ${jobsUpdated} | Queued (spill): ${jobsQueuedPending}${quotaBlocked ? ' | QUOTA BLOCKED (HTTP 429)' : ''}`,
+    meta: { ...meta, status, jobsFetched, jobsInserted, jobsUpdated, jobsExpired },
+  });
 
   return {
     scanRunId,
@@ -1067,6 +1153,8 @@ export async function scanOnceFirestoreOnly(
     jobsInserted,
     jobsUpdated,
     jobsExpired,
+    jobsQueuedPending,
+    quotaBlocked,
     errorCount: errors.length,
     errors: errors.slice(0, 10),
   };
@@ -1078,8 +1166,10 @@ export function scanMessage(message:string){
 async function scanOnce(sourceId: string): Promise<ScanSummary> {
   const admin = getSupabaseAdminClient();
   const fsPrimary = shouldWriteToFirestoreIngestion();
+  // Strict Firebase-only ingestion: NEVER fall back to Supabase for new catalog writes.
+  // Metadata (scan_runs/scan_errors/job_sources) may still be recorded in Supabase for dashboards.
   if (fsPrimary && (!admin || !shouldWriteToSupabaseTransition())) {
-    return scanOnceFirestoreOnly(sourceId);
+    return scanOnceFirestoreOnly(sourceId, { recordSupabaseMeta: Boolean(admin) });
   }
   if (!admin) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY is required on the backend to persist scans.');

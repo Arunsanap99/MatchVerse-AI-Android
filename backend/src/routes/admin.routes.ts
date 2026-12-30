@@ -56,6 +56,11 @@ import {
 } from '../services/catalog/catalogProvider.js';
 import { verifyCatalogParity, verifyFirestoreSampleDocuments } from '../services/catalog/migration.js';
 import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
+import {
+  getDistributedQuotaToday,
+  getDurableSpillQueueCounts,
+  hydrateFirestoreQuotaFromLedger,
+} from '../services/catalog/spillRecovery.js';
 import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
 import { sharedDiscoveryQueue } from '../services/ingestion/discoveryQueue.js';
 import {
@@ -653,25 +658,48 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   router.get('/discovery/firestore-status', async (_req, res) => {
     try {
       const configured = isFirestoreConfigured();
-      const [stats, checkpoint, parity, sampleAudit] = configured
-        ? await Promise.all([
-            getFirestoreCatalogStats().catch(() => null),
-            getSyncCheckpoint('supabase_catalog_migration').catch(() => null),
-            verifyCatalogParity().catch(() => null),
-            verifyFirestoreSampleDocuments(20).catch(() => null),
-          ])
-        : [null, null, null, null];
+      await hydrateFirestoreQuotaFromLedger().catch(() => null);
+      const admin = getSupabaseAdminClient();
+      const since24h = new Date(Date.now() - 24 * 3600000).toISOString();
+      const [stats, checkpoint, parity, sampleAudit, durableSpillQueue, persistedQuota, recentRuns] = await Promise.all([
+        configured ? getFirestoreCatalogStats().catch(() => null) : Promise.resolve(null),
+        configured ? getSyncCheckpoint('supabase_catalog_migration').catch(() => null) : Promise.resolve(null),
+        configured ? verifyCatalogParity().catch(() => null) : Promise.resolve(null),
+        configured ? verifyFirestoreSampleDocuments(20).catch(() => null) : Promise.resolve(null),
+        getDurableSpillQueueCounts().catch(() => ({ pending: 0, processing: 0, done: 0, dead_letter: 0, total: 0 })),
+        getDistributedQuotaToday().catch(() => null),
+        admin
+          ? admin
+              .from('scan_runs')
+              .select('status, jobs_fetched, jobs_inserted, jobs_updated, meta')
+              .gte('started_at', since24h)
+              .limit(500)
+          : Promise.resolve({ data: null, error: null }),
+      ]);
       const spillQueue = readExternalSpillQueue();
+      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
+      const recentScanSummary = {
+        windowHours: 24,
+        runsCount: runRows.length,
+        failedRuns: runRows.filter((r) => r.status === 'failed').length,
+        jobsFetched: runRows.reduce((s, r) => s + Number(r.jobs_fetched ?? 0), 0),
+        jobsInserted: runRows.reduce((s, r) => s + Number(r.jobs_inserted ?? 0), 0),
+        jobsUpdated: runRows.reduce((s, r) => s + Number(r.jobs_updated ?? 0), 0),
+        jobsQueuedPending: runRows.reduce((s, r) => s + Number(r.meta?.jobsQueuedPending ?? 0), 0),
+      };
       res.json({
         catalogProvider: getCatalogProviderMode(),
         ingestionProvider: getIngestionProviderMode(),
         firestoreConfigured: configured,
         firestoreQuota: firestoreQuota.snapshot(),
+        persistedQuota,
         catalogStats: stats,
         migrationCheckpoint: checkpoint,
         catalogParity: parity,
         sampleAudit,
         externalSpillQueueCount: spillQueue.length,
+        durableSpillQueue,
+        recentScanSummary,
         discoveryQueue: sharedDiscoveryQueue.stats(),
       });
     } catch (err) {
@@ -967,7 +995,37 @@ export function createAdminRouter(verifier?: TokenVerifier) {
   router.get('/scans/control', async (_req, res) => {
     try {
       const current = await state();
-      res.json({ ...current, ...workerStatus(current) });
+      const admin = getSupabaseAdminClient();
+      const since24h = new Date(Date.now() - 24 * 3600000).toISOString();
+      const [durableSpillQueue, recentRuns] = await Promise.all([
+        getDurableSpillQueueCounts().catch(() => ({ pending: 0, processing: 0, done: 0, dead_letter: 0, total: 0 })),
+        admin
+          ? admin
+              .from('scan_runs')
+              .select('status, jobs_fetched, jobs_inserted, jobs_updated, meta')
+              .gte('started_at', since24h)
+              .limit(500)
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
+      const recentScanSummary = {
+        windowHours: 24,
+        runsCount: runRows.length,
+        failedRuns: runRows.filter((r) => r.status === 'failed').length,
+        jobsFetched: runRows.reduce((s, r) => s + Number(r.jobs_fetched ?? 0), 0),
+        jobsInserted: runRows.reduce((s, r) => s + Number(r.jobs_inserted ?? 0), 0),
+        jobsUpdated: runRows.reduce((s, r) => s + Number(r.jobs_updated ?? 0), 0),
+        jobsQueuedPending: runRows.reduce((s, r) => s + Number(r.meta?.jobsQueuedPending ?? 0), 0),
+      };
+      const quotaSnap = firestoreQuota.snapshot();
+      res.json({
+        ...current,
+        ...workerStatus(current),
+        durableSpillQueue,
+        recentScanSummary,
+        quotaBlocked: Boolean(quotaSnap.remoteQuotaExhausted || quotaSnap.throttled),
+        quotaDayPt: quotaSnap.persistedDayPt ?? quotaSnap.dayUtc,
+      });
     } catch (err) {
       logError('admin.scans.control', err);
       res.status(500).json({ error: 'Unable to read scan control status.' });

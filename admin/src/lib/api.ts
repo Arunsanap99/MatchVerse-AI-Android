@@ -516,6 +516,34 @@ export interface FirestoreDiscoveryStatus {
     writePct: number;
     deletePct: number;
     throttled: boolean;
+    remoteQuotaExhausted?: boolean;
+    remoteQuotaBlockedUntil?: string | null;
+    remoteQuotaReason?: string | null;
+    persistedDayPt?: string | null;
+    lastSyncedAt?: string | null;
+  };
+  persistedQuota?: {
+    day_pt: string;
+    reads: number;
+    writes: number;
+    deletes: number;
+    updated_at: string | null;
+  } | null;
+  durableSpillQueue?: {
+    pending: number;
+    processing: number;
+    done: number;
+    dead_letter: number;
+    total: number;
+  };
+  recentScanSummary?: {
+    windowHours: number;
+    runsCount: number;
+    failedRuns: number;
+    jobsFetched: number;
+    jobsInserted: number;
+    jobsUpdated: number;
+    jobsQueuedPending: number;
   };
   catalogStats: {
     total_jobs: number;

@@ -72,6 +72,17 @@ export function ScanSummary({ sources, revision }: { sources: boolean; revision?
           <Text style={s.note}>
             {scan.completed} / {scan.total} completed{inProgress && scan.current_source ? '  /  Scanning '+scan.current_source : ''}
           </Text>
+          {(scan.recentScanSummary || scan.durableSpillQueue || scan.quotaBlocked) && (
+            <Text style={[s.note, scan.quotaBlocked ? { color: '#92400e', fontWeight: '700' } : undefined]}>
+              {scan.recentScanSummary
+                ? `24h: ${Number(scan.recentScanSummary.jobsInserted ?? 0)} saved · ${Number(scan.recentScanSummary.jobsQueuedPending ?? 0)} queued · ${Number(scan.recentScanSummary.jobsFetched ?? 0)} fetched`
+                : ''}
+              {scan.durableSpillQueue
+                ? `${scan.recentScanSummary ? ' · ' : ''}Spill: ${Number(scan.durableSpillQueue.pending ?? 0)} pending`
+                : ''}
+              {scan.quotaBlocked ? ' · Quota blocked' : ''}
+            </Text>
+          )}
           {!!scan.failed?.length&&<Pressable disabled={!sources} accessibilityRole={sources?'button':'text'}
             accessibilityLabel="View failed sources" style={s.failed}
             onPress={()=>router.push('/admin/sources?filter=failed' as never)}>

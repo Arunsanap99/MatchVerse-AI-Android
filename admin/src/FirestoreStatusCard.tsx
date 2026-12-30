@@ -55,6 +55,8 @@ export function FirestoreStatusCard() {
   const cp = data.migrationCheckpoint;
   const stats = data.catalogStats;
   const parity = data.catalogParity;
+  const durableSpill = data.durableSpillQueue;
+  const scanSummary = data.recentScanSummary;
 
   return (
     <section className="panel" style={{ marginBottom: 16 }}>
@@ -88,7 +90,10 @@ export function FirestoreStatusCard() {
         <div className="stat-card">
           <div className="muted" style={{ fontSize: 12 }}>Daily Writes (Spark 20k)</div>
           <div style={{ fontSize: 18, fontWeight: 600 }}>{q.writes.toLocaleString()} / {q.writeLimit.toLocaleString()}</div>
-          <div className="muted" style={{ fontSize: 11 }}>{q.writePct}% · {q.throttled ? 'Throttled' : 'Healthy'}</div>
+          <div className="muted" style={{ fontSize: 11 }}>
+            {q.writePct}% · {q.remoteQuotaExhausted ? 'Remote 429 Exhausted' : q.throttled ? 'Throttled' : 'Healthy'}
+            {q.lastSyncedAt ? ' · Synced' : ''}
+          </div>
         </div>
         <div className="stat-card">
           <div className="muted" style={{ fontSize: 12 }}>Catalog Stats</div>
@@ -105,12 +110,27 @@ export function FirestoreStatusCard() {
           </div>
         </div>
         <div className="stat-card">
-          <div className="muted" style={{ fontSize: 12 }}>External Spill Queue</div>
-          <div style={{ fontSize: 18, fontWeight: 600 }}>{data.externalSpillQueueCount}</div>
+          <div className="muted" style={{ fontSize: 12 }}>Durable Spill Queue</div>
+          <div style={{ fontSize: 18, fontWeight: 600 }}>
+            {durableSpill ? durableSpill.pending.toLocaleString() : data.externalSpillQueueCount}
+          </div>
           <div className="muted" style={{ fontSize: 11 }}>
-            Discovery queue: {data.discoveryQueue.pending} pending / {data.discoveryQueue.cacheEntries} cached
+            {durableSpill
+              ? `${durableSpill.processing} processing · ${durableSpill.dead_letter} dead · ${data.externalSpillQueueCount} local`
+              : `Discovery: ${data.discoveryQueue.pending} pending / ${data.discoveryQueue.cacheEntries} cached`}
           </div>
         </div>
+        {scanSummary && (
+          <div className="stat-card">
+            <div className="muted" style={{ fontSize: 12 }}>24h Scans &amp; Saves</div>
+            <div style={{ fontSize: 18, fontWeight: 600 }}>
+              {scanSummary.jobsInserted.toLocaleString()} saved / {scanSummary.jobsFetched.toLocaleString()} fetched
+            </div>
+            <div className="muted" style={{ fontSize: 11 }}>
+              {scanSummary.runsCount} runs · {scanSummary.jobsQueuedPending} queued · {scanSummary.failedRuns} failed
+            </div>
+          </div>
+        )}
         <div className="stat-card">
           <div className="muted" style={{ fontSize: 12 }}>Catalog Parity &amp; Cutover</div>
           <div style={{ fontSize: 18, fontWeight: 600 }}>

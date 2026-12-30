@@ -602,7 +602,10 @@ export function verifier(fetchBoard = fetchAtsBoard) {
         return postings.some(job => job.applyUrl === row.apply_url &&
           norm(stripHtml(job.title) || '') === norm(row.title) &&
           (!job.expiresAt || Date.parse(job.expiresAt) > Date.now())) ? 'ok' : 'invalid';
-      } catch { return 'error'; }
+      } catch (err) {
+        if (err instanceof Error && /^HTTP (403|429)\b/.test(err.message)) return 'blocked';
+        return 'error';
+      }
     }
     const [atsType, identifier, companyName] = b;
     const key = atsType + '/' + identifier;
@@ -615,7 +618,8 @@ export function verifier(fetchBoard = fetchAtsBoard) {
       if (active.some(j => j.applyUrl === row.apply_url || j.jobDetailsUrl === row.apply_url)) return 'ok';
       if (active.length === 1 && active[0].companyCareersUrl === row.apply_url) return 'ok';
       return 'invalid';
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && /^HTTP (403|429)\b/.test(err.message)) return 'blocked';
       return 'error';
     }
   };
@@ -663,10 +667,19 @@ export async function revalidatePublishedJobs(options?: {
       const ok = state === 'ok';
       if (ok) { summary.liveOk++; summary.atsDirect++; }
       else if (state === 'dead') summary.expiredDead++;
+      else if (state === 'blocked') summary.blockedOrRateLimited++;
       else if (state === 'error') summary.timedOutOrError++;
       else summary.invalidQuarantined++;
       if (options?.applyStatusUpdates === false) continue;
       const now = Date.now();
+      // HTTP 429/403 is temporarily unverified: preserve current status and retry in 6h.
+      if (state === 'blocked') {
+        const retryUpdate = await db.from('jobs').update({
+          vacancy_retry_at: new Date(now + 6 * 3600000).toISOString(),
+        }).eq('id', row.id).eq('status', row.status).eq('updated_at', row.updated_at).select('id,status');
+        if (retryUpdate.error) throw retryUpdate.error;
+        continue;
+      }
       const expired = row.expires_at && Date.parse(row.expires_at) <= now;
       const update = await db.from('jobs').update({
         status: ok ? 'published' : expired ? 'expired' : 'draft',

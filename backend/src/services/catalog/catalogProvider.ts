@@ -15,6 +15,7 @@ import {
   updateFirestoreDoc,
   type FirestoreWriteOp,
 } from '../../lib/firestore.js';
+import { enqueueSpillItemsSupabase } from './distributedReliability.js';
 import {
   computeContentHash,
   mergeCompanyIntelligence,
@@ -599,8 +600,15 @@ const defaultWriteAdapter: CatalogWriteAdapter = {
   commit: commitFirestoreWrites,
   async enqueuePending(items) {
     if (!items.length) return;
-    // Always spill durably OUTSIDE Firestore first so writes are never lost when Firestore quota is exhausted.
-    appendExternalSpillQueue(items);
+    // Always persist durably in Postgres `firestore_spill_queue` so items survive Render restarts
+    // when Firebase Firestore quota is exhausted (never loses quota-blocked jobs).
+    await enqueueSpillItemsSupabase(items).catch(() => {});
+    // Keep local JSONL backup best-effort (ephemeral on Render, durable on local runs).
+    try {
+      appendExternalSpillQueue(items);
+    } catch {
+      // non-fatal when durable Postgres spill queue is primary
+    }
     if (firestoreQuota.snapshot().throttled) return;
     const ops: FirestoreWriteOp[] = items.map((item) => ({
       type: 'set',

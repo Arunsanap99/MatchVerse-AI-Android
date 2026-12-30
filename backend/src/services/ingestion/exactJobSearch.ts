@@ -14,6 +14,9 @@ export interface ExactJobSearchInput {
   sourceId?: string | null;
   companyDomain?: string | null;
   careersUrl?: string | null;
+  minYears?: number | null;
+  maxYears?: number | null;
+  experienceLevel?: string | null;
 }
 
 export interface ExactJobSearchCandidate {
@@ -150,12 +153,107 @@ function computeTargetTitleCoverage(targetTitle: string, candidateText: string):
 }
 
 const KNOWN_SEARCH_AGGREGATOR_RE =
-  /(^|\.)(openingsfirst\.com|jobstore\.com|getjobme\.com|hirecept\.com|careerinsight\.co|warwicktracker\.com|tal\.club|glassdoor\.[a-z.]+|indeed\.[a-z.]+|naukri\.com|foundit\.in|internshala\.com|unstop\.com|wellfound\.com|shine\.com|timesjobs\.com|apna\.co|workindia\.in|cutshort\.io|instahyre\.com|hirist\.tech|jobrapido\.com|jooble\.org|adzuna\.[a-z.]+|careerjet\.[a-z.]+|ziprecruiter\.com|simplyhired\.com|talent\.com|grabjobs\.co|beBee\.com|freshersworld\.com|offcampusjobs\d*\.com|prepinsta\.com|mycareersfuture\.gov\.sg)$/i;
+  /(^|\.)(openingsfirst\.com|jobstore\.com|getjobme\.com|hirecept\.com|careerinsight\.co|warwicktracker\.com|tal\.club|glassdoor\.[a-z.]+|indeed\.[a-z.]+|naukri\.com|foundit\.in|internshala\.com|unstop\.com|wellfound\.com|shine\.com|timesjobs\.com|apna\.co|workindia\.in|cutshort\.io|instahyre\.com|hirist\.tech|jobrapido\.com|jooble\.org|adzuna\.[a-z.]+|careerjet\.[a-z.]+|ziprecruiter\.com|simplyhired\.com|talent\.com|grabjobs\.co|beBee\.com|freshersworld\.com|freshershunt\.in|freshersvoice\.com|talentd\.in|weekday\.works|jobgether\.com|offcampusjobs\d*\.com|prepinsta\.com|mycareersfuture\.gov\.sg)$/i;
+
+export interface ExperienceRange {
+  minYears: number;
+  maxYears: number | null;
+}
+
+export function extractExperienceRange(text: string): ExperienceRange | null {
+  const s = String(text || '');
+  // Match ranges like "1-3 yrs", "5–7 YOE", "0 to 2 years", "(5-7) YOE"
+  const rangeMatch = s.match(/\(?\s*(\d{1,2})\s*\)?\s*(?:-|–|—|to)\s*\(?\s*(\d{1,2})\s*\)?\s*(?:\+?\s*)?(?:yrs?|years?|yoe)\b/i);
+  if (rangeMatch) {
+    const min = Number(rangeMatch[1]);
+    const max = Number(rangeMatch[2]);
+    if (Number.isFinite(min) && Number.isFinite(max) && max >= min && max <= 30) {
+      return { minYears: min, maxYears: max };
+    }
+  }
+  const plusMatch = s.match(/\b(\d{1,2})\s*\+\s*(?:yrs?|years?|yoe)\b/i);
+  if (plusMatch) {
+    const min = Number(plusMatch[1]);
+    if (Number.isFinite(min) && min <= 30) {
+      return { minYears: min, maxYears: null };
+    }
+  }
+  const singleMatch = s.match(/\b(\d{1,2})\s*(?:yrs?|years?|yoe)\b/i);
+  if (singleMatch) {
+    const v = Number(singleMatch[1]);
+    if (Number.isFinite(v) && v <= 30) {
+      return { minYears: v, maxYears: v };
+    }
+  }
+  return null;
+}
+
+export type SeniorityBucket = 'intern' | 'entry' | 'senior' | 'executive';
+
+export function extractSeniorityBucket(text: string): SeniorityBucket | null {
+  const s = String(text || '');
+  if (/\b(intern(?:ship)?|co[\s-]?op|summer\s+trainee|winter\s+trainee|apprentice)\b/i.test(s)) return 'intern';
+  if (/\b(fresher|entry[\s-]?level|graduate\s+(?:engineer|trainee)|junior|jr\.?|associate)\b/i.test(s) && !/\bsenior|staff|principal|lead\b/i.test(s)) {
+    return 'entry';
+  }
+  if (/\b(vp|vice\s+president|director|head\s+of|chief)\b/i.test(s)) return 'executive';
+  if (/\b(senior|sr\.?|staff|principal|distinguished|architect|lead|engineering\s+manager)\b/i.test(s)) return 'senior';
+  return null;
+}
+
+export function hasExperienceOrSeniorityConflict(input: ExactJobSearchInput, candidateText: string): boolean {
+  const candRange = extractExperienceRange(candidateText);
+  const targetMin =
+    typeof input.minYears === 'number'
+      ? input.minYears
+      : extractExperienceRange(input.title)?.minYears ?? null;
+  const targetMax =
+    typeof input.maxYears === 'number'
+      ? input.maxYears
+      : extractExperienceRange(input.title)?.maxYears ?? null;
+
+  // Reject non-overlapping explicit YOE ranges (e.g. target 1-3 yrs vs candidate 5-7 YOE)
+  if (targetMin !== null && candRange) {
+    const tMax = targetMax ?? targetMin + 2;
+    const cMax = candRange.maxYears ?? candRange.minYears + 5;
+    if (tMax < candRange.minYears || cMax < targetMin) return true;
+  }
+
+  const targetSeniority =
+    (input.experienceLevel === 'intern' || input.experienceLevel === 'entry' || input.experienceLevel === 'senior'
+      ? input.experienceLevel
+      : null) ?? extractSeniorityBucket(input.title);
+  const candSeniority = extractSeniorityBucket(candidateText);
+
+  if (targetSeniority === 'intern' || targetSeniority === 'entry') {
+    if (candSeniority === 'senior' || candSeniority === 'executive') return true;
+    if (candRange && candRange.minYears >= 4) return true;
+  }
+  if (targetSeniority === 'senior' || targetSeniority === 'executive') {
+    if (candSeniority === 'intern' || candSeniority === 'entry') return true;
+    if (candRange && candRange.maxYears !== null && candRange.maxYears <= 1) return true;
+  }
+  return false;
+}
+
+const NON_INDIA_COUNTRY_RE =
+  /\b(united\s+states|usa|u\.s\.a\.?|california|new\s+york|seattle|austin|boston|chicago|texas|london|united\s+kingdom|uk|toronto|canada|berlin|germany|munich|paris|france|sydney|australia|tokyo|japan|dublin|ireland|amsterdam|netherlands)\b/i;
+const INDIA_LOC_RE =
+  /\b(india|bengaluru|bangalore|mumbai|navi\s+mumbai|pune|hyderabad|delhi|new\s+delhi|ncr|noida|greater\s+noida|gurugram|gurgaon|chennai|kolkata|ahmedabad|jaipur|kochi|trivandrum|thiruvananthapuram|indore|chandigarh|coimbatore|nagpur|surat|vadodara|bhubaneswar|lucknow|mohali|mysuru|visakhapatnam)\b/i;
+
+export function hasLocationConflict(targetLocation: string | null | undefined, candidateText: string): boolean {
+  if (!targetLocation) return false;
+  const targetIsIndia = INDIA_LOC_RE.test(targetLocation);
+  if (!targetIsIndia) return false;
+  const candHasIndia = INDIA_LOC_RE.test(candidateText);
+  const candHasRemote = /\bremote\b/i.test(candidateText);
+  const candHasForeign = NON_INDIA_COUNTRY_RE.test(candidateText);
+  return candHasForeign && !candHasIndia && !candHasRemote;
+}
 
 function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCandidate): number {
   const targetComp = normalizeCompanyName(input.companyName);
   const hay = normalizeCompanyName(`${cand.title} ${cand.snippet ?? ''}`);
-  const companyHit = targetComp.length >= 3 && hay.includes(targetComp);
   const urlPathText = extractUrlPathText(cand.url);
   let candHost = '';
   try {
@@ -164,6 +262,12 @@ function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCa
     return 0;
   }
   if (KNOWN_SEARCH_AGGREGATOR_RE.test(candHost)) return 0;
+
+  const compactHost = candHost.replace(/[^a-z0-9]/g, '');
+  const compactComp = targetComp.replace(/[^a-z0-9]/g, '');
+  const isOfficialCompanyDomain = compactComp.length >= 3 && compactHost.includes(compactComp);
+  const isKnownAtsOrLinkedIn = SHARED_ATS_HOST_RE.test(candHost);
+  const companyHit = (targetComp.length >= 3 && hay.includes(targetComp)) || isOfficialCompanyDomain;
 
   const titleSim = computeTitleSimilarity(input.title, cand.title);
   const slugSim = urlPathText ? computeTitleSimilarity(input.title, urlPathText) : 0;
@@ -182,7 +286,12 @@ function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCa
   if (hasRoleCategoryConflict(input.title, cand.title)) return 0;
   if (urlPathText && hasRoleCategoryConflict(input.title, urlPathText)) return 0;
 
-  // 4. Reject mismatched requisition IDs when the target provides one.
+  // 4. Reject experience, seniority, and location conflicts (e.g. 1-3 yrs vs 5-7 YOE, intern vs senior, India vs US).
+  const candidateDetailText = `${cand.title} ${urlPathText} ${cand.snippet ?? ''}`;
+  if (hasExperienceOrSeniorityConflict(input, candidateDetailText)) return 0;
+  if (hasLocationConflict(input.location, `${cand.title} ${urlPathText}`)) return 0;
+
+  // 5. Reject mismatched requisition IDs when the target provides one.
   const reqId = input.requisitionId?.trim();
   const reqBonus = reqId && (`${cand.url} ${cand.title} ${cand.snippet ?? ''}`).includes(reqId) ? 10 : 0;
   if (reqId) {
@@ -192,11 +301,7 @@ function scoreSearchCandidate(input: ExactJobSearchInput, cand: ExactJobSearchCa
     }
   }
 
-  // 5. Require either an exact LinkedIn job, a known ATS host, or a company-owned domain (blocks unknown third-party job boards).
-  const compactHost = candHost.replace(/[^a-z0-9]/g, '');
-  const compactComp = targetComp.replace(/[^a-z0-9]/g, '');
-  const isOfficialCompanyDomain = compactComp.length >= 3 && compactHost.includes(compactComp);
-  const isKnownAtsOrLinkedIn = SHARED_ATS_HOST_RE.test(candHost);
+  // 6. Require either an exact LinkedIn job, a known ATS host, or a company-owned domain (blocks unknown third-party job boards).
   if (!isOfficialCompanyDomain && !isKnownAtsOrLinkedIn) return 0;
 
   const officialDomainBonus = 15;
