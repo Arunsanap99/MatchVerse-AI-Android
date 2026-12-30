@@ -1,0 +1,183 @@
+import { isIndiaEligibleLocation } from './catalogProvider.js';
+
+export const DISCOVERY_FEED_SOURCES = [
+  'hiredoor',
+  'devsunite',
+  'pan_india_discovery',
+  'linkedin_public_search',
+  'talentd',
+  'freshershunt',
+  'freshersvoice',
+  'weekday',
+] as const;
+
+export function dedupKeyForJobCard(item: Record<string, unknown>): string {
+  const apply = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
+  if (apply) return `url::${apply}`;
+  const company = typeof item.companyName === 'string' ? item.companyName.toLowerCase().trim() : '';
+  const title = typeof item.title === 'string' ? item.title.toLowerCase().trim() : '';
+  const loc = typeof item.location === 'string' ? item.location.toLowerCase().trim() : '';
+  return `k::${company}::${title}::${loc}`;
+}
+
+export function indiaPriorityRank(item: Record<string, unknown>): number {
+  if (isIndiaEligibleLocation(String(item.country ?? ''), String(item.location ?? ''))) return 0;
+  if (item.remote === true) return 1;
+  return 2;
+}
+
+/**
+ * Prevents large ATS providers (e.g. Greenhouse/SmartRecruiters) from monopolizing
+ * the first page while keeping freshness-first, India-first ordering intact.
+ *
+ * Pass 1: admit up to `maxPerSource` freshest items per source.
+ * Pass 2: if `ensureSources` are present in the pool, admit up to `ensurePerSource`
+ *         freshest India/remote items from each missing discovery source.
+ * Pass 3: fill remaining slots up to `limit` with deferred items in rank order.
+ */
+export function balanceSourceDiversity(
+  sorted: Record<string, unknown>[],
+  limit: number,
+  options?: {
+    maxPerSource?: number;
+    ensureSources?: readonly string[];
+    ensurePerSource?: number;
+  },
+): Record<string, unknown>[] {
+  if (sorted.length <= 1 || limit <= 0) return sorted.slice(0, Math.max(0, limit));
+  const maxPerSource = options?.maxPerSource ?? Math.max(4, Math.ceil(limit * 0.2));
+  const ensureSet = new Set(options?.ensureSources ?? []);
+  const ensurePerSource = options?.ensurePerSource ?? 2;
+
+  const picked: Record<string, unknown>[] = [];
+  const pickedIds = new Set<number>();
+  const sourceCounts = new Map<string, number>();
+
+  const getSource = (item: Record<string, unknown>) =>
+    typeof item.source === 'string' && item.source.trim() ? item.source.trim().toLowerCase() : 'unknown';
+
+  // Pass 1: freshness-first with per-source cap
+  for (let i = 0; i < sorted.length && picked.length < limit; i++) {
+    const src = getSource(sorted[i]);
+    const count = sourceCounts.get(src) ?? 0;
+    if (count < maxPerSource) {
+      picked.push(sorted[i]);
+      pickedIds.add(i);
+      sourceCounts.set(src, count + 1);
+    }
+  }
+
+  // Pass 2: reserve modest representation for eligible discovery sources present in the pool
+  if (ensureSet.size > 0) {
+    const toSwapIn: Array<{ idx: number; item: Record<string, unknown> }> = [];
+    for (const src of ensureSet) {
+      const current = sourceCounts.get(src) ?? 0;
+      if (current >= ensurePerSource) continue;
+      let needed = ensurePerSource - current;
+      for (let i = 0; i < sorted.length && needed > 0; i++) {
+        if (pickedIds.has(i)) continue;
+        if (getSource(sorted[i]) !== src) continue;
+        if (indiaPriorityRank(sorted[i]) > 1) continue; // Only India or remote roles
+        toSwapIn.push({ idx: i, item: sorted[i] });
+        sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
+        needed--;
+      }
+    }
+    for (const entry of toSwapIn) {
+      if (picked.length < limit) {
+        picked.push(entry.item);
+        pickedIds.add(entry.idx);
+        continue;
+      }
+      // Replace the last slot belonging to the most over-represented source (> ensurePerSource)
+      let victimPos = -1;
+      let victimCount = 0;
+      for (let p = picked.length - 1; p >= 0; p--) {
+        const pSrc = getSource(picked[p]);
+        if (ensureSet.has(pSrc)) continue;
+        const c = sourceCounts.get(pSrc) ?? 0;
+        if (c > ensurePerSource && c > victimCount) {
+          victimCount = c;
+          victimPos = p;
+        }
+      }
+      if (victimPos >= 0) {
+        const removedSrc = getSource(picked[victimPos]);
+        sourceCounts.set(removedSrc, Math.max(0, (sourceCounts.get(removedSrc) ?? 1) - 1));
+        picked[victimPos] = entry.item;
+        pickedIds.add(entry.idx);
+      }
+    }
+  }
+
+  // Pass 3: fill any remaining slots by fair round-robin in rank order so no single
+  // large ATS provider monopolizes the tail of the first page.
+  while (picked.length < limit) {
+    let addedInRound = false;
+    const roundSources = new Set<string>();
+    for (let i = 0; i < sorted.length && picked.length < limit; i++) {
+      if (pickedIds.has(i)) continue;
+      const src = getSource(sorted[i]);
+      if (roundSources.has(src)) continue;
+      roundSources.add(src);
+      picked.push(sorted[i]);
+      pickedIds.add(i);
+      sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
+      addedInRound = true;
+    }
+    if (!addedInRound) break;
+  }
+
+  return picked.slice(0, limit);
+}
+
+export function mergeAndRankHybridJobs(
+  primary: Record<string, unknown>[],
+  secondary: Record<string, unknown>[],
+  sort: string,
+  limit: number,
+  options?: {
+    indiaFirst?: boolean;
+    balanceSources?: boolean;
+    maxPerSource?: number;
+    ensureSources?: readonly string[];
+    ensurePerSource?: number;
+  },
+): Record<string, unknown>[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const merged: Record<string, unknown>[] = [];
+  for (const item of [...primary, ...secondary]) {
+    const id = typeof item.id === 'string' ? item.id : '';
+    const key = dedupKeyForJobCard(item);
+    if ((id && seenIds.has(id)) || seenKeys.has(key)) continue;
+    if (id) seenIds.add(id);
+    seenKeys.add(key);
+    merged.push(item);
+  }
+  merged.sort((a, b) => {
+    if (sort === 'company') {
+      return String(a.companyName ?? '').localeCompare(String(b.companyName ?? ''));
+    }
+    if (sort === 'title') {
+      return String(a.title ?? '').localeCompare(String(b.title ?? ''));
+    }
+    if (sort === 'oldest') {
+      return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
+    }
+    if (options?.indiaFirst) {
+      const rankDiff = indiaPriorityRank(a) - indiaPriorityRank(b);
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
+  });
+
+  if (options?.balanceSources && sort === 'newest') {
+    return balanceSourceDiversity(merged, limit, {
+      maxPerSource: options.maxPerSource,
+      ensureSources: options.ensureSources,
+      ensurePerSource: options.ensurePerSource,
+    });
+  }
+  return merged.slice(0, limit);
+}

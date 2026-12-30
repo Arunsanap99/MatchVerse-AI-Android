@@ -15,12 +15,15 @@ import {
   getFirestoreCompanyById,
   getFirestoreJobById,
   getFirestoreSuggestions,
-  isIndiaEligibleLocation,
   listFirestoreCompanies,
   listFirestoreJobs,
   shouldUseFirestoreForCatalog,
   shouldUseHybridCatalog,
 } from '../services/catalog/catalogProvider.js';
+import {
+  DISCOVERY_FEED_SOURCES,
+  mergeAndRankHybridJobs,
+} from '../services/catalog/feedRanking.js';
 import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
@@ -284,56 +287,20 @@ recruitmentRouter.get('/jobs', async (req, res) => {
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-function dedupKeyForCard(item: Record<string, unknown>): string {
-  const apply = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
-  if (apply) return `url::${apply}`;
-  const company = typeof item.companyName === 'string' ? item.companyName.toLowerCase().trim() : '';
-  const title = typeof item.title === 'string' ? item.title.toLowerCase().trim() : '';
-  const loc = typeof item.location === 'string' ? item.location.toLowerCase().trim() : '';
-  return `k::${company}::${title}::${loc}`;
-}
-
-function hybridIndiaRank(item: Record<string, unknown>): number {
-  if (isIndiaEligibleLocation(String(item.country ?? ''), String(item.location ?? ''))) return 0;
-  if (item.remote === true) return 1;
-  return 2;
-}
-
 function mergeHybridJobItems(
   primary: Record<string, unknown>[],
   secondary: Record<string, unknown>[],
   sort: string,
   limit: number,
   indiaFirst = false,
+  balanceSources = false,
 ): Record<string, unknown>[] {
-  const seenIds = new Set<string>();
-  const seenKeys = new Set<string>();
-  const merged: Record<string, unknown>[] = [];
-  for (const item of [...primary, ...secondary]) {
-    const id = typeof item.id === 'string' ? item.id : '';
-    const key = dedupKeyForCard(item);
-    if ((id && seenIds.has(id)) || seenKeys.has(key)) continue;
-    if (id) seenIds.add(id);
-    seenKeys.add(key);
-    merged.push(item);
-  }
-  merged.sort((a, b) => {
-    if (sort === 'company') {
-      return String(a.companyName ?? '').localeCompare(String(b.companyName ?? ''));
-    }
-    if (sort === 'title') {
-      return String(a.title ?? '').localeCompare(String(b.title ?? ''));
-    }
-    if (sort === 'oldest') {
-      return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
-    }
-    if (indiaFirst) {
-      const rankDiff = hybridIndiaRank(a) - hybridIndiaRank(b);
-      if (rankDiff !== 0) return rankDiff;
-    }
-    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
+  return mergeAndRankHybridJobs(primary, secondary, sort, limit, {
+    indiaFirst,
+    balanceSources,
+    ensureSources: balanceSources ? DISCOVERY_FEED_SOURCES : undefined,
+    ensurePerSource: 2,
   });
-  return merged.slice(0, limit);
 }
 
   if (shouldUseFirestoreForCatalog() && !shouldUseHybridCatalog()) {
@@ -496,7 +463,57 @@ function mergeHybridJobItems(
         runQuery(),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 3_500)),
       ]);
-      const [fbRes, sbRes] = await Promise.allSettled([
+      const isDefaultHomeFeed =
+        page === 1 &&
+        sort === 'newest' &&
+        !q &&
+        !location &&
+        !source &&
+        !company &&
+        !companyId &&
+        !employmentType &&
+        !category &&
+        !experience &&
+        !driveType &&
+        !skill &&
+        !hasSalary &&
+        remote === undefined &&
+        market !== 'all';
+
+      const fetchDiscoveryPool = async (): Promise<Record<string, unknown>[]> => {
+        if (!isDefaultHomeFeed) return [];
+        const nowIso = new Date().toISOString();
+        const slices = await Promise.allSettled(
+          DISCOVERY_FEED_SOURCES.map((srcId) =>
+            supabase
+              .from('jobs')
+              .select(CARD_COLUMNS)
+              .eq('status', 'published')
+              .eq('source_id', srcId)
+              .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
+              .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+              .or(
+                'country.ilike.%india%,country.eq.IN,location.ilike.%india%,location.ilike.%bengaluru%,location.ilike.%bangalore%,location.ilike.%mumbai%,location.ilike.%pune%,location.ilike.%hyderabad%,location.ilike.%delhi%,location.ilike.%noida%,location.ilike.%gurgaon%,location.ilike.%gurugram%,location.ilike.%chennai%,remote.eq.true',
+              )
+              .order('posted_at', { ascending: false, nullsFirst: false })
+              .limit(4),
+          ),
+        );
+        const rows: Record<string, unknown>[] = [];
+        for (const s of slices) {
+          if (s.status === 'fulfilled' && Array.isArray(s.value.data)) {
+            for (const r of s.value.data) rows.push(mapJobCard(r as Record<string, unknown>));
+          }
+        }
+        return rows;
+      };
+
+      const discoveryWithTimeout = Promise.race([
+        fetchDiscoveryPool(),
+        new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 2_000)),
+      ]);
+
+      const [fbRes, sbRes, discoveryItems] = await Promise.allSettled([
         listFirestoreJobs({
           q,
           location,
@@ -520,6 +537,7 @@ function mergeHybridJobItems(
           limit,
         }),
         sbWithTimeout,
+        discoveryWithTimeout,
       ]);
       const fbItems =
         fbRes.status === 'fulfilled'
@@ -527,12 +545,20 @@ function mergeHybridJobItems(
           : [];
       const sbItems =
         sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
+      const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
       if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
       if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
       const indiaFirst =
         market === 'india' ||
         Boolean(!location && !source && !company && !companyId && market !== 'all');
-      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit, indiaFirst);
+      const merged = mergeHybridJobItems(
+        fbItems,
+        [...sbItems, ...extraDiscovery],
+        sort,
+        limit,
+        indiaFirst,
+        isDefaultHomeFeed,
+      );
       const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
       const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
       const total = Math.max(fbTotal, sbTotal, merged.length);
