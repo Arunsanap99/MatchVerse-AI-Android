@@ -1,3 +1,5 @@
+import { isFirestoreConfigured } from '../../lib/firestore.js';
+import { listFirestoreJobs } from '../catalog/catalogProvider.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 
 export interface PushDispatchInput {
@@ -112,12 +114,52 @@ export async function deadlines(now = new Date()) {
     if (r.data.length < 100) break;
   }
 }
-export async function jobAlerts() {
-  const db = getSupabaseAdminClient()!;
-  const now = new Date();
+interface AlertJobRow {
+  id: string;
+  title: string;
+  company_name: string;
+  skills: string[];
+  location: string | null;
+  remote: boolean;
+  description_text: string | null;
+  min_years: number | null;
+}
+
+async function loadRecentAlertJobs(now: Date): Promise<AlertJobRow[]> {
   const since = new Date(now.getTime() - 86400000).toISOString();
-  const page = (offset: number) =>
-    db
+  const byId = new Map<string, AlertJobRow>();
+
+  // 1. Firebase Firestore primary (quota-aware bounded read)
+  if (isFirestoreConfigured()) {
+    try {
+      const fb = await listFirestoreJobs({
+        market: 'india',
+        postedWithinDays: 1,
+        page: 1,
+        limit: 50,
+      });
+      for (const j of fb.items) {
+        if (j.status !== 'published') continue;
+        byId.set(j.id, {
+          id: j.id,
+          title: j.title,
+          company_name: j.company_name,
+          skills: Array.isArray(j.skills) ? j.skills : [],
+          location: j.location,
+          remote: Boolean(j.remote),
+          description_text: j.description_text,
+          min_years: j.min_years,
+        });
+      }
+    } catch (err) {
+      console.warn('[pushSender.jobAlerts] Firestore read skipped:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 2. Supabase fallback/merge (single bounded page to prevent timeout storms)
+  const db = getSupabaseAdminClient();
+  if (db) {
+    const res = await db
       .from('jobs')
       .select('id,title,company_name,skills,location,remote,description_text,min_years')
       .eq('status', 'published')
@@ -125,14 +167,25 @@ export async function jobAlerts() {
       .lte('created_at', now.toISOString())
       .or('expires_at.is.null,expires_at.gt.' + now.toISOString())
       .order('id')
-      .range(offset, offset + 249);
-  const jobs: NonNullable<Awaited<ReturnType<typeof page>>['data']> = [];
-  for (;;) {
-    const result = await page(jobs.length);
-    if (result.error) throw result.error;
-    jobs.push(...result.data);
-    if (result.data.length < 250) break;
+      .limit(200);
+    if (!res.error) {
+      for (const row of res.data ?? []) {
+        if (!byId.has(String(row.id))) {
+          byId.set(String(row.id), row as AlertJobRow);
+        }
+      }
+    } else if (byId.size === 0) {
+      throw res.error;
+    }
   }
+
+  return Array.from(byId.values());
+}
+
+export async function jobAlerts() {
+  const db = getSupabaseAdminClient()!;
+  const now = new Date();
+  const jobs = await loadRecentAlertJobs(now);
   if (!jobs.length) return;
   for (let offset = 0; ; offset += 50) {
     const prefs = await db
@@ -349,13 +402,39 @@ export async function checkReceipts() {
 export async function discoveryAlerts(now = new Date()) {
   const db = getSupabaseAdminClient()!;
   const since = new Date(now.getTime() - 86400000).toISOString();
-  const jobs = await db
-    .from('active_listings')
-    .select('id,title,company_name')
-    .gte('created_at', since)
-    .order('created_at', { ascending: false })
-    .limit(1);
-  if (jobs.error) throw jobs.error;
+  let latestJob: { id: string; title: string; company_name: string } | null = null;
+
+  // 1. Firebase Firestore primary (India-first, 1 read cached)
+  if (isFirestoreConfigured()) {
+    try {
+      const fb = await listFirestoreJobs({ market: 'india', postedWithinDays: 1, page: 1, limit: 1 });
+      if (fb.items[0]) {
+        latestJob = {
+          id: fb.items[0].id,
+          title: fb.items[0].title,
+          company_name: fb.items[0].company_name,
+        };
+      }
+    } catch (err) {
+      console.warn('[pushSender.discoveryAlerts] Firestore read skipped:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 2. Supabase fallback when no fresh Firestore job is available
+  if (!latestJob) {
+    const jobs = await db
+      .from('active_listings')
+      .select('id,title,company_name')
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (!jobs.error && jobs.data?.[0]) {
+      latestJob = jobs.data[0];
+    } else if (jobs.error) {
+      throw jobs.error;
+    }
+  }
+
   for (let offset = 0; ; offset += 100) {
     const prefs = await db
       .from('candidate_preferences')
@@ -365,20 +444,19 @@ export async function discoveryAlerts(now = new Date()) {
       .range(offset, offset + 99);
     if (prefs.error) throw prefs.error;
     for (const pref of prefs.data) {
-      const j = jobs.data[0];
-      if (j && pref.latest_hiring)
+      if (latestJob && pref.latest_hiring)
         await createNotificationAndPush({
           userId: pref.user_id,
           title: 'Latest hiring',
-          body: j.title + ' at ' + j.company_name,
-          jobId: j.id,
+          body: latestJob.title + ' at ' + latestJob.company_name,
+          jobId: latestJob.id,
           kind: 'system',
           dedupKey: 'latest:' + pref.user_id + ':' + now.toISOString().slice(0, 10),
         });
       if (!pref.follow_up_alerts) continue;
       const follow = await db
         .from('job_applications')
-        .select('id,job_id,jobs(title)')
+        .select('id,job_id')
         .eq('user_id', pref.user_id)
         .eq('status', 'applied')
         .lte('applied_at', new Date(now.getTime() - 7 * 86400000).toISOString())
@@ -402,8 +480,9 @@ export async function runAlertStages(stages: Record<string, () => Promise<unknow
   for (const [name, run] of Object.entries(stages)) {
     try {
       await run();
-    } catch {
+    } catch (err) {
       failed.push(name);
+      console.warn(`[pushSender] stage ${name} failed:`, err instanceof Error ? err.message : String(err));
     }
   }
   return failed;
@@ -633,24 +712,42 @@ export async function dispatchAppUpdatePush(
 }
 
 export function startAlerts() {
-  let busy = false,
-    last = 0;
+  let busy = false;
+  let last = 0;
+  let retryAfter = 0;
+  let failureStreak = 0;
   async function run() {
     if (busy) return;
     busy = true;
     try {
-      const due = Date.now() - last > 1800000;
+      const now = Date.now();
+      const due = now - last > 1_800_000 && now >= retryAfter;
       const failed = await runAlertStages({
         reminders,
         ...(process.env.ENABLE_PUSH_WORKER === 'true' ? { drain, checkReceipts } : {}),
         ...(due ? { deadlines, jobAlerts, discoveryAlerts } : {}),
       });
-      if (
-        due &&
-        !failed.some((name) => name === 'deadlines' || name === 'jobAlerts' || name === 'discoveryAlerts')
-      )
-        last = Date.now();
-      if (failed.length) console.error('Alert stages will retry', failed.join(', '));
+      if (due) {
+        const dueFailed = failed.some(
+          (name) => name === 'deadlines' || name === 'jobAlerts' || name === 'discoveryAlerts',
+        );
+        if (!dueFailed) {
+          last = Date.now();
+          failureStreak = 0;
+          retryAfter = 0;
+        } else {
+          // Exponential retry backoff: 1m -> 2m -> 4m -> 8m -> 16m -> 30m cap
+          failureStreak++;
+          const backoffMs = Math.min(30 * 60_000, 60_000 * 2 ** (failureStreak - 1));
+          retryAfter = Date.now() + backoffMs;
+          console.error(
+            `Alert stages will retry in ${Math.round(backoffMs / 60_000)}m (attempt ${failureStreak}):`,
+            failed.join(', '),
+          );
+        }
+      } else if (failed.length) {
+        console.error('Alert stages will retry', failed.join(', '));
+      }
     } finally {
       busy = false;
     }
