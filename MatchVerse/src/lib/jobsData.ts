@@ -49,6 +49,64 @@ const jobsInflight = new Map<string, Promise<{ items: LiveJob[]; total: number }
 let countsCache: { value: { jobs: number; companies: number }; expiresAt: number } | null = null;
 let countsInflight: Promise<{ jobs: number; companies: number }> | null = null;
 
+const API_BASE = (process.env.EXPO_PUBLIC_API_BASE_URL ?? process.env.EXPO_PUBLIC_ADMIN_API ?? '').trim().replace(/\/+$/, '');
+const API_TIMEOUT_MS = 8_000;
+
+function mapApiJob(r: Record<string, unknown>): LiveJob {
+  const rawSources = Array.isArray(r.sources) ? (r.sources as LiveJob['sources']) : [];
+  const companyObj = r.company && typeof r.company === 'object' ? (r.company as LiveJob['company']) : null;
+  const logoFallback =
+    typeof r.companyLogoUrl === 'string'
+      ? r.companyLogoUrl
+      : typeof r.company_logo_url === 'string'
+        ? r.company_logo_url
+        : null;
+  const company = companyObj ?? (logoFallback ? { logo_url: logoFallback, website: (typeof r.companyWebsiteUrl === 'string' ? r.companyWebsiteUrl : null), careers_url: (typeof r.companyCareersUrl === 'string' ? r.companyCareersUrl : null) } : null);
+  return mapJob({
+    id: r.id,
+    min_years: r.minYears,
+    title: r.title,
+    company_id: r.companyId,
+    company_name: r.companyName,
+    company,
+    location: r.location,
+    country: r.country,
+    remote: r.remote,
+    employment_type: r.employmentType,
+    experience_level: r.experienceLevel,
+    salary_text: r.salary ?? r.salaryText,
+    description_text: r.description ?? r.descriptionText,
+    apply_url: r.applyUrl,
+    apply_url_kind: r.applyUrlKind,
+    job_details_url: r.jobDetailsUrl,
+    company_website_url: r.companyWebsiteUrl,
+    company_careers_url: r.companyCareersUrl,
+    source_id: r.source ?? r.sourceId,
+    sources: rawSources,
+    skills: r.skills,
+    posted_at: r.postedAt,
+    expires_at: r.deadline ?? r.expiresAt,
+  });
+}
+
+async function fetchCatalogApi<T>(path: string): Promise<T | null> {
+  if (!API_BASE) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function escapeLike(input: string): string {
   return input.replace(/[\\%_]/g, '\\$&');
 }
@@ -267,6 +325,57 @@ export async function fetchPublishedJobs(params?: {
   const NON_ENGLISH_RE =
     /\b(till|och|för|med|sverige|söker|vi\s+söker|tjänst|anställning|händig|tekniker|m\/w\/d|w\/m\/d|d\/m\/w|h\/f|f\/h|gesucht|für|und|desenvolvedor|analista\s+de|estágio|vaga\s+de|código\s+da\s+vaga|ingenieur|kaufmann|kauffrau|mitarbeiter)\b|[åäöÅÄÖ]/i;
   const run = (async () => {
+    // Route catalog reads through the backend API first so JOB_CATALOG_PROVIDER (firebase/supabase/auto)
+    // controls reads centrally with zero impact on Supabase Auth, saved jobs, applications, or billing.
+    if (API_BASE) {
+      const sp = new URLSearchParams();
+      const page = Math.floor(offset / limit) + 1;
+      sp.set('page', String(page));
+      sp.set('limit', String(limit));
+      if (params?.q?.trim()) sp.set('q', params.q.trim());
+      if (params?.company?.trim()) sp.set('company', params.company.trim());
+      if (params?.companyId) sp.set('companyId', params.companyId);
+      if (params?.location?.trim()) sp.set('location', params.location.trim());
+      if (params?.kind) sp.set('employmentType', params.kind);
+      if (params?.pay) sp.set('hasSalary', 'true');
+      if (params?.remote !== undefined) sp.set('remote', String(params.remote));
+      if (params?.sort === 'Company') sp.set('sort', 'company');
+      else if (params?.sort === 'Salary') sp.set('sort', 'salary');
+      if (params?.region === 'india') sp.set('market', 'india');
+      else if (params?.region === 'all') sp.set('market', 'all');
+      else if (params?.region === 'remote') sp.set('remote', 'true');
+      switch (params?.category) {
+        case 'Freshers': sp.set('experience', 'fresher'); break;
+        case 'Internships': sp.set('experience', 'intern'); break;
+        case 'Experienced': sp.set('experience', 'experienced'); break;
+        case 'Remote': sp.set('remote', 'true'); break;
+        case 'Campus': sp.set('driveType', 'campus'); break;
+        case 'Off-Campus': sp.set('driveType', 'off-campus'); break;
+        case 'Tech': sp.set('category', 'tech'); break;
+        case 'Non-Tech': sp.set('category', 'non-tech'); break;
+        case 'Latest Hiring': sp.set('postedWithinDays', '14'); break;
+      }
+      const apiData = await fetchCatalogApi<{ items?: Record<string, unknown>[]; total?: number }>(
+        `/api/v1/recruitment/jobs?${sp.toString()}`,
+      );
+      if (apiData && Array.isArray(apiData.items)) {
+        const mapped = apiData.items.map(mapApiJob);
+        const items =
+          params?.region === 'international'
+            ? mapped
+            : mapped.filter((j) => !NON_ENGLISH_RE.test(`${j.title} ${j.location ?? ''}`));
+        const apiResult = { items, total: typeof apiData.total === 'number' ? apiData.total : items.length };
+        if (canCache) {
+          if (jobsCache.size >= JOBS_CACHE_MAX) {
+            const oldest = jobsCache.keys().next().value;
+            if (oldest) jobsCache.delete(oldest);
+          }
+          jobsCache.set(cacheKey, { value: apiResult, expiresAt: Date.now() + JOBS_CACHE_TTL_MS });
+        }
+        return apiResult;
+      }
+    }
+
     const { data, count, error } = await query;
     if (error) throw new Error(error.message);
     const mapped = (data ?? []).map((r) => mapJob(r as Record<string, unknown>));
@@ -296,6 +405,14 @@ export async function fetchPublishedJobs(params?: {
 }
 
 export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | null> {
+  if (API_BASE) {
+    const apiDoc = await fetchCatalogApi<Record<string, unknown>>(
+      `/api/v1/recruitment/jobs/${encodeURIComponent(jobId)}`,
+    );
+    if (apiDoc && typeof apiDoc.id === 'string') {
+      return mapApiJob(apiDoc);
+    }
+  }
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
@@ -311,6 +428,26 @@ export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | nu
 }
 
 export async function fetchCompanies(params?: { q?: string; limit?: number }): Promise<LiveCompany[]> {
+  if (API_BASE) {
+    const sp = new URLSearchParams();
+    sp.set('limit', String(Math.min(50, params?.limit ?? 20)));
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    const apiRes = await fetchCatalogApi<{ items?: Record<string, unknown>[] }>(
+      `/api/v1/recruitment/companies?${sp.toString()}`,
+    );
+    if (apiRes && Array.isArray(apiRes.items)) {
+      return apiRes.items.map((c) => ({
+        id: String(c.id),
+        slug: String(c.slug ?? ''),
+        name: String(c.name ?? ''),
+        website: typeof c.website === 'string' ? c.website : null,
+        careersUrl: typeof c.careersUrl === 'string' ? c.careersUrl : typeof c.careers_url === 'string' ? c.careers_url : null,
+        logoUrl: typeof c.logoUrl === 'string' ? c.logoUrl : typeof c.logo_url === 'string' ? c.logo_url : null,
+        industry: typeof c.industry === 'string' ? c.industry : null,
+        location: typeof c.location === 'string' ? c.location : null,
+      }));
+    }
+  }
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
   const supabase = getSupabaseClient();
   let query = supabase
@@ -339,29 +476,41 @@ export async function fetchCompanies(params?: { q?: string; limit?: number }): P
 }
 
 export async function fetchCatalogCounts(): Promise<{ jobs: number; companies: number }> {
-  if (!isSupabaseConfigured) return { jobs: 0, companies: 0 };
   if (countsCache && countsCache.expiresAt > Date.now()) return countsCache.value;
   if (countsInflight) return countsInflight;
-  const supabase = getSupabaseClient();
-  countsInflight = Promise.all([
-    supabase
-      .from('jobs')
-      .select('id', { count: 'estimated', head: true })
-      .eq('status', 'published')
-      .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString()),
-    supabase
-      .from('companies')
-      .select('id,jobs!inner(id)', { count: 'exact', head: true })
-      .eq('jobs.status', 'published'),
-  ])
-    .then(([j, c]) => {
-      const val = { jobs: j.count ?? 0, companies: c.count ?? 0 };
-      countsCache = { value: val, expiresAt: Date.now() + 30_000 };
-      return val;
-    })
-    .finally(() => {
-      countsInflight = null;
-    });
+  countsInflight = (async () => {
+    if (API_BASE) {
+      const ov = await fetchCatalogApi<{ publishedJobs?: number; totalJobs?: number; totalCompanies?: number; companies?: number }>(
+        '/api/v1/recruitment/overview',
+      );
+      if (ov && (typeof ov.publishedJobs === 'number' || typeof ov.totalJobs === 'number')) {
+        const val = {
+          jobs: ov.publishedJobs ?? ov.totalJobs ?? 0,
+          companies: ov.totalCompanies ?? ov.companies ?? 0,
+        };
+        countsCache = { value: val, expiresAt: Date.now() + 30_000 };
+        return val;
+      }
+    }
+    if (!isSupabaseConfigured) return { jobs: 0, companies: 0 };
+    const supabase = getSupabaseClient();
+    const [j, c] = await Promise.all([
+      supabase
+        .from('jobs')
+        .select('id', { count: 'estimated', head: true })
+        .eq('status', 'published')
+        .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString()),
+      supabase
+        .from('companies')
+        .select('id,jobs!inner(id)', { count: 'exact', head: true })
+        .eq('jobs.status', 'published'),
+    ]);
+    const val = { jobs: j.count ?? 0, companies: c.count ?? 0 };
+    countsCache = { value: val, expiresAt: Date.now() + 30_000 };
+    return val;
+  })().finally(() => {
+    countsInflight = null;
+  });
   return countsInflight;
 }
 

@@ -139,6 +139,7 @@ export interface JobListFilter {
   category?: string;
   driveType?: string;
   skill?: string;
+  market?: string;
   postedWithinDays?: number;
   hasSalary?: boolean;
   salaryMin?: number;
@@ -149,9 +150,51 @@ export interface JobListFilter {
   limit: number;
 }
 
+const INDIA_MATCH_RE =
+  /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|maharashtra|karnataka|tamil\s+nadu|telangana|gujarat|rajasthan|worldwide|anywhere|global|apac)\b|,\s*in$/i;
+const NON_ENGLISH_BOARD_SET = new Set(['jobtech_sweden', 'gupy']);
+const NON_ENGLISH_TEXT_RE =
+  /\b(till|och|för|med|sverige|söker|vi\s+söker|tjänst|anställning|händig|tekniker|m\/w\/d|w\/m\/d|d\/m\/w|h\/f|f\/h|gesucht|für|und|desenvolvedor|analista\s+de|estágio|vaga\s+de|código\s+da\s+vaga|ingenieur|kaufmann|kauffrau|mitarbeiter|chargé|technicien|technicienne)\b|[åäöÅÄÖ]/i;
+
+export interface FirestoreJobWithCompany extends FirestoreJobRecord {
+  company_logo_url?: string | null;
+}
+
+async function hydrateCompanyLogos(records: FirestoreJobRecord[]): Promise<FirestoreJobWithCompany[]> {
+  const missingIds: string[] = [];
+  const now = Date.now();
+  const seen = new Set<string>();
+  for (const r of records) {
+    if (!r.company_id || seen.has(r.company_id)) continue;
+    seen.add(r.company_id);
+    const hit = companyDocCache.get(r.company_id);
+    if (!hit || hit.expiresAt <= now) missingIds.push(r.company_id);
+  }
+  if (missingIds.length) {
+    const fetched = await batchGetFirestoreDocs<FirestoreCompanyRecord>('companies', missingIds.slice(0, 50)).catch(
+      () => new Map<string, { id: string; data: FirestoreCompanyRecord }>(),
+    );
+    for (const id of missingIds.slice(0, 50)) {
+      const d = fetched.get(id);
+      const val = d ? { ...d.data, id: d.id } : null;
+      setBounded(companyDocCache, id, val, DOC_TTL_MS, 500);
+    }
+  }
+  return records.map((r) => {
+    const comp = r.company_id ? companyDocCache.get(r.company_id)?.value : null;
+    if (!comp) return r;
+    return {
+      ...r,
+      company_logo_url: comp.logo_url ?? null,
+      company_website_url: r.company_website_url ?? comp.website ?? null,
+      company_careers_url: r.company_careers_url ?? comp.careers_url ?? null,
+    };
+  });
+}
+
 export async function listFirestoreJobs(
   filter: JobListFilter,
-): Promise<{ items: FirestoreJobRecord[]; total: number; page: number; limit: number; nextCursor: string | null }> {
+): Promise<{ items: FirestoreJobWithCompany[]; total: number; page: number; limit: number; nextCursor: string | null }> {
   const page = Math.min(200, Math.max(1, filter.page));
   const limit = Math.min(50, Math.max(1, filter.limit));
   const canCache = page <= 5 && !filter.companyId;
@@ -196,9 +239,16 @@ export async function listFirestoreJobs(
         ? 'ASCENDING'
         : 'DESCENDING';
 
-    // When text filters require client-side refinement, fetch a bounded window (<= 100) to protect read quota.
+    const hasExplicitMarketScope = Boolean(
+      filter.q || filter.location || filter.source || filter.company || filter.companyId || filter.market === 'all',
+    );
+    const applyIndiaDefault = filter.market === 'india' || (!hasExplicitMarketScope && !filter.market);
+
+    // When text or India-first market filters require client-side refinement, fetch a bounded window
+    // (<= 250 docs, cached 2m) to protect free-tier read quota while keeping results accurate.
     const needsPostFilter = Boolean(
-      filter.q ||
+      applyIndiaDefault ||
+        filter.q ||
         filter.location ||
         filter.company ||
         filter.employmentType ||
@@ -208,7 +258,7 @@ export async function listFirestoreJobs(
         (filter.salaryMin && filter.salaryMin > 0) ||
         (filter.salaryMax && filter.salaryMax > 0),
     );
-    const fetchLimit = needsPostFilter ? Math.min(100, limit * 4) : limit + 1;
+    const fetchLimit = needsPostFilter ? Math.min(250, Math.max(120, page * limit * 6)) : limit + 1;
     const offset = needsPostFilter ? 0 : (page - 1) * limit;
 
     const query: Record<string, unknown> = {
@@ -229,6 +279,17 @@ export async function listFirestoreJobs(
         j.apply_url_kind === 'direct' &&
         (!j.expires_at || Number.isNaN(Date.parse(j.expires_at)) || Date.parse(j.expires_at) > nowMs),
     );
+
+    // Enforce India-first English parity on default / market=india feeds
+    if (applyIndiaDefault) {
+      records = records.filter((j) => {
+        if (NON_ENGLISH_BOARD_SET.has(j.source_id)) return false;
+        const hay = `${j.title ?? ''} ${j.location ?? ''}`;
+        if (NON_ENGLISH_TEXT_RE.test(hay)) return false;
+        const locHay = `${j.country ?? ''} ${j.location ?? ''}`;
+        return INDIA_MATCH_RE.test(locHay);
+      });
+    }
 
     if (filter.q) {
       const terms = filter.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -273,14 +334,26 @@ export async function listFirestoreJobs(
     }
 
     const hasMore = needsPostFilter ? records.length > page * limit : docs.length > limit;
-    const sliced = needsPostFilter
+    const rawSliced = needsPostFilter
       ? records.slice((page - 1) * limit, page * limit)
       : records.slice(0, limit);
+    const sliced = await hydrateCompanyLogos(rawSliced);
 
     let total = sliced.length;
-    if (!needsPostFilter && !filter.source && !filter.companyId && filter.remote === undefined && !filter.category && !filter.experience && !filter.skill && !filter.postedWithinDays) {
+    if (
+      !needsPostFilter &&
+      !filter.source &&
+      !filter.companyId &&
+      filter.remote === undefined &&
+      !filter.category &&
+      !filter.experience &&
+      !filter.skill &&
+      !filter.postedWithinDays
+    ) {
       const stats = await getFirestoreCatalogStats().catch(() => null);
       if (stats?.published_jobs) total = stats.published_jobs;
+    } else if (needsPostFilter) {
+      total = records.length;
     } else if (hasMore) {
       total = page * limit + limit;
     } else {

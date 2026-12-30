@@ -53,6 +53,18 @@ function mapJobCard(row: Record<string, unknown>) {
     title: row.title,
     companyId: row.company_id ?? undefined,
     companyName: row.company_name,
+    company:
+      (typeof row.company_logo_url === 'string' && row.company_logo_url) ||
+      urls.companyWebsiteUrl ||
+      urls.companyCareersUrl
+        ? {
+            logo_url: typeof row.company_logo_url === 'string' ? row.company_logo_url : null,
+            website: urls.companyWebsiteUrl ?? null,
+            careers_url: urls.companyCareersUrl ?? null,
+          }
+        : row.company && typeof row.company === 'object'
+          ? row.company
+          : undefined,
     location: row.location ?? undefined,
     country: row.country ?? undefined,
     remote: Boolean(row.remote),
@@ -81,15 +93,15 @@ function mapJobCard(row: Record<string, unknown>) {
 
 let overviewCache: { value: Record<string, unknown>; expiresAt: number } | null = null;
 let overviewInflight: Promise<Record<string, unknown>> | null = null;
-const OVERVIEW_TTL_MS = 120_000;
+const OVERVIEW_TTL_MS = 30_000;
 
 const suggestionsCache = new Map<string, { value: string[]; expiresAt: number }>();
-const SUGGESTIONS_TTL_MS = 120_000;
+const SUGGESTIONS_TTL_MS = 20_000;
 const SUGGESTIONS_MAX_ENTRIES = 100;
 
 const jobsListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
-const JOBS_LIST_TTL_MS = 60_000;
-const JOBS_LIST_MAX_ENTRIES = 120;
+const JOBS_LIST_TTL_MS = 15_000;
+const JOBS_LIST_MAX_ENTRIES = 60;
 const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
 
 const UUID_SCHEMA = z.string().uuid();
@@ -245,6 +257,7 @@ recruitmentRouter.get('/jobs', async (req, res) => {
         category,
         driveType,
         skill,
+        market,
         postedWithinDays: Number.isNaN(postedWithinDays) ? undefined : postedWithinDays,
         hasSalary,
         salaryMin: Number.isFinite(salaryMin) ? salaryMin : undefined,
