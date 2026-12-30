@@ -90,7 +90,7 @@ export type ApplicationChannel = 'official_apply' | 'linkedin_job' | 'email_appl
 
 export interface ResolvedApplicationChannel {
   channel: ApplicationChannel;
-  label: 'Apply Now' | 'Email Apply' | 'Contact HR' | 'Unavailable';
+  label: 'Apply Now' | 'Apply on LinkedIn' | 'Email Apply' | 'Contact HR' | 'Unavailable';
   url: string | null;
   shouldPublish: boolean;
 }
@@ -123,7 +123,7 @@ export function resolveApplicationChannel(input: {
 
   const linkedin = sanitizeHttpUrl(input.linkedinJobUrl);
   if (linkedin && isExactCanonicalLinkedInJobUrl(linkedin)) {
-    return { channel: 'linkedin_job', label: 'Apply Now', url: linkedin, shouldPublish: true };
+    return { channel: 'linkedin_job', label: 'Apply on LinkedIn', url: linkedin, shouldPublish: true };
   }
 
   const email = input.recruitmentEmail?.trim().toLowerCase() ?? '';
