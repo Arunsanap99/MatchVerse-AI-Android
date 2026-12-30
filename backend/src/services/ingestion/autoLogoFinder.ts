@@ -91,78 +91,93 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
   void (async () => {
     try {
       if (useFirestore) {
-        // Bounded Firestore query — stays strictly within daily Spark free-tier limits.
-        const fetchCap = Math.min(400, maxCompanies * 2);
-        const docs = await runFirestoreQuery<FirestoreCompanyRecord>(
-          {
-            from: [{ collectionId: 'companies' }],
-            orderBy: [{ field: { fieldPath: 'name_lower' }, direction: 'ASCENDING' }],
-            limit: fetchCap,
-          },
-          fetchCap,
-        );
-        const candidates = docs
-          .map((d) => ({ ...d.data, id: d.id }))
-          .filter((c) => isNeedsLogo(c.logo_url))
-          .slice(0, maxCompanies);
+        // Cursor-paginated Firestore scan (startAt/name_lower) across all companies — quota-aware.
+        let cursorName: string | null = null;
+        while (state.scanned < maxCompanies && !state.cancelRequested) {
+          const pageLimit = Math.min(batchSize, 100);
+          const docs: Array<{ id: string; data: FirestoreCompanyRecord }> = await runFirestoreQuery<FirestoreCompanyRecord>(
+            {
+              from: [{ collectionId: 'companies' }],
+              orderBy: [{ field: { fieldPath: 'name_lower' }, direction: 'ASCENDING' }],
+              ...(cursorName !== null
+                ? { startAt: { values: [{ stringValue: cursorName }], before: false } }
+                : {}),
+              limit: pageLimit,
+            },
+            pageLimit,
+          );
+          if (!docs.length) break;
+          const lastName: string = docs[docs.length - 1].data.name_lower ?? '';
+          if (lastName === cursorName) break;
+          cursorName = lastName;
 
-        let idx = 0;
-        const worker = async () => {
-          while (!state.cancelRequested) {
-            const cur = idx++;
-            if (cur >= candidates.length) break;
-            const c = candidates[cur];
-            state.scanned++;
-            const domain =
-              extractVerifiedDomain(c.website) ??
-              extractEmployerDomainFromUrl(c.careers_url) ??
-              (c.domain && !/hiredoor|clearbit/i.test(c.domain) ? c.domain : null);
+          const candidates = docs
+            .map((d) => ({ ...d.data, id: d.id }))
+            .filter((c) => isNeedsLogo(c.logo_url))
+            .slice(0, Math.max(0, maxCompanies - state.scanned));
 
-            try {
-              const found = await findCompanyLogo({
-                name: c.name,
-                slug: c.slug,
-                website: c.website ?? (domain ? `https://${domain}` : null),
-                rejectSvgForMobile: true,
-              });
-              if (
-                !found ||
-                /hiredoor|clearbit/i.test(found.url) ||
-                !isValidCompanyLogo(found.url) ||
-                !isRasterLogoUrl(found.url) ||
-                !isValidCompanyLogoUrl(found.url)
-              ) {
-                state.skippedNoDomain++;
-                continue;
-              }
-              const patch: Record<string, unknown> = {
-                logo_url: found.url,
-                logo_source: found.source,
-                logo_verified_at: found.verifiedAt,
-                updated_at: found.verifiedAt,
-              };
-              if (!c.website && domain) patch.website = `https://${domain}`;
-              await updateFirestoreDoc('companies', c.id, patch);
-              state.updated++;
-              if (state.lastSamples.length < 15) {
-                state.lastSamples.push({
+          let idx = 0;
+          const worker = async () => {
+            while (!state.cancelRequested) {
+              const cur = idx++;
+              if (cur >= candidates.length) break;
+              const c = candidates[cur];
+              state.scanned++;
+              const domain =
+                extractVerifiedDomain(c.website) ??
+                extractEmployerDomainFromUrl(c.careers_url) ??
+                (c.domain && !/hiredoor|clearbit/i.test(c.domain) ? c.domain : null);
+
+              try {
+                const found = await findCompanyLogo({
                   name: c.name,
-                  domain: domain ?? '',
-                  logoSource: found.source,
-                  verifiedAt: found.verifiedAt,
+                  slug: c.slug,
+                  website: c.website ?? (domain ? `https://${domain}` : null),
+                  rejectSvgForMobile: true,
                 });
-              }
-            } catch (err) {
-              state.failed++;
-              state.lastError = err instanceof Error ? err.message : String(err);
-              if (/QUOTA_EXCEEDED/i.test(state.lastError)) {
-                state.cancelRequested = true;
-                break;
+                if (
+                  !found ||
+                  /hiredoor|clearbit/i.test(found.url) ||
+                  !isValidCompanyLogo(found.url) ||
+                  !isRasterLogoUrl(found.url) ||
+                  !isValidCompanyLogoUrl(found.url)
+                ) {
+                  state.skippedNoDomain++;
+                  continue;
+                }
+                const patch: Record<string, unknown> = {
+                  logo_url: found.url,
+                  logo_source: found.source,
+                  logo_verified_at: found.verifiedAt,
+                  updated_at: found.verifiedAt,
+                  ...(found.attribution ? { logo_attribution: found.attribution } : {}),
+                };
+                if (!c.website && domain) patch.website = `https://${domain}`;
+                await updateFirestoreDoc('companies', c.id, patch);
+                state.updated++;
+                if (state.lastSamples.length < 15) {
+                  state.lastSamples.push({
+                    name: c.name,
+                    domain: domain ?? '',
+                    logoSource: found.source,
+                    verifiedAt: found.verifiedAt,
+                  });
+                }
+              } catch (err) {
+                state.failed++;
+                state.lastError = err instanceof Error ? err.message : String(err);
+                if (/QUOTA_EXCEEDED/i.test(state.lastError)) {
+                  state.cancelRequested = true;
+                  break;
+                }
               }
             }
+          };
+          if (candidates.length) {
+            await Promise.all(Array.from({ length: Math.min(concurrency, candidates.length) }, () => worker()));
           }
-        };
-        await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, candidates.length)) }, () => worker()));
+          if (docs.length < pageLimit) break;
+        }
         clearFirestoreCatalogCache();
         return;
       }

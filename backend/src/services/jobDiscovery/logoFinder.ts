@@ -38,6 +38,37 @@ const USER_AGENT = 'MatchVerse-Bot/1.0 (+https://matchverse-ai-android.onrender.
 const LOGO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const LOGO_CACHE_MAX = 2_000;
 
+let logoDevDay = new Date().toISOString().slice(0, 10);
+let logoDevUsed = 0;
+
+function logoDevDailyLimit(): number {
+  const parsed = Number.parseInt(process.env.LOGO_DEV_DAILY_LIMIT ?? '', 10);
+  if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  return 400; // Conservative free-tier safety cap
+}
+
+function tryConsumeLogoDevQuota(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== logoDevDay) {
+    logoDevDay = today;
+    logoDevUsed = 0;
+  }
+  const limit = logoDevDailyLimit();
+  if (logoDevUsed >= limit) return false;
+  logoDevUsed++;
+  return true;
+}
+
+export function getLogoDevQuotaSnapshot() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== logoDevDay) {
+    logoDevDay = today;
+    logoDevUsed = 0;
+  }
+  const limit = logoDevDailyLimit();
+  return { dayUtc: logoDevDay, used: logoDevUsed, limit, throttled: logoDevUsed >= limit };
+}
+
 const logoCache = new Map<string, { value: FoundCompanyLogo | null; expiresAt: number }>();
 const logoInflight = new Map<string, Promise<FoundCompanyLogo | null>>();
 
@@ -174,20 +205,29 @@ export interface FoundCompanyLogo {
   format: string;
   source: string;
   verifiedAt: string;
+  attribution?: string;
 }
+
+const LOGO_DEV_ATTRIBUTION = 'Logos powered by Logo.dev (https://logo.dev)';
 
 async function discoverFromLogoDevDomain(
   domain: string,
   rejectSvgForMobile: boolean,
 ): Promise<FoundCompanyLogo | null> {
   const pk = getLogoDevPublishableKey();
-  if (!pk) return null;
+  if (!pk || !tryConsumeLogoDevQuota()) return null;
   const format = rejectSvgForMobile ? 'png' : 'webp';
   // fallback=404 ensures Logo.dev returns 404 instead of a generic placeholder monogram.
   const url = `https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(pk)}&size=128&format=${format}&fallback=404`;
   const v = await verifyImageUrl(url, fetch, rejectSvgForMobile);
   if (v.ok) {
-    return { url, format: v.format || format, source: 'logodev', verifiedAt: new Date().toISOString() };
+    return {
+      url,
+      format: v.format || format,
+      source: 'logodev',
+      verifiedAt: new Date().toISOString(),
+      attribution: LOGO_DEV_ATTRIBUTION,
+    };
   }
   return null;
 }
@@ -199,7 +239,7 @@ async function discoverFromLogoDevSearch(
   const sk = getLogoDevSecretKey();
   const pk = getLogoDevPublishableKey();
   const cleaned = cleanCompanyName(name);
-  if (!sk || !pk || !cleaned || cleaned.length < 3) return null;
+  if (!sk || !pk || !cleaned || cleaned.length < 3 || !tryConsumeLogoDevQuota()) return null;
 
   try {
     const res = await fetch(`https://api.logo.dev/search?q=${encodeURIComponent(cleaned)}`, {

@@ -440,6 +440,10 @@ function mergeHybridJobItems(
   try {
     let payload: Record<string, unknown>;
     if (shouldUseHybridCatalog()) {
+      const sbWithTimeout = Promise.race([
+        runQuery(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 3_500)),
+      ]);
       const [fbRes, sbRes] = await Promise.allSettled([
         listFirestoreJobs({
           q,
@@ -463,7 +467,7 @@ function mergeHybridJobItems(
           page,
           limit,
         }),
-        runQuery(),
+        sbWithTimeout,
       ]);
       const fbItems =
         fbRes.status === 'fulfilled'
