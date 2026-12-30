@@ -668,8 +668,10 @@ async function fetchLinksFallback(
 }
 
 async function loadExistingHireDoorExternalIds(): Promise<Set<string>> {
-  const admin = getSupabaseAdminClient();
   const known = new Set<string>();
+  // In Firebase-only ingestion mode, skip Supabase preload (Firestore dedups on write by fingerprint/hash).
+  if (!shouldWriteToSupabaseTransition()) return known;
+  const admin = getSupabaseAdminClient();
   if (!admin) return known;
   try {
     const pageSize = 1000;

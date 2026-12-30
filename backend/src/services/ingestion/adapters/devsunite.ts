@@ -1,4 +1,5 @@
 import { getSupabaseAdminClient } from '../../../lib/supabase.js';
+import { shouldWriteToSupabaseTransition } from '../../catalog/firestoreIngestion.js';
 import type { RawJobCandidate } from '../types.js';
 
 const BASE_URL = 'https://devsunite.com';
@@ -158,16 +159,24 @@ export function parseDevsUniteMarkdown(md: string, canonicalUrl: string): RawJob
 
 async function fetchExistingDevsUniteSlugs(): Promise<Set<string>> {
   const slugs = new Set<string>();
+  // In Firebase-only ingestion mode, skip Supabase preload (Firestore dedups on write by fingerprint/hash).
+  if (!shouldWriteToSupabaseTransition()) return slugs;
   const admin = getSupabaseAdminClient();
   if (!admin) return slugs;
   let offset = 0;
   const pageSize = 500;
-  while (true) {
-    const { data, error } = await admin
-      .from('jobs')
-      .select('apply_url, sources')
-      .eq('source_id', 'devsunite')
-      .range(offset, offset + pageSize - 1);
+  const deadline = Date.now() + 4_000;
+  while (Date.now() < deadline) {
+    const { data, error } = await Promise.race([
+      admin
+        .from('jobs')
+        .select('apply_url, sources')
+        .eq('source_id', 'devsunite')
+        .range(offset, offset + pageSize - 1),
+      new Promise<{ data: null; error: Error }>((resolve) =>
+        setTimeout(() => resolve({ data: null, error: new Error('preload_timeout') }), 3_500),
+      ),
+    ]);
     if (error || !data?.length) break;
     for (const row of data) {
       if (typeof row.apply_url === 'string') {
