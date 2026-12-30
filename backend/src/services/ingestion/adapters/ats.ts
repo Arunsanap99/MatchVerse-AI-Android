@@ -434,10 +434,33 @@ export async function fetchJazzHrBoard(slug: string, companyName?: string): Prom
 }
 
 export async function fetchBambooHrBoard(slug: string, companyName?: string): Promise<RawJobCandidate[]> {
-  const data = await fetchJson<{ result?: Array<Record<string, unknown>> }>(
-    `https://${encodeURIComponent(slug)}.bamboohr.com/careers/list`
-  );
-  return (data.result ?? []).map((j) => {
+  const url = `https://${encodeURIComponent(slug)}.bamboohr.com/careers/list`;
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json', 'User-Agent': 'MatchVerse-Bot/1.0' },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(12_000),
+  });
+  if (res.status === 404) {
+    throw new Error(`bamboohr/${slug}: Invalid tenant (HTTP 404)`);
+  }
+  if (res.status === 401 || res.status === 403 || (res.status >= 300 && res.status < 400)) {
+    throw new Error(`bamboohr/${slug}: Blocked or login-gated (HTTP ${res.status})`);
+  }
+  if (!res.ok) {
+    throw new Error(`bamboohr/${slug}: HTTP ${res.status}`);
+  }
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  const bodyText = await res.text();
+  if (!ctype.includes('json') && /^\s*</.test(bodyText)) {
+    const isLogin = /<input[^>]+type=["']password["']|sign\s*in|log\s*in/i.test(bodyText);
+    const isNotFound = /page not found|404/i.test(bodyText);
+    if (isNotFound) throw new Error(`bamboohr/${slug}: Invalid tenant (HTML 404 page)`);
+    if (isLogin) throw new Error(`bamboohr/${slug}: Blocked / login page returned`);
+    throw new Error(`bamboohr/${slug}: Non-JSON HTML response returned`);
+  }
+  const data = JSON.parse(bodyText) as { result?: Array<Record<string, unknown>> };
+  if (!Array.isArray(data?.result)) return [];
+  return data.result.map((j) => {
     const loc = j.location as { city?: string; state?: string } | undefined;
     const id = String(j.id ?? '');
     return {

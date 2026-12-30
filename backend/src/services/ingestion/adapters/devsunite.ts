@@ -195,20 +195,34 @@ async function fetchExistingDevsUniteSlugs(): Promise<Set<string>> {
   return slugs;
 }
 
+const SITEMAP_CACHE_TTL_MS = 30 * 60 * 1000;
+let sitemapCache: { entries: SitemapJobEntry[]; expiresAt: number } | null = null;
+
+async function fetchTextWithRetry(url: string, timeoutMs: number): Promise<string | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return await res.text();
+      if (res.status < 500 && res.status !== 429) return null;
+    } catch {
+      // retry once on timeout / transient network error
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 300));
+  }
+  return null;
+}
+
 async function discoverPathsFromSitemaps(): Promise<SitemapJobEntry[]> {
+  if (sitemapCache && sitemapCache.expiresAt > Date.now() && sitemapCache.entries.length > 0) {
+    return sitemapCache.entries;
+  }
   const results = await Promise.all(
     SITEMAP_URLS.map(async (sm) => {
-      try {
-        const res = await fetch(`${BASE_URL}${sm}`, {
-          headers: HEADERS,
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (!res.ok) return [] as SitemapJobEntry[];
-        const xml = await res.text();
-        return extractDevsUniteSitemapEntries(xml);
-      } catch {
-        return [] as SitemapJobEntry[];
-      }
+      const xml = await fetchTextWithRetry(`${BASE_URL}${sm}`, 8_000);
+      return xml ? extractDevsUniteSitemapEntries(xml) : ([] as SitemapJobEntry[]);
     }),
   );
   const all: SitemapJobEntry[] = [];
@@ -219,6 +233,9 @@ async function discoverPathsFromSitemaps(): Promise<SitemapJobEntry[]> {
       seen.add(entry.path);
       all.push(entry);
     }
+  }
+  if (all.length > 0) {
+    sitemapCache = { entries: all, expiresAt: Date.now() + SITEMAP_CACHE_TTL_MS };
   }
   return all;
 }
