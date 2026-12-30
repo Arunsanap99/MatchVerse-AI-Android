@@ -196,6 +196,9 @@ export function detectAtsBoardFromUrl(url: string): { type: string; slug: string
     if (host === 'jobs.smartrecruiters.com' && validSlug(parts[0])) {
       return { type: 'smartrecruiters', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
+    if (host === 'apply.workable.com' && parts[0] && parts[0].toLowerCase() !== 'j' && validSlug(parts[0])) {
+      return { type: 'workable', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
+    }
     if (host === 'ats.rippling.com' && validSlug(parts[0])) {
       return { type: 'rippling', slug: parts[0], name: parts[0].replace(/[-_]+/g, ' ') };
     }
@@ -242,7 +245,9 @@ function parseIndexedJobTitle(raw: string, fallbackHost: string, isLinkedIn: boo
   if (dash.length >= 2 && dash[1].trim().length >= 2 && dash[1].trim().length <= 60) {
     return { title: dash[0].trim().slice(0, 140), companyName: dash[1].trim() };
   }
-  const slug = fallbackHost.replace(/^www\./, '').split('.')[0] || 'Employer';
+  const GENERIC_SUBDOMAINS = new Set(['apply', 'jobs', 'job', 'careers', 'career', 'boards', 'job-boards', 'ats', 'hire', 'www']);
+  const hostParts = fallbackHost.replace(/^www\./, '').split('.');
+  const slug = hostParts.find((p) => p && !GENERIC_SUBDOMAINS.has(p.toLowerCase())) || hostParts[0] || 'Employer';
   return { title: cleaned.slice(0, 140), companyName: slug.charAt(0).toUpperCase() + slug.slice(1) };
 }
 
@@ -421,14 +426,15 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         const board = detectAtsBoardFromUrl(finalUrl);
         if (board) {
           companyName = board.name.replace(/\b\w/g, (c) => c.toUpperCase());
-          if (!seenBoards.has(`${board.type}:${board.slug}`)) {
-            seenBoards.add(`${board.type}:${board.slug}`);
-            out.atsBoardsDiscovered.push(board);
+          const boardKey = `${board.type}:${board.slug.toLowerCase()}`;
+          if (!seenBoards.has(boardKey)) {
+            seenBoards.add(boardKey);
+            out.atsBoardsDiscovered.push({ ...board, slug: board.slug.toLowerCase() });
             if (registerBoards) {
               await setFirestoreDoc('ats_boards', `${board.type}__${board.slug.toLowerCase()}`, {
                 id: `${board.type}__${board.slug.toLowerCase()}`,
                 type: board.type,
-                slug: board.slug,
+                slug: board.slug.toLowerCase(),
                 name: board.name,
                 enabled: true,
                 evidence: finalUrl,
@@ -445,13 +451,19 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         out.linkedinFallbackCount += 1;
       }
 
+      // Preserve an explicitly named Indian city from the title (e.g. "(Bangalore)") instead of mislabeling with the query hub
+      const explicitCityMatch = parsed.title.match(/\(([^)]*(?:bangalore|bengaluru|hyderabad|pune|mumbai|chennai|noida|gurgaon|gurugram|delhi|kolkata|ahmedabad|jaipur|kochi|indore|nashik|nagpur|surat|vadodara)[^)]*)\)/i);
+      const resolvedLocation = explicitCityMatch
+        ? `${explicitCityMatch[1].replace(/,\s*india/i, '').trim()}, India`
+        : `${cityLabel}, ${region.name}, India`;
+
       const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
       out.jobs.push({
         sourceId: 'pan_india_discovery',
         externalId: li ? `li-${li.jobId}` : `pan-${Buffer.from(finalUrl).toString('base64url').slice(0, 32)}`,
         title: parsed.title,
         companyName,
-        location: `${cityLabel}, ${region.name}, India`,
+        location: resolvedLocation,
         country: 'IN',
         remote: isRemote,
         applyUrl: finalUrl,
