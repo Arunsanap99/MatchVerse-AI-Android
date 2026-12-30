@@ -4,7 +4,7 @@ import { sharedDiscoveryQueue } from './discoveryQueue.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from './universalResolver.js';
 import { compareJobUrlCandidate, providers as aiProviders } from '../matching/providers.js';
 
-export type AuthorizedSearchProvider = 'tavily' | 'brave' | 'google_cse' | 'serper';
+export type AuthorizedSearchProvider = 'tavily' | 'exa' | 'brave' | 'google_cse' | 'serper';
 
 export interface ExactJobSearchInput {
   companyName: string;
@@ -36,10 +36,21 @@ export interface ExactJobSearchResult {
 
 export function getConfiguredSearchProvider(): AuthorizedSearchProvider | null {
   if (process.env.TAVILY_API_KEY?.trim()) return 'tavily';
+  if (process.env.EXA_API_KEY?.trim()) return 'exa';
   if (process.env.BRAVE_SEARCH_API_KEY?.trim()) return 'brave';
   if (process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim()) return 'google_cse';
   if (process.env.SERPER_API_KEY?.trim()) return 'serper';
   return null;
+}
+
+export function getConfiguredSearchProviders(): AuthorizedSearchProvider[] {
+  const out: AuthorizedSearchProvider[] = [];
+  if (process.env.TAVILY_API_KEY?.trim()) out.push('tavily');
+  if (process.env.EXA_API_KEY?.trim()) out.push('exa');
+  if (process.env.BRAVE_SEARCH_API_KEY?.trim()) out.push('brave');
+  if (process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim()) out.push('google_cse');
+  if (process.env.SERPER_API_KEY?.trim()) out.push('serper');
+  return out;
 }
 
 export function buildExactJobSearchQuery(input: ExactJobSearchInput): string {
@@ -211,6 +222,42 @@ async function queryAuthorizedSearchApi(
       .map((x) => ({ url: x.url!, title: x.title!, snippet: x.content }));
   }
 
+  if (provider === 'exa') {
+    const key = process.env.EXA_API_KEY?.trim();
+    if (!key) return [];
+    const r = await fetch('https://api.exa.ai/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'x-api-key': key,
+      },
+      body: JSON.stringify({
+        query,
+        type: 'lite',
+        numResults: 8,
+        includeDomains: extraDomains?.length ? extraDomains : VERIFIED_JOB_DOMAINS,
+        excludeDomains: EXCLUDED_SPAM_DOMAINS,
+        contents: {
+          highlights: { numSentences: 2 },
+        },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (r.status === 429) throw new Error('Exa HTTP 429 rate limited');
+    if (!r.ok) throw new Error(`Exa Search HTTP ${r.status}`);
+    const data = (await r.json()) as {
+      results?: Array<{ url?: string; title?: string; highlights?: string[]; text?: string }>;
+    };
+    return (data.results ?? [])
+      .filter((x) => x.url && x.title)
+      .map((x) => ({
+        url: x.url!,
+        title: x.title!,
+        snippet: Array.isArray(x.highlights) && x.highlights.length ? x.highlights.join(' ') : x.text,
+      }));
+  }
+
   if (provider === 'brave') {
     const key = process.env.BRAVE_SEARCH_API_KEY?.trim();
     if (!key) return [];
@@ -264,13 +311,20 @@ export async function discoverExactJobUrl(
   input: ExactJobSearchInput,
   options?: {
     provider?: AuthorizedSearchProvider | null;
+    providers?: AuthorizedSearchProvider[];
     fetchCandidates?: (provider: AuthorizedSearchProvider, query: string, extraDomains?: string[]) => Promise<ExactJobSearchCandidate[]>;
     skipCache?: boolean;
   },
 ): Promise<ExactJobSearchResult> {
   const query = buildExactJobSearchQuery(input);
-  const provider = options?.provider !== undefined ? options.provider : getConfiguredSearchProvider();
-  if (!provider) {
+  const providerList: AuthorizedSearchProvider[] = options?.providers
+    ? options.providers
+    : options?.provider !== undefined
+      ? options.provider
+        ? [options.provider]
+        : []
+      : getConfiguredSearchProviders();
+  if (!providerList.length) {
     return {
       status: 'no_authorized_search_provider',
       provider: null,
@@ -280,11 +334,11 @@ export async function discoverExactJobUrl(
       query,
       confidence: 0,
       cached: false,
-      reason: 'Configure BRAVE_SEARCH_API_KEY, GOOGLE_CSE_API_KEY+GOOGLE_CSE_CX, or SERPER_API_KEY to enable independent search discovery.',
+      reason: 'Configure TAVILY_API_KEY, EXA_API_KEY, BRAVE_SEARCH_API_KEY, GOOGLE_CSE_API_KEY+GOOGLE_CSE_CX, or SERPER_API_KEY to enable independent search discovery.',
     };
   }
 
-  const cacheKey = `exact_job_search:${provider}:${query.toLowerCase()}`;
+  const cacheKey = `exact_job_search:${providerList.join('+')}:${query.toLowerCase()}`;
   if (!options?.skipCache) {
     const cached = sharedDiscoveryQueue.getCached(cacheKey);
     if (cached.hit) {
@@ -292,7 +346,7 @@ export async function discoverExactJobUrl(
         const li = extractExactLinkedInJob(cached.value);
         return {
           status: 'matched',
-          provider,
+          provider: providerList[0],
           destinationType: li ? 'linkedin_exact_job' : 'official_ats_apply',
           url: li ? li.canonicalUrl : cached.value,
           linkedinJobId: li?.jobId ?? null,
@@ -304,7 +358,7 @@ export async function discoverExactJobUrl(
       }
       return {
         status: 'cached_miss',
-        provider,
+        provider: providerList[0],
         destinationType: null,
         url: null,
         linkedinJobId: null,
@@ -316,63 +370,78 @@ export async function discoverExactJobUrl(
     }
   }
 
-  try {
-    const fetcher = options?.fetchCandidates ?? queryAuthorizedSearchApi;
-    const includeDomains = buildIncludeDomains(input);
-    let candidates = await fetcher(provider, query, includeDomains);
-    let result = selectVerifiedSearchDestination(input, candidates, provider, query);
+  const fetcher = options?.fetchCandidates ?? queryAuthorizedSearchApi;
+  const includeDomains = buildIncludeDomains(input);
+  let lastResult: ExactJobSearchResult | null = null;
+  let lastError: string | null = null;
 
-    // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
-    if (result.status === 'not_found' && provider === 'tavily' && !options?.fetchCandidates) {
-      const liQuery = `${input.companyName.trim()} ${input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} site:linkedin.com/jobs/view`.trim();
-      const liCandidates = await queryAuthorizedSearchApi(provider, liQuery, ['linkedin.com']);
-      candidates = [...candidates, ...liCandidates.filter((c) => /\/jobs\/view\/\d+/i.test(c.url))];
-      result = selectVerifiedSearchDestination(input, candidates, provider, liQuery);
-    }
+  for (const activeProvider of providerList) {
+    try {
+      let candidates = await fetcher(activeProvider, query, includeDomains);
+      let result = selectVerifiedSearchDestination(input, candidates, activeProvider, query);
 
-    // Optional Groq/Gemini semantic check for borderline matches (never fabricates URLs)
-    if (result.status === 'matched' && result.url && result.confidence < 80 && aiProviders().length > 0) {
-      const matchedCand = candidates.find((c) => c.url === result.url || result.url!.includes(c.url.split('?')[0]));
-      if (matchedCand) {
-        const ai = await compareJobUrlCandidate({
-          targetCompany: input.companyName,
-          targetTitle: input.title,
-          targetLocation: input.location,
-          candidateTitle: matchedCand.title,
-          candidateSnippet: matchedCand.snippet,
-        }).catch(() => null);
-        if (ai?.data && (!ai.data.isSameJob || ai.data.confidence < 60)) {
-          result = {
-            ...result,
-            status: 'not_found',
-            destinationType: null,
-            url: null,
-            confidence: 0,
-            reason: `Rejected by AI semantic check (${ai.provider}): ${ai.data.reason}`,
-          };
+      // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
+      if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
+        const liQuery = `${input.companyName.trim()} ${input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} site:linkedin.com/jobs/view`.trim();
+        const liCandidates = await fetcher(activeProvider, liQuery, ['linkedin.com']);
+        candidates = [...candidates, ...liCandidates.filter((c) => /\/jobs\/view\/\d+/i.test(c.url))];
+        result = selectVerifiedSearchDestination(input, candidates, activeProvider, liQuery);
+      }
+
+      // Optional Groq/Gemini semantic check for borderline matches (never fabricates URLs)
+      if (result.status === 'matched' && result.url && result.confidence < 80 && aiProviders().length > 0) {
+        const matchedCand = candidates.find((c) => c.url === result.url || result.url!.includes(c.url.split('?')[0]));
+        if (matchedCand) {
+          const ai = await compareJobUrlCandidate({
+            targetCompany: input.companyName,
+            targetTitle: input.title,
+            targetLocation: input.location,
+            candidateTitle: matchedCand.title,
+            candidateSnippet: matchedCand.snippet,
+          }).catch(() => null);
+          if (ai?.data && (!ai.data.isSameJob || ai.data.confidence < 60)) {
+            result = {
+              ...result,
+              status: 'not_found',
+              destinationType: null,
+              url: null,
+              confidence: 0,
+              reason: `Rejected by AI semantic check (${ai.provider}): ${ai.data.reason}`,
+            };
+          }
         }
       }
-    }
 
-    if (!options?.skipCache) {
+      lastResult = result;
       if (result.status === 'matched' && result.url) {
-        sharedDiscoveryQueue.markResolved(cacheKey, result.url);
-      } else {
-        sharedDiscoveryQueue.setNegativeCache(cacheKey, 24 * 60 * 60 * 1000);
+        if (!options?.skipCache) {
+          sharedDiscoveryQueue.markResolved(cacheKey, result.url);
+        }
+        return result;
       }
+      // Otherwise continue to next configured provider (e.g. Tavily -> Exa)
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      // Graceful fallback to next provider on timeout / HTTP 429 / transient error
     }
-    return result;
-  } catch (err) {
-    return {
-      status: 'error',
-      provider,
-      destinationType: null,
-      url: null,
-      linkedinJobId: null,
-      query,
-      confidence: 0,
-      cached: false,
-      reason: err instanceof Error ? err.message : String(err),
-    };
   }
+
+  if (lastResult) {
+    if (!options?.skipCache) {
+      sharedDiscoveryQueue.setNegativeCache(cacheKey, 24 * 60 * 60 * 1000);
+    }
+    return lastResult;
+  }
+
+  return {
+    status: 'error',
+    provider: providerList[providerList.length - 1],
+    destinationType: null,
+    url: null,
+    linkedinJobId: null,
+    query,
+    confidence: 0,
+    cached: false,
+    reason: lastError ?? 'All configured search providers failed',
+  };
 }
