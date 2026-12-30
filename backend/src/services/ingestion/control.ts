@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
+import { firestoreQuota } from '../../lib/firestore.js';
 import { runSourceScan, runExpirySweep, supportedSource } from './runner.js';
 import { emitScanLog } from './logStream.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
@@ -84,37 +85,49 @@ export function dueForScan(row:{config?:{intervalMinutes?:number}|null;last_scan
   const interval=row.config?.intervalMinutes;
   return !interval||!row.last_scan_at||Date.parse(row.last_scan_at)+interval*60000<=now;
 }
-const INDIA_FIRST_PRIORITY = [
-  'devsunite',
-  'greenhouse',
-  'lever',
-  'ashby',
-  'workday',
-  'smartrecruiters',
-  'oracle_cloud',
-  'successfactors',
-  'workable',
-  'bamboohr',
-  'recruitee',
-  'rippling',
-  'pinpoint',
-  'breezy',
-  'jazzhr',
-  'manatal',
-  'teamtailor',
-  'himalayas',
-  'himalayas_search',
-  'remoteok',
-  'remotive',
-  'jobicy',
-  'weworkremotely',
-  'workingnomads',
-  'arbeitnow',
-];
-const sourcePriorityRank = (id: string) => {
-  const idx = INDIA_FIRST_PRIORITY.indexOf(id);
-  return idx === -1 ? INDIA_FIRST_PRIORITY.length : idx;
-};
+export function sortSourcesFairly(
+  rows: Array<{ id: string; last_scan_at?: string | null }>,
+): string[] {
+  return [...rows]
+    .sort((a, b) => {
+      const ta = a.last_scan_at ? Date.parse(a.last_scan_at) : 0;
+      const tb = b.last_scan_at ? Date.parse(b.last_scan_at) : 0;
+      const va = Number.isFinite(ta) ? ta : 0;
+      const vb = Number.isFinite(tb) ? tb : 0;
+      if (va !== vb) return va - vb;
+      return String(a.id).localeCompare(String(b.id));
+    })
+    .map((x) => String(x.id));
+}
+
+export function fairInterleaveBySource<T>(
+  items: T[],
+  getSource: (item: T) => string,
+): T[] {
+  const buckets = new Map<string, T[]>();
+  for (const item of items) {
+    const key = getSource(item) || 'unknown';
+    const list = buckets.get(key);
+    if (list) list.push(item);
+    else buckets.set(key, [item]);
+  }
+  const keys = Array.from(buckets.keys()).sort();
+  const out: T[] = [];
+  let round = 0;
+  let added = true;
+  while (added) {
+    added = false;
+    for (const k of keys) {
+      const list = buckets.get(k)!;
+      if (round < list.length) {
+        out.push(list[round]);
+        added = true;
+      }
+    }
+    round += 1;
+  }
+  return out;
+}
 
 export async function queue(id?: string, retry = false, scheduled = false) {
   const r = await db().from('job_sources').select('id,config,last_scan_at').eq('enabled', true).order('id');
@@ -126,11 +139,11 @@ export async function queue(id?: string, retry = false, scheduled = false) {
   const credentials = await db().from('source_credentials').select('source_id');
   if (credentials.error) throw credentials.error;
   const stored = new Set<string>(credentials.data.map(x => x.source_id));
-  const ids = r.data
+  const dueRows = r.data
     .filter(x => !scheduled || dueForScan(x))
-    .map((x) => String(x.id))
-    .filter(i => !credentialBlocker(i, stored))
-    .sort((a, b) => sourcePriorityRank(a) - sourcePriorityRank(b) || a.localeCompare(b));
+    .filter(x => !credentialBlocker(String(x.id), stored));
+  // Equal high priority for ALL enabled & authorized sources via fair oldest-scanned-first round-robin.
+  const ids = sortSourcesFairly(dueRows);
   for (const row of r.data) {
     const reason = credentialBlocker(row.id, stored);
     if (reason)
@@ -144,7 +157,7 @@ export async function queue(id?: string, retry = false, scheduled = false) {
   const result = await mutate((s) => {
     if (scheduled && (!s.enabled || Date.parse(s.next_at) > Date.now() || active(s))) return null;
     if (active(s)) throw Error('Another scan is running');
-    const pending = retry ? s.failed.filter((i) => ids.includes(i)) : id ? ids.filter((i) => i === id) : ids;
+    const pending = retry ? ids.filter((i) => s.failed.includes(i)) : id ? ids.filter((i) => i === id) : ids;
     if (!pending.length && scheduled) return {next_at:next(s.minutes)};
     if (!pending.length) throw Error('No enabled and authorized sources available');
     return {
@@ -242,6 +255,19 @@ export async function tick() {
             sourceName: 'Scheduler',
             message: `Batch scan ${final.phase} | Next scheduled: ${final.next_at}`,
           });
+          return;
+        }
+        const qSnap = firestoreQuota.snapshot();
+        if (qSnap.throttled) {
+          emitScanLog({
+            sourceId: id,
+            sourceName: 'QuotaGuard',
+            level: 'warn',
+            message: `Pausing scan loop: Firestore daily quota throttled (${qSnap.reads}/${qSnap.readLimit} reads, ${qSnap.writes}/${qSnap.writeLimit} writes). Pending sources preserved.`,
+          });
+          await mutate((r) =>
+            r.worker === worker ? { worker: null, lease_until: null, current_source: null, next_at: next(30) } : null,
+          );
           return;
         }
         const result = available(id) ? await runSourceScan(id).catch(() => null) : null;

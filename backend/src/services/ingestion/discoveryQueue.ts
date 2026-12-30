@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 export interface DiscoveryQueueEntry {
   key: string;
   kind: 'company_domain' | 'ats_board' | 'application_url' | 'company_logo';
+  sourceId?: string;
   companyName?: string;
   attempts: number;
   maxAttempts: number;
@@ -104,16 +105,21 @@ export class PersistentDiscoveryQueue {
   enqueue(
     key: string,
     kind: DiscoveryQueueEntry['kind'],
-    opts?: { companyName?: string; maxAttempts?: number; nowMs?: number },
+    opts?: { sourceId?: string; companyName?: string; maxAttempts?: number; nowMs?: number },
   ): DiscoveryQueueEntry {
     const existing = this.state.queue[key];
     if (existing && (existing.status === 'resolved' || existing.status === 'pending')) {
+      if (opts?.sourceId && !existing.sourceId) {
+        existing.sourceId = opts.sourceId;
+        this.dirty = true;
+      }
       return existing;
     }
     const nowIso = new Date(opts?.nowMs ?? Date.now()).toISOString();
     const entry: DiscoveryQueueEntry = {
       key,
       kind,
+      sourceId: opts?.sourceId,
       companyName: opts?.companyName,
       attempts: existing?.attempts ?? 0,
       maxAttempts: opts?.maxAttempts ?? 4,
@@ -160,9 +166,34 @@ export class PersistentDiscoveryQueue {
   }
 
   dueItems(limit = 50, nowMs = Date.now()): DiscoveryQueueEntry[] {
-    return Object.values(this.state.queue)
+    const due = Object.values(this.state.queue)
       .filter((e) => e.status === 'pending' && Date.parse(e.nextRetryAt) <= nowMs)
-      .slice(0, limit);
+      .sort((a, b) => Date.parse(a.nextRetryAt) - Date.parse(b.nextRetryAt));
+    // Fair round-robin across sourceId so large sources cannot starve smaller sources.
+    const buckets = new Map<string, DiscoveryQueueEntry[]>();
+    for (const item of due) {
+      const k = item.sourceId || 'unknown';
+      const list = buckets.get(k);
+      if (list) list.push(item);
+      else buckets.set(k, [item]);
+    }
+    const keys = Array.from(buckets.keys()).sort();
+    const out: DiscoveryQueueEntry[] = [];
+    let round = 0;
+    while (out.length < limit) {
+      let added = false;
+      for (const k of keys) {
+        const list = buckets.get(k)!;
+        if (round < list.length) {
+          out.push(list[round]);
+          added = true;
+          if (out.length >= limit) break;
+        }
+      }
+      if (!added) break;
+      round += 1;
+    }
+    return out;
   }
 
   stats(nowMs = Date.now()) {

@@ -89,6 +89,7 @@ async function confirmDirectUrl(url: string, sourceId: string): Promise<string |
 }
 import { discoverExactJobUrl, getConfiguredSearchProvider } from '../services/ingestion/exactJobSearch.js';
 import { discoverUrlsViaSitemapAndCommonCrawl } from '../services/ingestion/sitemapAndCrawlDiscovery.js';
+import { fairInterleaveBySource } from '../services/ingestion/control.js';
 
 function extractCandidatesFromDescription(
   desc: string | null | undefined,
@@ -265,7 +266,24 @@ async function main() {
   const deadline = Date.now() + 10 * 60_000;
   let timeBound = false;
   const seenCompanies = new Map<string, Awaited<ReturnType<typeof getFirestoreCompanyById>>>();
-  for (const doc of docs) {
+  // Fair round-robin across source_id so large sources cannot starve smaller sources;
+  // within each source, prioritize fresh, India-eligible, internship/fresher, and expired/aggregator links.
+  const rankedDocs = [...docs].sort((a, b) => {
+    const score = (r: FirestoreJobRecord) => {
+      const postedMs = r.posted_at ? Date.parse(r.posted_at) : NaN;
+      const ageDays = Number.isFinite(postedMs) ? (Date.now() - postedMs) / 86_400_000 : Infinity;
+      return (
+        (ageDays <= 7 ? 2 : ageDays <= 30 ? 1 : 0) +
+        (r.apply_url_kind !== 'direct' || isAggregatorUrl(r.apply_url) ? 2 : 0) +
+        3 * Number(/india|bengaluru|bangalore|pune|mumbai|noida|gurugram|hyderabad|chennai|delhi|kolkata|, in$/i.test(r.location || '')) +
+        2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(r.title || ''))
+      );
+    };
+    return score(b.data) - score(a.data);
+  });
+  const fairDocs = fairInterleaveBySource(rankedDocs, (d) => d.data.source_id || 'unknown');
+
+  for (const doc of fairDocs) {
     if (Date.now() >= deadline) { timeBound = true; break; }
     const j = doc.data;
     scanned++;
@@ -303,7 +321,14 @@ async function main() {
         if (hit && !isAggregatorUrl(hit.url)) candidates.add(hit.url);
       }
       if (!officialUrl && getConfiguredSearchProvider()) {
-        const searched = await discoverExactJobUrl({ companyName: j.company_name, title: j.title, location: j.location, sourceId: j.source_id });
+        const searched = await discoverExactJobUrl({
+          companyName: j.company_name,
+          title: j.title,
+          location: j.location,
+          sourceId: j.source_id,
+          companyDomain: domain,
+          careersUrl: careersUrl ?? null,
+        });
         if (searched.status === 'matched' && searched.url && !extractExactLinkedInJob(searched.url)) candidates.add(searched.url);
         // Search snippets alone do not establish current vacancy availability.
       }

@@ -56,7 +56,7 @@ import {
   shouldUseFirestoreForCatalog,
   type CatalogWriteAdapter,
 } from '../catalog/catalogProvider.js';
-import { getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
+import { firestoreQuota, getFirestoreDoc, setFirestoreDoc } from '../../lib/firestore.js';
 import { runPlaywrightAdapter } from './playwrightWorker.js';
 import type { NormalizedJob, RawJobCandidate } from './types.js';
 import { validateAndNormalizeJobWithReason } from './validator.js';
@@ -176,10 +176,18 @@ function slugify(name: string): string {
   );
 }
 
-const priority = (j: RawJobCandidate) =>
-      Number(j.remote||/remote/i.test(j.location||'')) + Number(/software|developer|data|cloud|devops|frontend|backend|cybersecurity/i.test(j.title||'')) +
-      3 * Number(/india|bengaluru|bangalore|pune|mumbai|noida|gurugram|hyderabad|chennai|delhi|kolkata|, in$/i.test(j.location || '')) +
-      2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(j.title || ''));
+const priority = (j: RawJobCandidate) => {
+  const postedMs = j.postedAt ? Date.parse(String(j.postedAt)) : NaN;
+  const ageDays = Number.isFinite(postedMs) ? (Date.now() - postedMs) / 86_400_000 : Infinity;
+  const freshness = ageDays <= 7 ? 2 : ageDays <= 30 ? 1 : 0;
+  return (
+    freshness +
+    Number(j.remote || /remote/i.test(j.location || '')) +
+    Number(/software|developer|data|cloud|devops|frontend|backend|cybersecurity/i.test(j.title || '')) +
+    3 * Number(/india|bengaluru|bangalore|pune|mumbai|noida|gurugram|hyderabad|chennai|delhi|kolkata|, in$/i.test(j.location || '')) +
+    2 * Number(/intern|entry.level|junior|off.campus|graduate|fresher/i.test(j.title || ''))
+  );
+};
 
 export function isValidDynamicAtsJobUrl(sourceId: string, identifier: string, url: string): boolean {
   try {
@@ -331,16 +339,19 @@ export async function fetchRawFromSource(
       }
     }
 
-    // Controlled parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
+    // Adaptive parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
     const envConcurrency = Number.parseInt(process.env.ATS_BOARD_CONCURRENCY ?? '', 10);
     const defaultConcurrency = process.env.RENDER_GIT_COMMIT ? 6 : 10;
-    const BOARD_CONCURRENCY =
+    const baseConcurrency =
       sourceId === 'jazzhr' || sourceId === 'workday'
         ? 1
         : Number.isFinite(envConcurrency) && envConcurrency >= 1
           ? Math.min(20, envConcurrency)
           : defaultConcurrency;
-    const BATCH_GAP_MS = sourceId === 'workday' ? 500 : 40;
+    const qSnap = firestoreQuota.snapshot();
+    const pressureHigh = qSnap.readPct >= 80 || qSnap.writePct >= 80;
+    const BOARD_CONCURRENCY = pressureHigh ? Math.max(1, Math.floor(baseConcurrency / 2)) : baseConcurrency;
+    const BATCH_GAP_MS = sourceId === 'workday' ? 500 : pressureHigh ? 250 : 40;
     let scanComplete = true;
     for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
       if (i) await new Promise((resolve) => setTimeout(resolve, BATCH_GAP_MS));
