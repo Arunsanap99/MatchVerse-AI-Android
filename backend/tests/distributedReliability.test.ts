@@ -6,10 +6,10 @@ import {
   reserveDistributedFirestoreQuota,
 } from '../src/services/catalog/distributedReliability.js';
 
-test('DISTRIBUTED_SUBSYSTEM_WRITE_CAPS sums exactly to Spark soft write limit (18,000)', () => {
+test('DISTRIBUTED_SUBSYSTEM_WRITE_CAPS sums exactly to Spark soft write limit (19,500)', () => {
   const sum = Object.values(DISTRIBUTED_SUBSYSTEM_WRITE_CAPS).reduce((a, b) => a + b, 0);
-  assert.equal(sum, 18_000);
-  assert.equal(DISTRIBUTED_SUBSYSTEM_WRITE_CAPS.migration, 8_100);
+  assert.equal(sum, 19_500);
+  assert.equal(DISTRIBUTED_SUBSYSTEM_WRITE_CAPS.migration, 8_775);
 });
 
 test('computeSpillRetryBackoffMs grows exponentially and caps at 6 hours', () => {

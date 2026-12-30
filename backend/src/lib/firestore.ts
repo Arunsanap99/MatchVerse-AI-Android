@@ -111,7 +111,7 @@ export class FirestoreQuotaGuard {
 
   constructor(limits?: { readLimit?: number; writeLimit?: number; deleteLimit?: number }) {
     this.readLimit = limits?.readLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_READ_LIMIT, 45_000, 100, 50_000);
-    this.writeLimit = limits?.writeLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_WRITE_LIMIT, 18_000, 50, 20_000);
+    this.writeLimit = limits?.writeLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_WRITE_LIMIT, 19_500, 50, 20_000);
     this.deleteLimit = limits?.deleteLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_DELETE_LIMIT, 18_000, 50, 20_000);
   }
 

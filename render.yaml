@@ -74,7 +74,7 @@ services:
       - key: FIRESTORE_DAILY_READ_LIMIT
         value: "45000"
       - key: FIRESTORE_DAILY_WRITE_LIMIT
-        value: "18000"
+        value: "19500"
       - key: FIRESTORE_DAILY_DELETE_LIMIT
         value: "18000"
 

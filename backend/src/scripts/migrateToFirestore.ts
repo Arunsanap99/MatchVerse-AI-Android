@@ -24,7 +24,7 @@ async function main() {
 
   const report = await runSupabaseToFirestoreMigration({
     dryRun,
-    maxWrites: maxWritesRaw ? Number.parseInt(maxWritesRaw, 10) : 18_000,
+    maxWrites: maxWritesRaw ? Number.parseInt(maxWritesRaw, 10) : 19_500,
     pageSize: pageSizeRaw ? Number.parseInt(pageSizeRaw, 10) : 200,
     target: (targetRaw as 'all' | 'sources' | 'companies' | 'jobs') || 'all',
   });

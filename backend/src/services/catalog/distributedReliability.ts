@@ -13,11 +13,11 @@ export interface DistributedQuotaReservation {
 }
 
 export const DISTRIBUTED_SUBSYSTEM_WRITE_CAPS: Record<QuotaSubsystem, number> = {
-  migration: 8100,
-  ingestion: 3600,
-  enrichment: 2700,
-  discovery: 1800,
-  url_resolution: 1800,
+  migration: 8775,
+  ingestion: 3900,
+  enrichment: 2925,
+  discovery: 1950,
+  url_resolution: 1950,
 };
 
 /**
@@ -51,7 +51,7 @@ export async function reserveDistributedFirestoreQuota(
       p_subsystem: subsystem,
       p_count: Math.max(1, Math.floor(count)),
       p_read_limit: options?.readLimit ?? 45_000,
-      p_write_limit: options?.writeLimit ?? 18_000,
+      p_write_limit: options?.writeLimit ?? 19_500,
       p_delete_limit: options?.deleteLimit ?? 18_000,
       p_subsystem_write_cap:
         op === 'write'
