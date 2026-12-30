@@ -162,8 +162,12 @@ const ATS_LINK_PATTERNS = [
   'rippling',
 ];
 
-const WORKER_RECYCLE_EVERY = 12;
-const WORKER_POOL_SIZE = 2;
+const WORKER_RECYCLE_EVERY = 20;
+const WORKER_POOL_SIZE = (() => {
+  const raw = Number.parseInt(process.env.HIREDOOR_WORKERS ?? '', 10);
+  if (Number.isFinite(raw) && raw >= 1) return Math.min(8, raw);
+  return process.platform === 'linux' && process.env.RENDER_GIT_COMMIT ? 2 : 4;
+})();
 const CAPTCHA_RE = /g-recaptcha|hcaptcha|turnstile|cf-browser-verification|challenges\.cloudflare\.com|verify you are human/i;
 
 function envInt(name: string, fallback: number, min: number, max: number): number {
@@ -290,7 +294,7 @@ function isRemoteFromMode(workMode: string, location: string): boolean {
 
 function inferCountry(location: string): string | null {
   if (!location) return null;
-  if (/india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurugram|gurgaon|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh/i.test(location)) {
+  if (/india|\bIN\b|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurugram|gurgaon|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|maharashtra|karnataka|tamil nadu|telangana|gujarat|rajasthan|uttar pradesh|haryana|kerala|west bengal|madhya pradesh|bhopal|nagpur|surat|vadodara|thane|navi mumbai|mira bhayandar/i.test(location)) {
     return 'India';
   }
   if (/\busa\b|united states|new york|san francisco|seattle|austin/i.test(location)) return 'United States';
@@ -411,7 +415,7 @@ async function launchBrowser(): Promise<Browser> {
     sharedBrowser = await chromium.launch({
       headless: true,
       executablePath: await shell.executablePath(),
-      args: [...args, '--disable-gpu'],
+      args: [...args, '--disable-gpu', '--disable-software-rasterizer', '--no-zygote'],
     });
   } else {
     sharedBrowser = await chromium.launch({ headless: true, args });
@@ -446,9 +450,9 @@ async function ensureContext(): Promise<BrowserContext> {
   return sharedContext;
 }
 
-async function setupFastPage(page: Page): Promise<void> {
-  page.setDefaultNavigationTimeout(25_000);
-  page.setDefaultTimeout(25_000);
+async function setupFastPage(page: Page, blockStylesheets = true): Promise<void> {
+  page.setDefaultNavigationTimeout(20_000);
+  page.setDefaultTimeout(20_000);
   await page.route('**/*', (route) => {
     const req = route.request();
     const type = req.resourceType();
@@ -457,6 +461,7 @@ async function setupFastPage(page: Page): Promise<void> {
       type === 'image' ||
       type === 'media' ||
       type === 'font' ||
+      (blockStylesheets && type === 'stylesheet') ||
       url.includes('google-analytics') ||
       url.includes('googletagmanager') ||
       url.includes('clarity.ms') ||
@@ -516,7 +521,7 @@ async function ensureAuthenticatedSession(context: BrowserContext, cfg: HireDoor
   }
 
   const page = await context.newPage();
-  await setupFastPage(page);
+  await setupFastPage(page, false);
   try {
     const maxAttempts = 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -709,21 +714,21 @@ async function scrapeListingPages(
   targetPages: number[],
   existingIds: Set<string>,
 ): Promise<QueuedJobRef[]> {
-  const listingPage = await context.newPage();
-  await setupFastPage(listingPage);
   const queued: QueuedJobRef[] = [];
   const seenUrls = new Set<string>();
+  const baseHost = new URL(cfg.baseUrl).hostname;
   let totalPagesScanned = 0;
 
-  try {
-    for (const category of categories) {
-      if (stopRequested) break;
+  const crawlCategory = async (category: 'Tech' | 'Non-Tech'): Promise<void> => {
+    const listingPage = await context.newPage();
+    await setupFastPage(listingPage, true);
+    try {
+      if (stopRequested) return;
       const baseListingUrl = category === 'Non-Tech' ? `${cfg.baseUrl}/non-tech` : `${cfg.baseUrl}/jobs`;
       const hasJobLimit = limit > 0;
       const hasPageLimit = maxPages > 0;
       let catQueued = 0;
       let stoppedAtDup = false;
-      let emptyPageStreak = 0;
 
       log(
         `Scanning ${category} listings (${baseListingUrl}, mode: ${mode}, limit: ${hasJobLimit ? limit : 'unlimited'}, maxPages: ${hasPageLimit ? maxPages : 'unlimited'})`,
@@ -751,37 +756,39 @@ async function scrapeListingPages(
 
         let urls: string[] = [];
         try {
-          await listingPage.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 22_000 });
-          await listingPage.locator('a[href*="/jobs/"]').first().waitFor({ state: 'attached', timeout: 6000 }).catch(() => { });
+          await listingPage.goto(pageUrl, { waitUntil: 'domcontentloaded', timeout: 18_000 });
+          await listingPage.locator('a[href*="/jobs/"]').first().waitFor({ state: 'attached', timeout: 4500 }).catch(() => { });
           const html = await listingPage.content().catch(() => '');
           if (CAPTCHA_RE.test(html)) {
             throw new Error(`Anti-bot / CAPTCHA detected on ${pageUrl} — stopping scan.`);
           }
 
-          await listingPage
-            .evaluate(
-              ({ isNonTech, host }) => {
-                try {
-                  const val = isNonTech ? 'non-tech' : 'tech';
-                  localStorage.setItem('hd-vertical', val);
-                  document.cookie = `hd-vertical=${val}; path=/; domain=${host}`;
-                  const label = isNonTech ? 'non-tech' : 'tech';
-                  const btn = Array.from(document.querySelectorAll('button')).find(
-                    (b) => b.innerText.trim().toLowerCase() === label,
-                  );
-                  if (btn) btn.click();
-                } catch {
-                  // Ignore toggle errors
-                }
-              },
-              { isNonTech: category === 'Non-Tech', host: new URL(cfg.baseUrl).hostname },
-            )
-            .catch(() => { });
-          await sleep(450);
-
           urls = await extractLinksOnPage(listingPage, cfg.baseUrl);
           if (!urls.length) {
-            urls = extractHireDoorJobLinksFromHtml(html, cfg.baseUrl);
+            // Only force vertical toggle click & wait if links weren't already rendered
+            await listingPage
+              .evaluate(
+                ({ isNonTech, host }) => {
+                  try {
+                    const val = isNonTech ? 'non-tech' : 'tech';
+                    localStorage.setItem('hd-vertical', val);
+                    document.cookie = `hd-vertical=${val}; path=/; domain=${host}`;
+                    const btn = Array.from(document.querySelectorAll('button')).find(
+                      (b) => b.innerText.trim().toLowerCase() === val,
+                    );
+                    if (btn) btn.click();
+                  } catch {
+                    // Ignore toggle errors
+                  }
+                },
+                { isNonTech: category === 'Non-Tech', host: baseHost },
+              )
+              .catch(() => { });
+            await sleep(400);
+            urls = await extractLinksOnPage(listingPage, cfg.baseUrl);
+            if (!urls.length) {
+              urls = extractHireDoorJobLinksFromHtml(html, cfg.baseUrl);
+            }
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -791,11 +798,9 @@ async function scrapeListingPages(
         }
 
         if (!urls.length) {
-          emptyPageStreak++;
           log(`[${category}] No job links found on page ${pageNum}. Stopping vertical crawl.`, 'warn');
-          if (emptyPageStreak >= 1) break;
+          break;
         }
-        emptyPageStreak = 0;
 
         let pageNew = 0;
         let pageDup = 0;
@@ -829,11 +834,20 @@ async function scrapeListingPages(
           `[${category}] Page ${pageNum}: ${urls.length} cards (${pageNew} new queued, ${pageDup} duplicates).`,
         );
       }
+    } finally {
+      await listingPage.close().catch(() => { });
     }
-  } finally {
-    await listingPage.close().catch(() => { });
-  }
+  };
 
+  // On Render free tier (512MB RAM), crawl sequentially to avoid dual-renderer OOM/hangs.
+  if (process.platform === 'linux' && process.env.RENDER_GIT_COMMIT) {
+    for (const cat of categories) {
+      if (stopRequested) break;
+      await crawlCategory(cat);
+    }
+  } else {
+    await Promise.all(categories.map((cat) => crawlCategory(cat)));
+  }
   return queued;
 }
 
@@ -844,10 +858,6 @@ async function extractJobDetail(
   baseHost: string,
 ): Promise<{ detail: ExtractedJobDetail; officialApplyUrl: string | null }> {
   let capturedApplyUrl: string | null = null;
-
-  await workerPage.evaluate(() => {
-    (window as unknown as { __mvApplyUrl: string | null }).__mvApplyUrl = null;
-  }).catch(() => { });
 
   const responseHandler = async (res: PwResponse) => {
     try {
@@ -1012,13 +1022,16 @@ async function extractJobDetail(
     });
 
     // If not yet found in serialized payload, trigger Apply button and poll early for /api/apply/, window.open, or popup
+    // Bail out immediately if HireDoor redirects to /login or /premium (no wasted wait).
     if (!capturedApplyUrl) {
       const applyBtn = workerPage.locator('button:has-text("Apply Now"), button:has-text("Apply for this job"), a:has-text("Apply Now")').first();
-      const hasBtn = await applyBtn.isVisible({ timeout: 1200 }).catch(() => false);
+      const hasBtn = (await applyBtn.count().catch(() => 0)) > 0;
       if (hasBtn) {
-        await applyBtn.click({ timeout: 3000 }).catch(() => { });
-        const deadline = Date.now() + 1800;
+        await applyBtn.click({ timeout: 2500 }).catch(() => { });
+        const deadline = Date.now() + 1200;
         while (!capturedApplyUrl && Date.now() < deadline) {
+          const curUrl = workerPage.url();
+          if (/\/(login|premium)(\/|\?|$)/i.test(curUrl)) break;
           const hookNow = await workerPage
             .evaluate(() => (window as unknown as { __mvApplyUrl?: string | null }).__mvApplyUrl || null)
             .catch(() => null);
@@ -1026,17 +1039,8 @@ async function extractJobDetail(
             capturedApplyUrl = cleanApplyUrl(hookNow);
             break;
           }
-          await sleep(150);
+          await sleep(80);
         }
-      }
-    }
-
-    if (!capturedApplyUrl) {
-      const hookUrl = await workerPage
-        .evaluate(() => (window as unknown as { __mvApplyUrl?: string | null }).__mvApplyUrl || null)
-        .catch(() => null);
-      if (hookUrl && !isHireDoorHost(hookUrl, baseHost)) {
-        capturedApplyUrl = cleanApplyUrl(hookUrl);
       }
     }
 
@@ -1121,42 +1125,38 @@ async function recordScanRunFinish(scanRunId: string): Promise<void> {
   if (!admin) return;
   const now = new Date().toISOString();
   const dbStatus = state.status === 'failed' ? 'failed' : 'completed';
-  await admin
-    .from('scan_runs')
-    .update({
-      status: dbStatus,
-      finished_at: now,
-      jobs_fetched: state.processedCount,
-      jobs_inserted: state.savedCount,
-      jobs_updated: state.updatedCount,
-      error_count: state.errorsCount,
-      meta: {
-        mode: state.mode,
-        category: state.category,
-        pagesScanned: state.totalPagesScanned,
-        duplicates: state.duplicateCount,
-        skippedNoApply: state.skippedNoApplyCount,
-        stoppedAtDuplicate: state.stoppedAtDuplicate,
-        stoppedByUser: state.status === 'stopped',
-      },
-    })
-    .eq('id', scanRunId)
-    .then(
-      () => { },
-      () => { },
-    );
-  await admin
-    .from('job_sources')
-    .update({
-      last_scan_at: now,
-      last_status: dbStatus,
-      last_error: state.lastError,
-    })
-    .eq('id', SOURCE_ID)
-    .then(
-      () => { },
-      () => { },
-    );
+  await Promise.all([
+    admin
+      .from('scan_runs')
+      .update({
+        status: dbStatus,
+        finished_at: now,
+        jobs_fetched: state.processedCount,
+        jobs_inserted: state.savedCount,
+        jobs_updated: state.updatedCount,
+        error_count: state.errorsCount,
+        meta: {
+          mode: state.mode,
+          category: state.category,
+          pagesScanned: state.totalPagesScanned,
+          duplicates: state.duplicateCount,
+          skippedNoApply: state.skippedNoApplyCount,
+          stoppedAtDuplicate: state.stoppedAtDuplicate,
+          stoppedByUser: state.status === 'stopped',
+        },
+      })
+      .eq('id', scanRunId)
+      .then(() => { }, () => { }),
+    admin
+      .from('job_sources')
+      .update({
+        last_scan_at: now,
+        last_status: dbStatus,
+        last_error: state.lastError,
+      })
+      .eq('id', SOURCE_ID)
+      .then(() => { }, () => { }),
+  ]);
 }
 
 async function runScanInternal(resume: boolean, options: HireDoorScanOptions): Promise<HireDoorScanState> {
@@ -1232,12 +1232,13 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
 
   try {
     const context = await ensureContext();
+    const existingIdsPromise = resume ? null : loadExistingHireDoorExternalIds();
     await ensureAuthenticatedSession(context, cfg);
 
     if (!resume) {
       const categories: Array<'Tech' | 'Non-Tech'> =
         category === 'both' ? ['Tech', 'Non-Tech'] : [category];
-      const existingIds = await loadExistingHireDoorExternalIds();
+      const existingIds = await existingIdsPromise!;
       log(`Loaded ${existingIds.size} existing HireDoor job IDs for duplicate detection.`);
 
       remainingQueue = await scrapeListingPages(
@@ -1262,7 +1263,7 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
         const current = workerPages[workerIdx];
         if (current && !current.isClosed()) return current;
         const p = await context.newPage();
-        await setupFastPage(p);
+        await setupFastPage(p, true);
         await installWindowOpenHook(p);
         workerPages[workerIdx] = p;
         return p;
@@ -1377,8 +1378,6 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
             workerPages[workerIdx] = null;
           }
         }
-
-        await sleep(100);
       }
     };
 
