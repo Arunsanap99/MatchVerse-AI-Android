@@ -35,6 +35,9 @@ interface PanIndiaRunResult {
   discoveredCount: number;
   officialJobsCount?: number;
   linkedinFallbackCount?: number;
+  inserted?: number;
+  updated?: number;
+  persistStatus?: string;
   atsBoardsDiscovered: Array<{ type: string; slug: string; name: string }>;
   rejected: number;
   errors: number;

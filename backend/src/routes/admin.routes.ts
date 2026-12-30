@@ -46,7 +46,7 @@ import {
   triggerCronNow,
   updateCronSchedule,
 } from '../services/ingestion/cronScheduler.js';
-import { runExpirySweep } from '../services/ingestion/runner.js';
+import { runExpirySweep, scanOnceFirestoreOnly } from '../services/ingestion/runner.js';
 import { MASTER_SOURCE_CATALOG } from '../services/ingestion/sourceCatalog.js';
 import {
   getCatalogProviderMode,
@@ -728,6 +728,26 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
     try {
       const result = await fetchPanIndiaJobs(parsed.data);
+      let persisted = { jobsInserted: 0, jobsUpdated: 0, errorCount: 0, scanRunId: null as string | null, status: 'completed' };
+      if (result.jobs.length > 0 && isFirestoreConfigured()) {
+        const scan = await scanOnceFirestoreOnly('pan_india_discovery', {
+          sourceConfig: parsed.data as Record<string, unknown>,
+          // Reuse already-fetched results without double-fetching Tavily/Exa
+          fetchRows: async () => ({
+            jobs: result.jobs,
+            errors: result.errors > 0 ? [`${result.errors} provider lookup note(s) during PAN India discovery`] : [],
+            scanComplete: false,
+          }),
+        });
+        persisted = {
+          jobsInserted: scan.jobsInserted,
+          jobsUpdated: scan.jobsUpdated,
+          errorCount: scan.errorCount,
+          scanRunId: scan.scanRunId,
+          status: scan.status,
+        };
+        if (scan.jobsInserted > 0 || scan.jobsUpdated > 0) clearPublicJobsCache();
+      }
       res.json({
         regionsScanned: result.regionsScanned,
         categoriesScanned: result.categoriesScanned,
@@ -737,6 +757,10 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         atsBoardsDiscovered: result.atsBoardsDiscovered,
         rejected: result.rejected,
         errors: result.errors,
+        inserted: persisted.jobsInserted,
+        updated: persisted.jobsUpdated,
+        persistStatus: persisted.status,
+        scanRunId: persisted.scanRunId,
         sample: result.jobs.slice(0, 10),
       });
     } catch (err) {
