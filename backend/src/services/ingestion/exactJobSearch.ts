@@ -2,6 +2,7 @@ import { isAggregatorListingHost, sanitizeHttpUrl } from './directApply.js';
 import { computeTitleSimilarity, normalizeCompanyName } from './leadResolver.js';
 import { sharedDiscoveryQueue } from './discoveryQueue.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from './universalResolver.js';
+import { compareJobUrlCandidate, providers as aiProviders } from '../matching/providers.js';
 
 export type AuthorizedSearchProvider = 'tavily' | 'brave' | 'google_cse' | 'serper';
 
@@ -11,6 +12,8 @@ export interface ExactJobSearchInput {
   location?: string | null;
   requisitionId?: string | null;
   sourceId?: string | null;
+  companyDomain?: string | null;
+  careersUrl?: string | null;
 }
 
 export interface ExactJobSearchCandidate {
@@ -152,9 +155,33 @@ const VERIFIED_JOB_DOMAINS = [
   'linkedin.com',
 ];
 
+const EXCLUDED_SPAM_DOMAINS = ['youtube.com', 'medium.com', 'substack.com', 'reddit.com', 'quora.com', 'facebook.com', 'instagram.com'];
+
+function extractSafeHost(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
+    const h = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (!h.includes('.') || isAggregatorListingHost(h)) return null;
+    return h;
+  } catch {
+    return null;
+  }
+}
+
+function buildIncludeDomains(input?: ExactJobSearchInput): string[] {
+  const domains = new Set(VERIFIED_JOB_DOMAINS);
+  const compHost = extractSafeHost(input?.companyDomain);
+  const careersHost = extractSafeHost(input?.careersUrl);
+  if (compHost) domains.add(compHost);
+  if (careersHost) domains.add(careersHost);
+  return Array.from(domains);
+}
+
 async function queryAuthorizedSearchApi(
   provider: AuthorizedSearchProvider,
   query: string,
+  extraDomains?: string[],
 ): Promise<ExactJobSearchCandidate[]> {
   if (provider === 'tavily') {
     const key = process.env.TAVILY_API_KEY?.trim();
@@ -167,7 +194,8 @@ async function queryAuthorizedSearchApi(
         query,
         search_depth: 'basic',
         max_results: 8,
-        include_domains: VERIFIED_JOB_DOMAINS,
+        include_domains: extraDomains?.length ? extraDomains : VERIFIED_JOB_DOMAINS,
+        exclude_domains: EXCLUDED_SPAM_DOMAINS,
         include_answer: false,
         include_raw_content: false,
       }),
@@ -236,7 +264,7 @@ export async function discoverExactJobUrl(
   input: ExactJobSearchInput,
   options?: {
     provider?: AuthorizedSearchProvider | null;
-    fetchCandidates?: (provider: AuthorizedSearchProvider, query: string) => Promise<ExactJobSearchCandidate[]>;
+    fetchCandidates?: (provider: AuthorizedSearchProvider, query: string, extraDomains?: string[]) => Promise<ExactJobSearchCandidate[]>;
     skipCache?: boolean;
   },
 ): Promise<ExactJobSearchResult> {
@@ -290,8 +318,42 @@ export async function discoverExactJobUrl(
 
   try {
     const fetcher = options?.fetchCandidates ?? queryAuthorizedSearchApi;
-    const candidates = await fetcher(provider, query);
-    const result = selectVerifiedSearchDestination(input, candidates, provider, query);
+    const includeDomains = buildIncludeDomains(input);
+    let candidates = await fetcher(provider, query, includeDomains);
+    let result = selectVerifiedSearchDestination(input, candidates, provider, query);
+
+    // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
+    if (result.status === 'not_found' && provider === 'tavily' && !options?.fetchCandidates) {
+      const liQuery = `${input.companyName.trim()} ${input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} site:linkedin.com/jobs/view`.trim();
+      const liCandidates = await queryAuthorizedSearchApi(provider, liQuery, ['linkedin.com']);
+      candidates = [...candidates, ...liCandidates.filter((c) => /\/jobs\/view\/\d+/i.test(c.url))];
+      result = selectVerifiedSearchDestination(input, candidates, provider, liQuery);
+    }
+
+    // Optional Groq/Gemini semantic check for borderline matches (never fabricates URLs)
+    if (result.status === 'matched' && result.url && result.confidence < 80 && aiProviders().length > 0) {
+      const matchedCand = candidates.find((c) => c.url === result.url || result.url!.includes(c.url.split('?')[0]));
+      if (matchedCand) {
+        const ai = await compareJobUrlCandidate({
+          targetCompany: input.companyName,
+          targetTitle: input.title,
+          targetLocation: input.location,
+          candidateTitle: matchedCand.title,
+          candidateSnippet: matchedCand.snippet,
+        }).catch(() => null);
+        if (ai?.data && (!ai.data.isSameJob || ai.data.confidence < 60)) {
+          result = {
+            ...result,
+            status: 'not_found',
+            destinationType: null,
+            url: null,
+            confidence: 0,
+            reason: `Rejected by AI semantic check (${ai.provider}): ${ai.data.reason}`,
+          };
+        }
+      }
+    }
+
     if (!options?.skipCache) {
       if (result.status === 'matched' && result.url) {
         sharedDiscoveryQueue.markResolved(cacheKey, result.url);
