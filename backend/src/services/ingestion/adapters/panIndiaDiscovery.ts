@@ -331,6 +331,30 @@ export interface PanIndiaDiscoveryResult {
   errors: number;
 }
 
+function extractCanonicalExternalId(finalUrl: string, liJobId?: string | null): string {
+  if (liJobId) return `li-${liJobId}`;
+  try {
+    const u = new URL(finalUrl);
+    const host = u.hostname.toLowerCase();
+    const p = u.pathname;
+    const gh = host.includes('greenhouse.io') && p.match(/\/jobs\/(\d+)/);
+    if (gh) return `gh-${gh[1]}`;
+    const sr = host.includes('smartrecruiters.com') && p.match(/\/(\d{8,})(?:-|$|\/)/);
+    if (sr) return `sr-${sr[1]}`;
+    const lv = (host.includes('lever.co') || host.includes('ashbyhq.com') || host.includes('rippling.com'))
+      && p.match(/\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
+    if (lv) return `ats-${lv[1].toLowerCase()}`;
+    const wk = host.includes('workable.com') && p.match(/\/(?:j|view)\/([A-Za-z0-9]+)/);
+    if (wk) return `wk-${wk[1]}`; // preserve case-sensitive Workable shortcode
+    const bb = host.includes('bamboohr.com') && p.match(/\/careers\/(\d+)/);
+    if (bb) return `bb-${bb[1]}`;
+    // Fallback: hash scheme-less host (lowercase) + EXACT case-sensitive pathname
+    return `pan-${createHash('sha256').update(`${host}${p}`).digest('hex').slice(0, 24)}`;
+  } catch {
+    return `pan-${createHash('sha256').update(finalUrl).digest('hex').slice(0, 24)}`;
+  }
+}
+
 export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Promise<PanIndiaDiscoveryResult> {
   await loadCheckpointOnce();
   const providers = getConfiguredSearchProviders().filter((p): p is 'tavily' | 'exa' => p === 'tavily' || p === 'exa');
@@ -461,9 +485,7 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
       const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
       out.jobs.push({
         sourceId: 'pan_india_discovery',
-        externalId: li
-          ? `li-${li.jobId}`
-          : `pan-${createHash('sha256').update(finalUrl.toLowerCase()).digest('hex').slice(0, 24)}`,
+        externalId: extractCanonicalExternalId(finalUrl, li?.jobId),
         title: parsed.title,
         companyName,
         location: resolvedLocation,
