@@ -71,14 +71,14 @@ export function PanIndiaDiscoveryCard() {
     try {
       const data = await fetchJson<PanIndiaRunResult>('/api/v1/admin/pan-india/discover', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           state: selectedState || undefined,
           city: city.trim() || undefined,
           category: mode === 'startups' ? 'startup' : category || undefined,
           keyword: keyword.trim() || undefined,
           mode,
           registerAtsBoards: true,
-        }),
+        },
       });
       setResult(data);
       await load();

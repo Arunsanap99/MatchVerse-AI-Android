@@ -1865,6 +1865,18 @@ export async function getHireDoorStatus(): Promise<HireDoorStatusResponse> {
         500,
       );
       publishedJobs = docs.length;
+      const dqDocs = await runFirestoreQuery<{ status?: string; sourceId?: string; source_id?: string }>(
+        {
+          from: [{ collectionId: 'discovery_queue' }],
+          where: { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'pending' } } },
+          select: { fields: [{ fieldPath: 'sourceId' }, { fieldPath: 'source_id' }] },
+          limit: 200,
+        },
+        200,
+      ).catch(() => []);
+      state.queuedUnresolvedCount = dqDocs.filter(
+        (d) => (d.data.sourceId ?? d.data.source_id) === SOURCE_ID,
+      ).length;
     } catch {
       publishedJobs = 0;
     }

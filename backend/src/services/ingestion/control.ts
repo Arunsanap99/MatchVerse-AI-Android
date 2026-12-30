@@ -199,11 +199,27 @@ export async function tick() {
       s = await queue(undefined, false, true);
     }
     while (active(s)) {
+      let crashedSource: string | null = null;
       s = await mutate((r) => {
         if (!active(r) || (r.worker && r.worker !== worker && Date.parse(r.lease_until || '') > Date.now()))
           return null;
         if (r.stop_requested)
           return { phase: 'stopped', worker: null, lease_until: null, current_source: null };
+        // If a previous worker crashed mid-source (lease expired with current_source still set),
+        // advance past it immediately instead of looping infinitely on the crashing source.
+        if (r.current_source && r.pending[0] === r.current_source) {
+          crashedSource = r.current_source;
+          const rest = r.pending.slice(1);
+          return {
+            worker,
+            lease_until: next(5),
+            pending: rest,
+            completed: r.completed + 1,
+            failed: r.failed.includes(r.current_source) ? r.failed : [...r.failed, r.current_source],
+            current_source: rest[0] ?? null,
+            phase: rest.length ? 'running' : 'verifying',
+          };
+        }
         return {
           worker,
           lease_until: next(5),
@@ -211,6 +227,13 @@ export async function tick() {
           phase: r.pending.length ? 'running' : 'verifying',
         };
       });
+      if (crashedSource) {
+        emitScanLog({
+          sourceId: crashedSource,
+          level: 'warn',
+          message: `Previous worker lease expired during ${crashedSource}; marked failed and advancing queue.`,
+        });
+      }
       if (s.worker !== worker || !active(s)) return;
       const id = s.current_source;
       const timer = setInterval(
