@@ -332,8 +332,15 @@ export async function fetchRawFromSource(
     }
 
     // Controlled parallel ATS board fetching. Keep workday & jazzhr sequential to avoid HTTP 429s.
-    const BOARD_CONCURRENCY = sourceId === 'jazzhr' || sourceId === 'workday' ? 1 : process.env.RENDER_GIT_COMMIT ? 2 : 4;
-    const BATCH_GAP_MS = sourceId === 'workday' ? 800 : 150;
+    const envConcurrency = Number.parseInt(process.env.ATS_BOARD_CONCURRENCY ?? '', 10);
+    const defaultConcurrency = process.env.RENDER_GIT_COMMIT ? 6 : 10;
+    const BOARD_CONCURRENCY =
+      sourceId === 'jazzhr' || sourceId === 'workday'
+        ? 1
+        : Number.isFinite(envConcurrency) && envConcurrency >= 1
+          ? Math.min(20, envConcurrency)
+          : defaultConcurrency;
+    const BATCH_GAP_MS = sourceId === 'workday' ? 500 : 40;
     let scanComplete = true;
     for (let i = 0; i < validTargets.length; i += BOARD_CONCURRENCY) {
       if (i) await new Promise((resolve) => setTimeout(resolve, BATCH_GAP_MS));
