@@ -24,6 +24,7 @@ import {
   type FirestoreJobRecord,
   type SyncCheckpointRecord,
 } from './catalogSchema.js';
+import { preserveImmutableTimestamps } from './jobFreshness.js';
 
 export type CatalogProviderMode = 'supabase' | 'firebase' | 'auto' | 'hybrid';
 
@@ -539,7 +540,21 @@ export interface DiscoveryQueueItem {
 
 export interface CatalogWriteAdapter {
   batchGetHashes: (collection: string, ids: string[]) => Promise<Map<string, string>>;
-  batchGetMeta?: (collection: string, ids: string[]) => Promise<Map<string, { content_hash?: string; updated_at?: string }>>;
+  batchGetMeta?: (
+    collection: string,
+    ids: string[],
+  ) => Promise<
+    Map<
+      string,
+      {
+        content_hash?: string;
+        updated_at?: string;
+        posted_at?: string | null;
+        first_discovered_at?: string | null;
+        created_at?: string | null;
+      }
+    >
+  >;
   batchGetCompanies?: (ids: string[]) => Promise<Map<string, FirestoreCompanyRecord>>;
   commit: (ops: FirestoreWriteOp[]) => Promise<number>;
   enqueuePending?: (items: DiscoveryQueueItem[]) => Promise<void>;
@@ -589,14 +604,31 @@ const defaultWriteAdapter: CatalogWriteAdapter = {
     return out;
   },
   async batchGetMeta(collection, ids) {
-    const docs = await batchGetFirestoreDocs<{ content_hash?: string; updated_at?: string }>(
-      collection,
-      ids,
-      ['content_hash', 'updated_at'],
-    );
-    const out = new Map<string, { content_hash?: string; updated_at?: string }>();
+    const docs = await batchGetFirestoreDocs<{
+      content_hash?: string;
+      updated_at?: string;
+      posted_at?: string | null;
+      first_discovered_at?: string | null;
+      created_at?: string | null;
+    }>(collection, ids, ['content_hash', 'updated_at', 'posted_at', 'first_discovered_at', 'created_at']);
+    const out = new Map<
+      string,
+      {
+        content_hash?: string;
+        updated_at?: string;
+        posted_at?: string | null;
+        first_discovered_at?: string | null;
+        created_at?: string | null;
+      }
+    >();
     for (const [id, d] of docs) {
-      out.set(id, { content_hash: d.data.content_hash, updated_at: d.data.updated_at });
+      out.set(id, {
+        content_hash: d.data.content_hash,
+        updated_at: d.data.updated_at,
+        posted_at: d.data.posted_at ?? null,
+        first_discovered_at: d.data.first_discovered_at ?? null,
+        created_at: d.data.created_at ?? null,
+      });
     }
     return out;
   },
@@ -651,10 +683,9 @@ export async function upsertJobsIncremental(
 
   try {
     const ids = uniqueJobs.map((j) => j.id);
-    const existingMeta =
-      options?.skipIfNewer && adapter.batchGetMeta
-        ? await adapter.batchGetMeta('jobs', ids)
-        : null;
+    const existingMeta = adapter.batchGetMeta
+      ? await adapter.batchGetMeta('jobs', ids)
+      : null;
     const existingHashes = existingMeta
       ? null
       : await adapter.batchGetHashes('jobs', ids);
@@ -675,11 +706,19 @@ export async function upsertJobsIncremental(
           continue;
         }
       }
+      // Enforce immutable first_discovered_at and original employer posted_at across updates.
+      const immutable = preserveImmutableTimestamps(meta, job);
+      const safeJob: FirestoreJobRecord = {
+        ...job,
+        posted_at: immutable.posted_at,
+        first_discovered_at: immutable.first_discovered_at ?? job.created_at,
+        created_at: meta?.created_at ?? job.created_at,
+      };
       ops.push({
         type: 'set',
         collection: 'jobs',
-        id: job.id,
-        data: job as unknown as Record<string, unknown>,
+        id: safeJob.id,
+        data: safeJob as unknown as Record<string, unknown>,
       });
       if (existingHash) result.updated++;
       else result.inserted++;
