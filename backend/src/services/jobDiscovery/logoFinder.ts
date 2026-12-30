@@ -1,15 +1,15 @@
 /**
  * Verified official company logo discovery engine for MatchVerse AI.
  *
- * Uses ONLY verifiable, legitimate sources:
- * 1. Official website metadata (JSON-LD Organization.logo, apple-touch-icon, brand og:image)
- * 2. Verified Wikidata P154 logo image (via Wikimedia Commons thumbnail PNG)
- * 3. Google FaviconV2 (128px) ONLY for verified non-ATS employer domains
+ * Discovery priority (all candidates verified live before saving):
+ * 1. Logo.dev verified domain API (`LOGO_DEV_PUBLISHABLE_KEY`, `fallback=404`)
+ * 2. Logo.dev Brand Search API (`LOGO_DEV_SECRET_KEY` via Bearer header, never exposed)
+ * 3. Official website metadata (JSON-LD Organization.logo, apple-touch-icon, brand og:image)
+ * 4. Verified Wikidata P154 logo image (via Wikimedia Commons raster PNG)
+ * 5. Google FaviconV2 (128px) ONLY for verified non-ATS employer domains
  *
- * Explicitly REMOVED:
- * - Guessed `${slug}.com` domains
- * - Unverified Bing Image Search scraping
- * - Deprecated Clearbit Logo API (`logo.clearbit.com`)
+ * Zero guessed `${slug}.com` domains, zero Bing scraping, zero Clearbit calls.
+ * Attribution: Logos powered by Logo.dev (https://logo.dev) when `source === 'logodev'`.
  */
 
 export const ATS_DOMAINS = [
@@ -35,6 +35,27 @@ export const ATS_DOMAINS = [
 ] as const;
 
 const USER_AGENT = 'MatchVerse-Bot/1.0 (+https://matchverse-ai-android.onrender.com)';
+const LOGO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const LOGO_CACHE_MAX = 2_000;
+
+const logoCache = new Map<string, { value: FoundCompanyLogo | null; expiresAt: number }>();
+const logoInflight = new Map<string, Promise<FoundCompanyLogo | null>>();
+
+function setCache(key: string, value: FoundCompanyLogo | null) {
+  if (logoCache.size >= LOGO_CACHE_MAX) {
+    const oldest = logoCache.keys().next().value;
+    if (oldest) logoCache.delete(oldest);
+  }
+  logoCache.set(key, { value, expiresAt: Date.now() + LOGO_CACHE_TTL_MS });
+}
+
+function getLogoDevPublishableKey(): string {
+  return (process.env.LOGO_DEV_PUBLISHABLE_KEY ?? '').trim();
+}
+
+function getLogoDevSecretKey(): string {
+  return (process.env.LOGO_DEV_SECRET_KEY ?? '').trim();
+}
 
 export function extractDomain(website?: string | null): string | null {
   if (!website || typeof website !== 'string') return null;
@@ -68,6 +89,10 @@ function formatFromUrlOrType(url: string, contentType: string): string {
   return 'png';
 }
 
+function normalizeName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
 export async function verifyImageUrl(
   url: string | null | undefined,
   fetchImpl: typeof fetch = fetch,
@@ -83,16 +108,7 @@ export async function verifyImageUrl(
   }
   if (rejectSvgForMobile && /\.svg(\?|#|$)/i.test(url)) return { ok: false, format: '' };
 
-  try {
-    const res = await fetchImpl(url, {
-      method: 'HEAD',
-      redirect: 'follow',
-      headers: {
-        'User-Agent': USER_AGENT,
-        Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.5',
-      },
-      signal: AbortSignal.timeout(4000),
-    });
+  const checkResponse = (res: Response): { ok: boolean; format: string } => {
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     const clen = Number.parseInt(res.headers.get('content-length') || '0', 10);
     if (rejectSvgForMobile && ctype.includes('svg')) return { ok: false, format: '' };
@@ -103,6 +119,40 @@ export async function verifyImageUrl(
     ) {
       return { ok: true, format: formatFromUrlOrType(url, ctype) };
     }
+    return { ok: false, format: '' };
+  };
+
+  try {
+    // Note: some CDNs (including img.logo.dev) return 404/405 to HEAD while returning 200 image/png to GET.
+    const isLogoDevImg = /img\.logo\.dev/i.test(url);
+    if (!isLogoDevImg) {
+      const headRes = await fetchImpl(url, {
+        method: 'HEAD',
+        redirect: 'follow',
+        headers: {
+          'User-Agent': USER_AGENT,
+          Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.5',
+        },
+        signal: AbortSignal.timeout(4000),
+      });
+      const headCheck = checkResponse(headRes);
+      if (headCheck.ok) return headCheck;
+      if (headRes.status !== 403 && headRes.status !== 404 && headRes.status !== 405) {
+        return { ok: false, format: '' };
+      }
+    }
+    const getRes = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': USER_AGENT,
+        Accept: 'image/webp,image/png,image/jpeg,image/*,*/*;q=0.5',
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    const resCheck = checkResponse(getRes);
+    await getRes.body?.cancel().catch(() => {});
+    return resCheck;
   } catch {
     // unreachable
   }
@@ -124,6 +174,61 @@ export interface FoundCompanyLogo {
   format: string;
   source: string;
   verifiedAt: string;
+}
+
+async function discoverFromLogoDevDomain(
+  domain: string,
+  rejectSvgForMobile: boolean,
+): Promise<FoundCompanyLogo | null> {
+  const pk = getLogoDevPublishableKey();
+  if (!pk) return null;
+  const format = rejectSvgForMobile ? 'png' : 'webp';
+  // fallback=404 ensures Logo.dev returns 404 instead of a generic placeholder monogram.
+  const url = `https://img.logo.dev/${encodeURIComponent(domain)}?token=${encodeURIComponent(pk)}&size=128&format=${format}&fallback=404`;
+  const v = await verifyImageUrl(url, fetch, rejectSvgForMobile);
+  if (v.ok) {
+    return { url, format: v.format || format, source: 'logodev', verifiedAt: new Date().toISOString() };
+  }
+  return null;
+}
+
+async function discoverFromLogoDevSearch(
+  name: string,
+  rejectSvgForMobile: boolean,
+): Promise<FoundCompanyLogo | null> {
+  const sk = getLogoDevSecretKey();
+  const pk = getLogoDevPublishableKey();
+  const cleaned = cleanCompanyName(name);
+  if (!sk || !pk || !cleaned || cleaned.length < 3) return null;
+
+  try {
+    const res = await fetch(`https://api.logo.dev/search?q=${encodeURIComponent(cleaned)}`, {
+      headers: {
+        Authorization: `Bearer ${sk}`,
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ name?: string; domain?: string; logo_url?: string }>;
+    if (!Array.isArray(rows) || !rows.length) return null;
+
+    const targetNorm = normalizeName(cleaned);
+    const match = rows.find((r) => {
+      const rName = normalizeName(String(r.name ?? ''));
+      const rDom = extractDomain(r.domain);
+      if (!rDom) return false;
+      return rName === targetNorm || rName.startsWith(targetNorm) || targetNorm.startsWith(rName);
+    });
+    if (!match?.domain) return null;
+    const safeDomain = extractDomain(match.domain);
+    if (!safeDomain) return null;
+    return await discoverFromLogoDevDomain(safeDomain, rejectSvgForMobile);
+  } catch {
+    // Non-fatal; never log secret key or raw auth headers
+    return null;
+  }
 }
 
 async function discoverFromOfficialWebsite(
@@ -263,28 +368,55 @@ export async function findCompanyLogo({
   rejectSvgForMobile = true,
 }: FindCompanyLogoInput): Promise<FoundCompanyLogo | null> {
   const domain = extractDomain(website);
+  const cacheKey = `${domain ?? ''}|${normalizeName(name ?? '')}|${rejectSvgForMobile ? 'r' : 'a'}`;
+  const hit = logoCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  const inflight = logoInflight.get(cacheKey);
+  if (inflight) return inflight;
 
-  // 1. Official website metadata (JSON-LD Organization.logo, apple-touch-icon, brand og:image)
-  if (domain) {
-    const fromSite = await discoverFromOfficialWebsite(domain, rejectSvgForMobile);
-    if (fromSite) return fromSite;
-  }
-
-  // 2. Verified Wikidata P154 logo image
-  if (name) {
-    const fromWiki = await discoverFromWikidata(name, rejectSvgForMobile);
-    if (fromWiki) return fromWiki;
-  }
-
-  // 3. Google FaviconV2 (128px) ONLY for verified non-ATS employer domains (never guessed .com)
-  if (domain) {
-    const gfav = `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${domain}&size=128`;
-    const v = await verifyImageUrl(gfav, fetch, rejectSvgForMobile);
-    if (v.ok) {
-      return { url: gfav, format: v.format || 'png', source: 'domain-favicon', verifiedAt: new Date().toISOString() };
+  const task = (async (): Promise<FoundCompanyLogo | null> => {
+    // 1. Logo.dev direct verified domain (fallback=404, PNG/WebP)
+    if (domain) {
+      const fromLogoDev = await discoverFromLogoDevDomain(domain, rejectSvgForMobile);
+      if (fromLogoDev) return fromLogoDev;
     }
-  }
 
-  // Return null so UI shows clean initials fallback instead of a wrong/guessed logo
-  return null;
+    // 2. Official website metadata (JSON-LD Organization.logo, apple-touch-icon, brand og:image)
+    if (domain) {
+      const fromSite = await discoverFromOfficialWebsite(domain, rejectSvgForMobile);
+      if (fromSite) return fromSite;
+    }
+
+    // 3. Logo.dev Brand Search API (server-side secret key, exact/strong name match only)
+    if (name && !domain) {
+      const fromLogoDevSearch = await discoverFromLogoDevSearch(name, rejectSvgForMobile);
+      if (fromLogoDevSearch) return fromLogoDevSearch;
+    }
+
+    // 4. Verified Wikidata P154 logo image
+    if (name) {
+      const fromWiki = await discoverFromWikidata(name, rejectSvgForMobile);
+      if (fromWiki) return fromWiki;
+    }
+
+    // 5. Google FaviconV2 (128px) ONLY for verified non-ATS employer domains
+    if (domain) {
+      const gfav = `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${domain}&size=128`;
+      const v = await verifyImageUrl(gfav, fetch, rejectSvgForMobile);
+      if (v.ok) {
+        return { url: gfav, format: v.format || 'png', source: 'domain-favicon', verifiedAt: new Date().toISOString() };
+      }
+    }
+
+    return null;
+  })();
+
+  logoInflight.set(cacheKey, task);
+  try {
+    const result = await task;
+    setCache(cacheKey, result);
+    return result;
+  } finally {
+    logoInflight.delete(cacheKey);
+  }
 }
