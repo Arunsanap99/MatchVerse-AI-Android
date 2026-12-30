@@ -36,6 +36,11 @@ import {
   fetchWorkingNomads,
 } from './adapters/zeroKey.js';
 import { fetchDevsUnite } from './adapters/devsunite.js';
+import {
+  fetchIndependentLeadSource,
+  INDEPENDENT_LEAD_SOURCE_IDS,
+  type IndependentLeadSourceId,
+} from './adapters/independentLeadSearch.js';
 import { fetchLinkedInPublicJobs } from './adapters/linkedinPublicSearch.js';
 import { fetchPanIndiaJobs } from './adapters/panIndiaDiscovery.js';
 import {
@@ -101,6 +106,10 @@ const ZERO_KEY_FETCHERS: Record<string, () => Promise<RawJobCandidate[]>> = {
   devsunite: fetchDevsUnite,
   linkedin_public_search: async () => (await fetchLinkedInPublicJobs()).jobs,
   pan_india_discovery: async () => (await fetchPanIndiaJobs()).jobs,
+  talentd: () => fetchIndependentLeadSource('talentd'),
+  freshershunt: () => fetchIndependentLeadSource('freshershunt'),
+  freshersvoice: () => fetchIndependentLeadSource('freshersvoice'),
+  weekday: () => fetchIndependentLeadSource('weekday'),
   cryptojobslist: fetchCryptoJobsList,
   jobtech_sweden: fetchJobTechSweden,
 };
