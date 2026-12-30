@@ -11,6 +11,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 
 import { getSupabaseUserClient } from '../lib/supabase.js';
+import { isFirestoreConfigured } from '../lib/firestore.js';
+import { getFirestoreJobById, getFirestoreJobsByIds } from '../services/catalog/catalogProvider.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import {
   scoreJobMatch,
@@ -484,30 +486,119 @@ export function createCandidateRouter() {
     res.json({ items: items.slice(offset, offset + limit), total: items.length });
   });
 
-  // Saved Jobs (exclude hidden or expired postings from public saved-job listings)
+async function buildJobSnapshot(sb: ReturnType<typeof getSupabaseUserClient>, jobId: string): Promise<{ source: string; snapshot: Record<string, unknown> } | null> {
+  if (isFirestoreConfigured()) {
+    const fb = await getFirestoreJobById(jobId).catch(() => null);
+    if (fb) {
+      return {
+        source: 'firebase',
+        snapshot: {
+          id: fb.id,
+          title: fb.title,
+          company_name: fb.company_name,
+          location: fb.location,
+          remote: fb.remote,
+          salary_text: fb.salary_text,
+          apply_url: fb.apply_url,
+          apply_url_kind: fb.apply_url_kind,
+          source_id: fb.source_id,
+          posted_at: fb.posted_at,
+          status: fb.status,
+          expires_at: fb.expires_at,
+        },
+      };
+    }
+  }
+  const { data } = await sb
+    .from('jobs')
+    .select('id, title, company_name, location, remote, salary_text, apply_url, apply_url_kind, source_id, posted_at, status, expires_at')
+    .eq('id', jobId)
+    .maybeSingle();
+  if (!data) return null;
+  return { source: 'supabase', snapshot: data as Record<string, unknown> };
+}
+
+async function hydrateJobsMap(
+  sb: ReturnType<typeof getSupabaseUserClient>,
+  jobIds: string[],
+): Promise<Map<string, Record<string, unknown>>> {
+  const map = new Map<string, Record<string, unknown>>();
+  const uniqueIds = Array.from(new Set(jobIds.filter(Boolean)));
+  if (!uniqueIds.length) return map;
+
+  const { data } = await sb
+    .from('jobs')
+    .select('id, title, company_name, location, remote, salary_text, apply_url, apply_url_kind, source_id, posted_at, status, expires_at')
+    .in('id', uniqueIds);
+  for (const row of data ?? []) {
+    map.set(String(row.id), row as Record<string, unknown>);
+  }
+
+  const missing = uniqueIds.filter((id) => !map.has(id));
+  if (missing.length && isFirestoreConfigured()) {
+    const fbMap = await getFirestoreJobsByIds(missing).catch(() => new Map());
+    for (const [id, fb] of fbMap.entries()) {
+      map.set(id, {
+        id: fb.id,
+        title: fb.title,
+        company_name: fb.company_name,
+        location: fb.location,
+        remote: fb.remote,
+        salary_text: fb.salary_text,
+        apply_url: fb.apply_url,
+        apply_url_kind: fb.apply_url_kind,
+        source_id: fb.source_id,
+        posted_at: fb.posted_at,
+        status: fb.status,
+        expires_at: fb.expires_at,
+      });
+    }
+  }
+  return map;
+}
+
+  // Saved Jobs (backward-compatible with both Supabase FK joins and Firebase-only jobs/snapshots)
   router.get('/saved-jobs', async (req, res) => {
     const sb = clientFor(req);
-    const { data, error } = await sb
+    let rows: Array<Record<string, unknown>> = [];
+    const baseRes = await sb
       .from('saved_jobs')
-      .select(
-        'id, job_id, created_at, jobs(id, title, company_name, location, remote, salary_text, apply_url, source_id, posted_at, status, expires_at)',
-      )
+      .select('id, job_id, created_at, job_source, job_snapshot')
       .eq('user_id', req.user!.id)
       .order('created_at', { ascending: false });
-    if (error) {
-      res.status(500).json({ error: 'Unable to load saved jobs.' });
-      return;
-    }
-    const nowMs = Date.now();
-    const active = (data ?? []).filter((row) => {
-      const job = Array.isArray(row.jobs) ? row.jobs[0] : row.jobs;
-      if (!job) return false;
-      if (job.status && job.status !== 'published') return false;
-      if (job.expires_at && !Number.isNaN(Date.parse(String(job.expires_at))) && Date.parse(String(job.expires_at)) <= nowMs) {
-        return false;
+    if (baseRes.error) {
+      const legacy = await sb
+        .from('saved_jobs')
+        .select('id, job_id, created_at')
+        .eq('user_id', req.user!.id)
+        .order('created_at', { ascending: false });
+      if (legacy.error) {
+        res.status(500).json({ error: 'Unable to load saved jobs.' });
+        return;
       }
-      return true;
-    });
+      rows = (legacy.data ?? []) as Array<Record<string, unknown>>;
+    } else {
+      rows = (baseRes.data ?? []) as Array<Record<string, unknown>>;
+    }
+    const jobsMap = await hydrateJobsMap(
+      sb,
+      rows.map((r) => String(r.job_id)),
+    );
+    const nowMs = Date.now();
+    const active = rows
+      .map((row) => {
+        const hydrated = jobsMap.get(String(row.job_id)) ?? (row.job_snapshot as Record<string, unknown> | null) ?? null;
+        return { ...row, jobs: hydrated };
+      })
+      .filter((row) => {
+        const job = row.jobs as Record<string, unknown> | null;
+        if (!job) return false;
+        if (job.status && job.status !== 'published') return false;
+        if (job.expires_at && !Number.isNaN(Date.parse(String(job.expires_at))) && Date.parse(String(job.expires_at)) <= nowMs) {
+          return false;
+        }
+        return true;
+      });
     res.json({ items: active });
   });
 
@@ -517,16 +608,33 @@ export function createCandidateRouter() {
       return;
     }
     const sb = clientFor(req);
-    const { data, error } = await sb
+    const snap = await buildJobSnapshot(sb, req.params.jobId);
+    const withSnap = await sb
       .from('saved_jobs')
-      .upsert({ user_id: req.user!.id, job_id: req.params.jobId }, { onConflict: 'user_id,job_id' })
+      .upsert(
+        {
+          user_id: req.user!.id,
+          job_id: req.params.jobId,
+          ...(snap ? { job_source: snap.source, job_snapshot: snap.snapshot } : {}),
+        },
+        { onConflict: 'user_id,job_id' },
+      )
       .select('id, job_id, created_at')
       .single();
-    if (error) {
-      res.status(500).json({ error: 'Unable to save job.' });
+    if (withSnap.error) {
+      const legacy = await sb
+        .from('saved_jobs')
+        .upsert({ user_id: req.user!.id, job_id: req.params.jobId }, { onConflict: 'user_id,job_id' })
+        .select('id, job_id, created_at')
+        .single();
+      if (legacy.error) {
+        res.status(500).json({ error: 'Unable to save job.' });
+        return;
+      }
+      res.json({ item: legacy.data });
       return;
     }
-    res.json({ item: data });
+    res.json({ item: withSnap.data });
   });
 
   router.delete('/saved-jobs/:jobId', async (req, res) => {
@@ -547,21 +655,38 @@ export function createCandidateRouter() {
     res.status(204).send();
   });
 
-  // Applications (explicit user status only)
+  // Applications (explicit user status only, backward-compatible with Firebase-only jobs & snapshots)
   router.get('/applications', async (req, res) => {
     const sb = clientFor(req);
-    const { data, error } = await sb
+    let rows: Array<Record<string, unknown>> = [];
+    const baseRes = await sb
       .from('job_applications')
-      .select(
-        'id, job_id, status, notes, applied_at, updated_at, jobs(id, title, company_name, location, remote, apply_url)',
-      )
+      .select('id, job_id, status, notes, applied_at, updated_at, job_source, job_snapshot')
       .eq('user_id', req.user!.id)
       .order('updated_at', { ascending: false });
-    if (error) {
-      res.status(500).json({ error: 'Unable to load applications.' });
-      return;
+    if (baseRes.error) {
+      const legacy = await sb
+        .from('job_applications')
+        .select('id, job_id, status, notes, applied_at, updated_at')
+        .eq('user_id', req.user!.id)
+        .order('updated_at', { ascending: false });
+      if (legacy.error) {
+        res.status(500).json({ error: 'Unable to load applications.' });
+        return;
+      }
+      rows = (legacy.data ?? []) as Array<Record<string, unknown>>;
+    } else {
+      rows = (baseRes.data ?? []) as Array<Record<string, unknown>>;
     }
-    res.json({ items: data ?? [] });
+    const jobsMap = await hydrateJobsMap(
+      sb,
+      rows.map((r) => String(r.job_id)),
+    );
+    const hydrated = rows.map((row) => ({
+      ...row,
+      jobs: jobsMap.get(String(row.job_id)) ?? (row.job_snapshot as Record<string, unknown> | null) ?? null,
+    }));
+    res.json({ items: hydrated });
   });
 
   router.put('/applications', async (req, res) => {
@@ -600,6 +725,8 @@ export function createCandidateRouter() {
         old.data?.applied_at ??
         (input.status === 'applied' ? new Date().toISOString() : null),
     };
+    const snap = old.data ? null : await buildJobSnapshot(sb, input.jobId);
+    const baseInsert = { ...change, job_id: input.jobId, user_id: uid };
     const query = old.data
       ? sb
           .from('job_applications')
@@ -607,8 +734,16 @@ export function createCandidateRouter() {
           .eq('id', old.data.id)
           .eq('user_id', uid)
           .eq('updated_at', old.data.updated_at)
-      : sb.from('job_applications').insert({ ...change, job_id: input.jobId, user_id: uid });
-    const { data, error } = await query.select('*').single();
+      : sb.from('job_applications').insert({
+          ...baseInsert,
+          ...(snap ? { job_source: snap.source, job_snapshot: snap.snapshot } : {}),
+        });
+    let { data, error } = await query.select('*').single();
+    if (error && !old.data && snap && !['23505', 'PGRST116'].includes(error.code)) {
+      const retry = await sb.from('job_applications').insert(baseInsert).select('*').single();
+      data = retry.data;
+      error = retry.error;
+    }
     if (error && ['23505', 'PGRST116'].includes(error.code)) {
       res.status(409).json({ error: 'Application changed. Refresh and retry.' });
       return;
