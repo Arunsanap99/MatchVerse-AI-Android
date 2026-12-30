@@ -377,6 +377,19 @@ export const adminApi = {
       { method: 'POST', body: { keywords, location } },
     ),
   hireDoorStatus: () => fetchJson<HireDoorStatus>('/api/v1/admin/hiredoor/status'),
+  discoveryQueueStatus: () =>
+    fetchJson<{
+      total: number;
+      pending: number;
+      exhausted: number;
+      bySource: Record<string, number>;
+      lastRecovery: { ranAt: string; checked: number; recovered: number; rescheduled: number; errors: number } | null;
+    }>('/api/v1/admin/discovery-queue/status'),
+  discoveryQueueRecover: (payload?: { sourceId?: string; limit?: number; force?: boolean }) =>
+    fetchJson<{ ranAt: string; checked: number; recovered: number; inserted: number; updated: number; rescheduled: number; errors: number }>(
+      '/api/v1/admin/discovery-queue/recover',
+      { method: 'POST', body: payload ?? { limit: 10, force: true } },
+    ),
   hireDoorStart: (payload: {
     category: 'Tech' | 'Non-Tech' | 'both';
     mode: 'incremental' | 'full' | 'pages';

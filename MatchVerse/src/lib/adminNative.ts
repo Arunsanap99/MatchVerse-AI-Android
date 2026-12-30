@@ -350,6 +350,37 @@ export async function loadSection(key: Section, page: number, q: string, days: n
       Object.assign(rows[rows.length-1],{pay:j.salary_text||null,status:j.status});
     }
   }
+  if (key === 'hiredoor') {
+    const [hd, dq] = await Promise.all([
+      request('hiredoor/status').catch(() => null),
+      request('discovery-queue/status').catch(() => null),
+    ]);
+    const st = hd?.state;
+    add(
+      'HireDoor Scraper',
+      line(
+        `Status: ${st?.status ?? 'idle'}`,
+        `Published: ${hd?.publishedJobs ?? 0}`,
+        st ? `Saved ${st.savedCount} · Official ${st.officialUrlsCount ?? 0} · LinkedIn ${st.linkedinFallbackCount ?? 0} · Queued ${st.queuedUnresolvedCount ?? 0}` : '',
+        st?.interrupted ? 'Interrupted scan recoverable' : '',
+        dq ? `Global queue pending: ${dq.pending}` : '',
+      ),
+      btn('Start Tech + Non-Tech', 'hiredoor/start', 'POST', { category: 'both', mode: 'incremental', limit: 0, maxPages: 0, batchSize: 2 }),
+      btn('Start Tech Only', 'hiredoor/start', 'POST', { category: 'Tech', mode: 'incremental', limit: 0, maxPages: 0, batchSize: 2 }),
+      btn('Start Non-Tech Only', 'hiredoor/start', 'POST', { category: 'Non-Tech', mode: 'incremental', limit: 0, maxPages: 0, batchSize: 2 }),
+      ...(st?.isActive ? [btn('Stop HireDoor', 'hiredoor/stop', 'POST')] : []),
+      ...(st?.canResume ? [btn(`Resume (${st.remainingCount})`, 'hiredoor/resume', 'POST')] : []),
+      btn('Recover Unresolved Queue', 'discovery-queue/recover', 'POST', { sourceId: 'hiredoor', limit: 10, force: true }),
+    );
+    if (Array.isArray(st?.recentSaves)) {
+      for (const s of st.recentSaves.slice().reverse().slice(0, 12)) {
+        add(
+          s.title,
+          line(s.companyName, s.destinationType === 'linkedin' ? 'Apply on LinkedIn' : 'Persisted (Official)', s.applyUrl),
+        );
+      }
+    }
+  }
   if (key === 'sources') {
     const [r, c] = await Promise.all([request('sources'), request('catalog')]);
     for (const s of r.items) {
@@ -396,12 +427,30 @@ export async function loadSection(key: Section, page: number, q: string, days: n
     }
   }
   if (key === 'live' || key === 'automation') {
-    const [c, logs, cronData] = await Promise.all([
+    const [c, logs, cronData, dq] = await Promise.all([
       request('scans/control'),
       key==='live'?request('scans'):Promise.resolve({runs:[],errors:[]}),
       key === 'automation' ? request('cron').catch(() => null) : Promise.resolve(null),
+      request('discovery-queue/status').catch(() => null),
     ]);
     const running = ['running', 'queued', 'verifying'].includes(c.phase);
+    if (key === 'live') {
+      add(
+        'Discovery & Enrichment Controls',
+        line(
+          dq ? `Queue: ${dq.pending} pending · ${dq.exhausted} exhausted` : 'Durable queue status loading',
+          dq?.lastRecovery ? `Last recovery: ${dq.lastRecovery.recovered} recovered` : '',
+        ),
+        btn('Discover India Jobs', 'pan-india/discover', 'POST', { mode: 'jobs', regionsPerRun: 2, registerAtsBoards: true }),
+        btn('Discover Startups', 'pan-india/discover', 'POST', { mode: 'startups', regionsPerRun: 2, registerAtsBoards: true }),
+        btn('Discover City/State', 'pan-india/discover', 'POST', { mode: 'jobs', registerAtsBoards: true }, ['state', 'city', 'keyword']),
+        btn('LinkedIn Public Search', 'linkedin/discover', 'POST', { keywords: 'Software Engineer', location: 'India' }, ['keywords', 'location']),
+        btn('Recover Queue URLs', 'discovery-queue/recover', 'POST', { limit: 10, force: true }),
+        btn('Start Auto Logo Finder', 'logos/start', 'POST', { batchSize: 40, maxCompanies: 200 }),
+        btn('Stop Auto Logo Finder', 'logos/stop', 'POST'),
+        btn('Revalidate Links', 'scans/revalidate', 'POST'),
+      );
+    }
     if (key === 'automation') {
       if (cronData && Array.isArray(cronData.schedules) && cronData.schedules.length > 0) {
         for (const cs of cronData.schedules) {
