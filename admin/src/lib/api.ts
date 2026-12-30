@@ -188,6 +188,9 @@ export interface HireDoorScanState {
   updatedCount: number;
   duplicateCount: number;
   skippedNoApplyCount: number;
+  officialUrlsCount?: number;
+  linkedinFallbackCount?: number;
+  queuedUnresolvedCount?: number;
   errorsCount: number;
   durationMs: number;
   jobsPerMinute: number;
@@ -195,6 +198,16 @@ export interface HireDoorScanState {
   canResume: boolean;
   remainingCount: number;
   lastError: string | null;
+  interrupted?: boolean;
+  lastHeartbeatAt?: string | null;
+  recentSaves?: Array<{
+    title: string;
+    companyName: string;
+    applyUrl: string;
+    destinationType: 'official' | 'linkedin' | 'contact';
+    applyChannelLabel: string;
+    persistedAt: string;
+  }>;
 }
 
 export interface HireDoorStatus {

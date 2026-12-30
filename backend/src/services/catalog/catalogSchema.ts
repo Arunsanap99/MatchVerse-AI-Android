@@ -197,6 +197,25 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     ? statusRaw
     : 'published') as FirestoreJobRecord['status'];
 
+  const resolvedApplyUrl = contact ?? urls.applyUrl;
+  const resolvedApplyUrlKind =
+    contact ? 'direct' : row.apply_url_kind === 'unavailable'
+      ? 'unavailable'
+      : row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl)
+        ? 'direct'
+        : urls.applyUrlKind;
+  const syncedSources = sources.map((src) => {
+    if (resolvedApplyUrlKind !== 'direct' || !resolvedApplyUrl) return src;
+    const prev = typeof src.applyUrl === 'string' ? src.applyUrl : '';
+    const isStale = !prev || prev !== resolvedApplyUrl;
+    if (!isStale) return src;
+    return {
+      ...src,
+      applyUrl: resolvedApplyUrl,
+      ...(urls.jobDetailsUrl ? { jobDetailsUrl: urls.jobDetailsUrl } : {}),
+    };
+  });
+
   const base: Omit<FirestoreJobRecord, 'content_hash'> = {
     id,
     fingerprint: String(row.fingerprint ?? id),
@@ -218,20 +237,15 @@ export function normalizeSupabaseJobToFirestore(row: Record<string, unknown>): F
     salary_currency: capText(row.salary_currency, 10),
     salary_text: capText(row.salary_text, 120),
     description_text: capText(row.description_text, MAX_DESCRIPTION_CHARS),
-    apply_url: contact ?? urls.applyUrl,
-    apply_url_kind:
-      contact ? 'direct' : row.apply_url_kind === 'unavailable'
-        ? 'unavailable'
-        : row.apply_url_kind === 'direct' && isExactCanonicalLinkedInJobUrl(urls.applyUrl)
-          ? 'direct'
-          : urls.applyUrlKind,
+    apply_url: resolvedApplyUrl,
+    apply_url_kind: resolvedApplyUrlKind,
     apply_url_verified_at: typeof row.apply_url_verified_at === 'string' ? row.apply_url_verified_at : null,
     apply_url_status: typeof row.apply_url_status === 'number' && Number.isFinite(row.apply_url_status) ? row.apply_url_status : null,
     job_details_url: urls.jobDetailsUrl,
     company_website_url: urls.companyWebsiteUrl,
     company_careers_url: urls.companyCareersUrl,
     source_id: typeof row.source_id === 'string' ? row.source_id : 'unknown',
-    sources,
+    sources: syncedSources,
     skills,
     status,
     category: classifyCategory(title, skills),

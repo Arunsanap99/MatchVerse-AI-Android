@@ -24,10 +24,11 @@ import { getSupabaseAdminClient } from '../lib/supabase.js';
 import { clearPublicJobsCache } from './recruitment.routes.js';
 import { createAuthMiddleware, requireAdmin, type TokenVerifier } from '../middleware/auth.js';
 import { workerStatus, credentialBlocker, sourceBlocker,available, queue, stop, schedule, state } from '../services/ingestion/control.js';
-import { getRecentScanLogs, subscribeScanLogs } from '../services/ingestion/logStream.js';
+import { getRecentScanLogs, hydrateSourceLogsFromFirestore, subscribeScanLogs } from '../services/ingestion/logStream.js';
 import { getAutoLogoFinderStatus, startAutoLogoFinder, stopAutoLogoFinder } from '../services/ingestion/autoLogoFinder.js';
 import {
   getHireDoorStatus,
+  hydrateHireDoorCheckpoint,
   resumeHireDoorScan,
   startHireDoorScan,
   stopHireDoorScan,
@@ -779,7 +780,8 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     res.json({ state: stopHireDoorScan() });
   });
 
-  router.post('/hiredoor/resume', (_req, res) => {
+  router.post('/hiredoor/resume', async (_req, res) => {
+    await hydrateHireDoorCheckpoint();
     const result = resumeHireDoorScan();
     if (!result.started) {
       res.status(result.error?.includes('already running') ? 409 : 400).json({
@@ -859,10 +861,18 @@ export function createAdminRouter(verifier?: TokenVerifier) {
     }
   });
 
-  router.get('/scans/logs', (req, res) => {
+  router.get('/scans/logs', async (req, res) => {
     const sourceId = typeof req.query.sourceId === 'string' ? req.query.sourceId.trim() : undefined;
     const sinceId = Math.max(0, Number.parseInt(String(req.query.sinceId ?? '0'), 10) || 0);
     const limit = Math.min(300, Math.max(1, Number.parseInt(String(req.query.limit ?? '120'), 10) || 120));
+    if (sourceId === 'hiredoor' || sourceId === 'devsunite') {
+      await hydrateSourceLogsFromFirestore(sourceId).catch(() => {});
+    } else if (!sourceId) {
+      await Promise.all([
+        hydrateSourceLogsFromFirestore('hiredoor').catch(() => {}),
+        hydrateSourceLogsFromFirestore('devsunite').catch(() => {}),
+      ]);
+    }
     const items = getRecentScanLogs({ sourceId: sourceId || undefined, sinceId, limit });
     res.json({ items, lastId: items.length ? items[items.length - 1].id : sinceId });
   });

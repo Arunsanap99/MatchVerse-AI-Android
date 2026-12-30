@@ -279,7 +279,7 @@ export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
   ]);
   const entries = sitemapEntries.length > 0 ? sitemapEntries : await discoverPathsFromHubs();
   const ordered = prioritizeDevsUniteEntries(entries, existingSlugs, 0);
-  const batchLimit = MAX_JOBS > 0 ? MAX_JOBS : 60;
+  const batchLimit = MAX_JOBS > 0 ? MAX_JOBS : (process.platform === 'linux' && process.env.RENDER_GIT_COMMIT ? 40 : 60);
   const startCursor = typeof cpDoc?.data?.cursor === 'number' && cpDoc.data.cursor >= 0 && cpDoc.data.cursor < ordered.length
     ? cpDoc.data.cursor
     : 0;
@@ -318,7 +318,10 @@ export async function fetchDevsUnite(): Promise<RawJobCandidate[]> {
     cursor: nextCursor,
     totalEntries: ordered.length,
     batchFetched: jobs.length,
+    batchSize: batchLimit,
+    failedInBatch: Math.max(0, paths.length - jobs.length),
     lastRunAt: new Date().toISOString(),
+    status: nextCursor === 0 ? 'completed_cycle' : 'in_progress',
     updated_at: new Date().toISOString(),
   }).catch(() => {});
 

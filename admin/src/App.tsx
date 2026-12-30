@@ -614,10 +614,18 @@ function DashboardView() {
                       {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
                       Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
                       Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
+                      Official URLs: {hireDoor.state.officialUrlsCount ?? 0} ·
+                      LinkedIn: {hireDoor.state.linkedinFallbackCount ?? 0} ·
+                      Queued: {hireDoor.state.queuedUnresolvedCount ?? 0} ·
                       Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
                       Errors: {hireDoor.state.errorsCount}
                       {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
                     </div>
+                    {hireDoor.state.interrupted && (
+                      <div className="banner banner-warn" style={{ marginTop: 10 }}>
+                        Previous scan was interrupted after a server restart. Progress and queue ({hireDoor.state.remainingCount} remaining) were restored from Firestore — click Resume to continue.
+                      </div>
+                    )}
                     {hireDoor.state.lastError && (
                       <div className="banner banner-error" style={{ marginTop: 10 }}>
                         {hireDoor.state.lastError}
@@ -626,6 +634,44 @@ function DashboardView() {
                   </div>
                 )}
               </div>
+
+              {hireDoor?.state.recentSaves && hireDoor.state.recentSaves.length > 0 && (
+                <div className="card">
+                  <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>
+                    Recent Persisted Jobs &amp; Verified Application URLs ({hireDoor.state.recentSaves.length})
+                  </h2>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', fontSize: 12.5, borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0' }}>
+                          <th style={{ padding: '6px 8px' }}>Company</th>
+                          <th style={{ padding: '6px 8px' }}>Role</th>
+                          <th style={{ padding: '6px 8px' }}>Status</th>
+                          <th style={{ padding: '6px 8px' }}>Application URL</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {hireDoor.state.recentSaves.slice().reverse().slice(0, 20).map((s, idx) => (
+                          <tr key={`${s.applyUrl}-${idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '6px 8px', fontWeight: 500 }}>{s.companyName}</td>
+                            <td style={{ padding: '6px 8px' }}>{s.title}</td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <span style={{ color: s.destinationType === 'linkedin' ? '#2563eb' : '#059669', fontWeight: 600 }}>
+                                {s.destinationType === 'linkedin' ? 'Apply on LinkedIn' : 'Persisted (Official)'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <a href={s.applyUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb', wordBreak: 'break-all' }}>
+                                {s.applyUrl}
+                              </a>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
@@ -1472,10 +1518,18 @@ function DashboardView() {
                       {hireDoor.state.currentStep} · Pages: {hireDoor.state.totalPagesScanned}/{hireDoor.state.maxPages} ·
                       Jobs: {hireDoor.state.processedCount}/{hireDoor.state.totalToScrape} ·
                       Saved: {hireDoor.state.savedCount} · Updated: {hireDoor.state.updatedCount} ·
+                      Official URLs: {hireDoor.state.officialUrlsCount ?? 0} ·
+                      LinkedIn: {hireDoor.state.linkedinFallbackCount ?? 0} ·
+                      Queued: {hireDoor.state.queuedUnresolvedCount ?? 0} ·
                       Dup: {hireDoor.state.duplicateCount} · No apply URL: {hireDoor.state.skippedNoApplyCount} ·
                       Errors: {hireDoor.state.errorsCount}
                       {hireDoor.state.jobsPerMinute > 0 ? ` · ${hireDoor.state.jobsPerMinute} jobs/min` : ''}
                     </div>
+                    {hireDoor.state.interrupted && (
+                      <div className="banner banner-warn" style={{ marginTop: 10 }}>
+                        Previous scan was interrupted after a server restart. Progress and queue ({hireDoor.state.remainingCount} remaining) were restored from Firestore — click Resume to continue.
+                      </div>
+                    )}
                     {hireDoor.state.lastError && (
                       <div className="banner banner-error" style={{ marginTop: 10 }}>
                         {hireDoor.state.lastError}
@@ -1484,6 +1538,44 @@ function DashboardView() {
                   </div>
                 )}
               </div>
+
+              {hireDoor?.state.recentSaves && hireDoor.state.recentSaves.length > 0 && (
+                <div className="card">
+                  <h2 style={{ fontSize: 15, margin: '0 0 8px' }}>
+                    Recent Persisted Jobs &amp; Verified Application URLs ({hireDoor.state.recentSaves.length})
+                  </h2>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', fontSize: 12.5, borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0' }}>
+                          <th style={{ padding: '6px 8px' }}>Company</th>
+                          <th style={{ padding: '6px 8px' }}>Role</th>
+                          <th style={{ padding: '6px 8px' }}>Status</th>
+                          <th style={{ padding: '6px 8px' }}>Application URL</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {hireDoor.state.recentSaves.slice().reverse().slice(0, 20).map((s, idx) => (
+                          <tr key={`${s.applyUrl}-${idx}`} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '6px 8px', fontWeight: 500 }}>{s.companyName}</td>
+                            <td style={{ padding: '6px 8px' }}>{s.title}</td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <span style={{ color: s.destinationType === 'linkedin' ? '#2563eb' : '#059669', fontWeight: 600 }}>
+                                {s.destinationType === 'linkedin' ? 'Apply on LinkedIn' : 'Persisted (Official)'}
+                              </span>
+                            </td>
+                            <td style={{ padding: '6px 8px' }}>
+                              <a href={s.applyUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#2563eb', wordBreak: 'break-all' }}>
+                                {s.applyUrl}
+                              </a>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>

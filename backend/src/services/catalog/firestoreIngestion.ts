@@ -454,6 +454,29 @@ export function mapNormalizedJobsToFirestore(
     // and preserving any existing user references.
     const resolvedStatus: 'published' | 'draft' = resolvedKind === 'unavailable' ? 'draft' : 'published';
 
+    const syncedSources = Array.isArray(job.sources)
+      ? job.sources.map((src) => {
+          if (!src || typeof src !== 'object') return src;
+          const prevUrl = typeof src.applyUrl === 'string' ? src.applyUrl : null;
+          let prevIsAgg = false;
+          if (prevUrl) {
+            try {
+              prevIsAgg = isAggregatorListingHost(new URL(prevUrl).hostname);
+            } catch {
+              prevIsAgg = true;
+            }
+          }
+          if (resolvedKind === 'direct' && resolvedApplyUrl && (!prevUrl || prevIsAgg || prevUrl !== resolvedApplyUrl)) {
+            return {
+              ...src,
+              applyUrl: resolvedApplyUrl,
+              jobDetailsUrl: resolvedDetailsUrl ?? (typeof src.jobDetailsUrl === 'string' ? src.jobDetailsUrl : null),
+            };
+          }
+          return src;
+        })
+      : job.sources;
+
     const jobId = existingIdByFingerprint?.get(job.fingerprint) ?? deterministicUuidLikeId(`job:${job.fingerprint}`);
     const fsJob = normalizeSupabaseJobToFirestore({
       id: jobId,
@@ -475,7 +498,7 @@ export function mapNormalizedJobsToFirestore(
       company_website_url: norm.companyWebsiteUrl ?? job.companyWebsiteUrl ?? null,
       company_careers_url: norm.companyCareersUrl ?? job.companyCareersUrl ?? null,
       source_id: job.sourceId,
-      sources: job.sources,
+      sources: syncedSources,
       skills: job.skills,
       status: resolvedStatus,
       posted_at: job.postedAt,

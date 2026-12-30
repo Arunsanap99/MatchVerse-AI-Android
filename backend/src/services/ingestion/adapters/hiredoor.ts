@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Browser, BrowserContext, Page, Response as PwResponse } from 'playwright';
 
-import { isFirestoreConfigured, runFirestoreQuery } from '../../../lib/firestore.js';
+import { getFirestoreDoc, isFirestoreConfigured, runFirestoreQuery, setFirestoreDoc } from '../../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../../lib/supabase.js';
 import {
   extractRecruitmentEmails,
@@ -11,13 +11,15 @@ import {
 import { extractDirectApplyLinkFromHtml, isValidCompanyLogo } from '../../jobDiscovery/directApplyExtractor.js';
 import { deduplicateJobs } from '../dedup.js';
 import { sharedDiscoveryQueue } from '../discoveryQueue.js';
-import { emitScanLog } from '../logStream.js';
+import { discoverExactJobUrl } from '../exactJobSearch.js';
+import { emitScanLog, flushPersistedSourceLogs, hydrateSourceLogsFromFirestore } from '../logStream.js';
 import { persistJobs } from '../runner.js';
 import {
   persistJobsToFirestorePrimary,
   shouldWriteToFirestoreIngestion,
   shouldWriteToSupabaseTransition,
 } from '../../catalog/firestoreIngestion.js';
+import { recordFirestoreScanRun } from '../../catalog/catalogProvider.js';
 import type { NormalizedJob, RawJobCandidate } from '../types.js';
 import { isValidCompanyLogoUrl, validateAndNormalizeJobWithReason } from '../validator.js';
 
@@ -31,6 +33,15 @@ export interface HireDoorScanOptions {
   maxPages?: number;
   pages?: number[];
   batchSize?: number;
+}
+
+export interface HireDoorRecentSave {
+  title: string;
+  companyName: string;
+  applyUrl: string;
+  destinationType: 'official' | 'linkedin' | 'contact';
+  applyChannelLabel: string;
+  persistedAt: string;
 }
 
 export interface HireDoorScanState {
@@ -54,6 +65,9 @@ export interface HireDoorScanState {
   updatedCount: number;
   duplicateCount: number;
   skippedNoApplyCount: number;
+  officialUrlsCount: number;
+  linkedinFallbackCount: number;
+  queuedUnresolvedCount: number;
   errorsCount: number;
   durationMs: number;
   jobsPerMinute: number;
@@ -61,6 +75,9 @@ export interface HireDoorScanState {
   canResume: boolean;
   remainingCount: number;
   lastError: string | null;
+  interrupted?: boolean;
+  lastHeartbeatAt?: string | null;
+  recentSaves?: HireDoorRecentSave[];
 }
 
 export interface HireDoorStatusResponse {
@@ -169,11 +186,13 @@ const ATS_LINK_PATTERNS = [
   'rippling',
 ];
 
-const WORKER_RECYCLE_EVERY = 20;
+const IS_RENDER_LINUX = process.platform === 'linux' && Boolean(process.env.RENDER_GIT_COMMIT || process.env.RENDER);
+const WORKER_RECYCLE_EVERY = IS_RENDER_LINUX ? 8 : 20;
+const BROWSER_RECYCLE_EVERY = IS_RENDER_LINUX ? 20 : 80;
 const WORKER_POOL_SIZE = (() => {
   const raw = Number.parseInt(process.env.HIREDOOR_WORKERS ?? '', 10);
-  if (Number.isFinite(raw) && raw >= 1) return Math.min(8, raw);
-  return process.platform === 'linux' && process.env.RENDER_GIT_COMMIT ? 2 : 4;
+  if (Number.isFinite(raw) && raw >= 1) return Math.min(IS_RENDER_LINUX ? 2 : 8, raw);
+  return IS_RENDER_LINUX ? 1 : 4;
 })();
 const CAPTCHA_RE = /g-recaptcha|hcaptcha|turnstile|cf-browser-verification|challenges\.cloudflare\.com|verify you are human/i;
 
@@ -193,7 +212,8 @@ export function getHireDoorConfig(): HireDoorConfig {
     // 0 means unlimited (crawl until end of listings / duplicate in incremental mode / manual stop)
     maxJobsPerScan: envInt('HIREDOOR_MAX_JOBS_PER_SCAN', 0, 0, 1_000_000),
     maxPages: envInt('HIREDOOR_MAX_PAGES', 0, 0, 100_000),
-    batchSize: envInt('HIREDOOR_BATCH_SIZE', 15, 1, 100),
+    // Small incremental batches prevent lost progress on Render Free Tier restarts
+    batchSize: envInt('HIREDOOR_BATCH_SIZE', IS_RENDER_LINUX ? 2 : 5, 1, 100),
     dailyEnabled: String(process.env.HIREDOOR_DAILY_SCAN_ENABLED || '').toLowerCase() === 'true',
     intervalMinutes: envInt('HIREDOOR_SCAN_INTERVAL_MINUTES', 1440, 15, 10_080),
   };
@@ -347,6 +367,11 @@ let lastRunOptions: Required<Pick<HireDoorScanOptions, 'category' | 'mode' | 'li
   pages: number[];
 } | null = null;
 
+let checkpointHydrated = false;
+const HIREDOOR_CHECKPOINT_DOC = 'hiredoor';
+const MAX_RECENT_SAVES = 40;
+let recentSaves: HireDoorRecentSave[] = [];
+
 let state: HireDoorScanState = {
   status: 'idle',
   isActive: false,
@@ -368,6 +393,9 @@ let state: HireDoorScanState = {
   updatedCount: 0,
   duplicateCount: 0,
   skippedNoApplyCount: 0,
+  officialUrlsCount: 0,
+  linkedinFallbackCount: 0,
+  queuedUnresolvedCount: 0,
   errorsCount: 0,
   durationMs: 0,
   jobsPerMinute: 0,
@@ -375,16 +403,99 @@ let state: HireDoorScanState = {
   canResume: false,
   remainingCount: 0,
   lastError: null,
+  interrupted: false,
+  lastHeartbeatAt: null,
+  recentSaves: [],
 };
 
 function updateMetrics() {
-  if (!state.startedAt) return;
-  const elapsed = Math.max(0, Date.now() - Date.parse(state.startedAt));
-  state.durationMs = elapsed;
-  const mins = elapsed / 60_000;
-  state.jobsPerMinute = mins > 0.05 && state.processedCount > 0 ? Math.round((state.processedCount / mins) * 10) / 10 : 0;
+  if (state.startedAt && state.isActive) {
+    const elapsed = Math.max(0, Date.now() - Date.parse(state.startedAt));
+    state.durationMs = elapsed;
+    const mins = elapsed / 60_000;
+    state.jobsPerMinute = mins > 0.05 && state.processedCount > 0 ? Math.round((state.processedCount / mins) * 10) / 10 : 0;
+  }
   state.remainingCount = remainingQueue.length;
   state.canResume = !state.isActive && remainingQueue.length > 0 && state.status !== 'completed';
+  state.recentSaves = recentSaves.slice(-MAX_RECENT_SAVES);
+}
+
+interface HireDoorCheckpointDoc {
+  state?: Partial<HireDoorScanState>;
+  remainingQueue?: QueuedJobRef[];
+  lastRunOptions?: typeof lastRunOptions;
+  recentSaves?: HireDoorRecentSave[];
+  heartbeatAt?: string;
+  updated_at?: string;
+}
+
+async function persistHireDoorCheckpoint(): Promise<void> {
+  if (!isFirestoreConfigured()) return;
+  const nowIso = new Date().toISOString();
+  state.lastHeartbeatAt = nowIso;
+  updateMetrics();
+  await setFirestoreDoc('sync_checkpoints', HIREDOOR_CHECKPOINT_DOC, {
+    state: { ...state, recentSaves: undefined },
+    remainingQueue: remainingQueue.slice(0, 2000),
+    lastRunOptions,
+    recentSaves: recentSaves.slice(-MAX_RECENT_SAVES),
+    heartbeatAt: nowIso,
+    updated_at: nowIso,
+  }).catch(() => {});
+}
+
+export async function hydrateHireDoorCheckpoint(force = false): Promise<void> {
+  if (!isFirestoreConfigured()) return;
+  if (activePromise) return;
+  if (checkpointHydrated && !force) return;
+  checkpointHydrated = true;
+  await hydrateSourceLogsFromFirestore(SOURCE_ID);
+  try {
+    const doc = await getFirestoreDoc<HireDoorCheckpointDoc>('sync_checkpoints', HIREDOOR_CHECKPOINT_DOC);
+    if (!doc?.data) return;
+    const savedState = doc.data.state;
+    const savedQueue = Array.isArray(doc.data.remainingQueue)
+      ? doc.data.remainingQueue.filter((q): q is QueuedJobRef => Boolean(q?.url && (q.category === 'Tech' || q.category === 'Non-Tech')))
+      : [];
+    if (Array.isArray(doc.data.recentSaves)) {
+      recentSaves = doc.data.recentSaves.slice(-MAX_RECENT_SAVES);
+    }
+    if (doc.data.lastRunOptions) {
+      lastRunOptions = doc.data.lastRunOptions;
+    }
+    remainingQueue = savedQueue;
+    if (savedState && typeof savedState === 'object') {
+      const wasRunning = savedState.status === 'running' || savedState.isActive === true;
+      state = {
+        ...state,
+        ...savedState,
+        isActive: false,
+        status: wasRunning ? (savedQueue.length > 0 ? 'stopped' : 'failed') : (savedState.status ?? 'idle'),
+        interrupted: wasRunning,
+        currentStep: wasRunning
+          ? savedQueue.length > 0
+            ? `Interrupted — ${savedQueue.length} queued ready to resume`
+            : 'Interrupted before queue persisted'
+          : (savedState.currentStep ?? state.currentStep),
+        message: wasRunning
+          ? `Recovered interrupted scan (${savedState.savedCount ?? 0} saved, ${savedQueue.length} remaining).`
+          : (savedState.message ?? state.message),
+        lastHeartbeatAt: doc.data.heartbeatAt ?? doc.data.updated_at ?? null,
+      };
+    }
+    updateMetrics();
+  } catch {
+    checkpointHydrated = false;
+  }
+}
+
+export async function recoverInterruptedHireDoorScan(): Promise<{ recovered: boolean; remainingCount: number }> {
+  await hydrateHireDoorCheckpoint(true);
+  if (state.interrupted && remainingQueue.length > 0 && !activePromise) {
+    log(`Recovered interrupted HireDoor scan with ${remainingQueue.length} remaining jobs.`, 'warn');
+    return { recovered: true, remainingCount: remainingQueue.length };
+  }
+  return { recovered: false, remainingCount: remainingQueue.length };
 }
 
 function log(
@@ -421,13 +532,22 @@ async function launchBrowser(): Promise<Browser> {
     '--no-sandbox',
     '--disable-setuid-sandbox',
   ];
-  if (process.platform === 'linux' && process.env.RENDER_GIT_COMMIT) {
+  if (IS_RENDER_LINUX) {
     const shell = (await import('@sparticuz/chromium')).default;
     shell.setGraphicsMode = false;
     sharedBrowser = await chromium.launch({
       headless: true,
       executablePath: await shell.executablePath(),
-      args: [...args, '--disable-gpu', '--disable-software-rasterizer', '--no-zygote'],
+      args: [
+        ...args,
+        '--disable-gpu',
+        '--disable-software-rasterizer',
+        '--no-zygote',
+        '--disable-features=site-per-process,TranslateUI',
+        '--disable-renderer-backgrounding',
+        '--disable-breakpad',
+        '--js-flags=--max-old-space-size=192',
+      ],
     });
   } else {
     sharedBrowser = await chromium.launch({ headless: true, args });
@@ -1149,12 +1269,13 @@ async function extractJobDetail(
   }
 }
 
-async function flushBatch(batch: NormalizedJob[]): Promise<void> {
-  if (!batch.length) return;
+async function flushBatch(batch: NormalizedJob[], queueKeysToAck: string[] = []): Promise<boolean> {
+  if (!batch.length) return true;
   const deduped = deduplicateJobs(batch);
   let inserted = 0;
   let updated = 0;
   let skipped = 0;
+  let persistedOk = false;
   const errors: string[] = [];
 
   if (shouldWriteToFirestoreIngestion()) {
@@ -1164,6 +1285,9 @@ async function flushBatch(batch: NormalizedJob[]): Promise<void> {
       updated = fb.jobs.updated;
       skipped = Math.max(0, deduped.length - inserted - updated);
       errors.push(...fb.companies.errors, ...fb.jobs.errors);
+      if (!fb.jobs.quotaBlocked && fb.jobs.errors.length === 0) {
+        persistedOk = true;
+      }
     } catch (err) {
       errors.push(`firebase: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1177,6 +1301,7 @@ async function flushBatch(batch: NormalizedJob[]): Promise<void> {
         inserted = sb.inserted;
         updated = sb.updated;
         skipped = sb.skipped;
+        persistedOk = sb.errors.length === 0;
       }
       errors.push(...sb.errors);
     } catch (err) {
@@ -1187,6 +1312,29 @@ async function flushBatch(batch: NormalizedJob[]): Promise<void> {
   state.savedCount += inserted;
   state.updatedCount += updated;
   state.duplicateCount += skipped;
+
+  if (persistedOk) {
+    for (const j of deduped) {
+      const isLi = /linkedin\.com\/jobs\/view\/\d+/i.test(j.applyUrl);
+      const isContact = /^(mailto:|tel:)/i.test(j.applyUrl);
+      recentSaves.push({
+        title: j.title,
+        companyName: j.companyName,
+        applyUrl: j.applyUrl,
+        destinationType: isLi ? 'linkedin' : isContact ? 'contact' : 'official',
+        applyChannelLabel: isLi ? 'Apply on LinkedIn' : isContact ? 'Direct Contact' : 'Apply Now',
+        persistedAt: new Date().toISOString(),
+      });
+    }
+    if (recentSaves.length > MAX_RECENT_SAVES) {
+      recentSaves = recentSaves.slice(-MAX_RECENT_SAVES);
+    }
+    // Acknowledge queue entries ONLY after successful Firestore persistence
+    for (const k of queueKeysToAck) {
+      await sharedDiscoveryQueue.acknowledgeDurable(k).catch(() => {});
+    }
+  }
+
   if (errors.length) {
     state.errorsCount += errors.length;
     state.lastError = errors[0];
@@ -1196,9 +1344,19 @@ async function flushBatch(batch: NormalizedJob[]): Promise<void> {
       `Batch saved: +${inserted} inserted, ${updated} updated, ${skipped} duplicates (total saved: ${state.savedCount}).`,
     );
   }
+  await persistHireDoorCheckpoint();
+  return persistedOk;
 }
 
 async function recordScanRunStart(scanRunId: string): Promise<void> {
+  if (shouldWriteToFirestoreIngestion()) {
+    await recordFirestoreScanRun({
+      id: scanRunId,
+      source_id: SOURCE_ID,
+      status: 'running',
+      started_at: new Date().toISOString(),
+    }).catch(() => {});
+  }
   const admin = getSupabaseAdminClient();
   if (!admin) return;
   await admin
@@ -1216,10 +1374,34 @@ async function recordScanRunStart(scanRunId: string): Promise<void> {
 }
 
 async function recordScanRunFinish(scanRunId: string): Promise<void> {
-  const admin = getSupabaseAdminClient();
-  if (!admin) return;
   const now = new Date().toISOString();
   const dbStatus = state.status === 'failed' ? 'failed' : 'completed';
+  if (shouldWriteToFirestoreIngestion()) {
+    await recordFirestoreScanRun({
+      id: scanRunId,
+      source_id: SOURCE_ID,
+      status: dbStatus,
+      finished_at: now,
+      jobs_fetched: state.processedCount,
+      jobs_inserted: state.savedCount,
+      jobs_updated: state.updatedCount,
+      error_count: state.errorsCount,
+      meta: {
+        mode: state.mode,
+        category: state.category,
+        pagesScanned: state.totalPagesScanned,
+        duplicates: state.duplicateCount,
+        skippedNoApply: state.skippedNoApplyCount,
+        officialUrls: state.officialUrlsCount,
+        linkedinFallbacks: state.linkedinFallbackCount,
+        queuedUnresolved: state.queuedUnresolvedCount,
+        stoppedAtDuplicate: state.stoppedAtDuplicate,
+        stoppedByUser: state.status === 'stopped',
+      },
+    }).catch(() => {});
+  }
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
   await Promise.all([
     admin
       .from('scan_runs')
@@ -1274,6 +1456,7 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
     ...state,
     status: 'running',
     isActive: true,
+    interrupted: false,
     scanRunId,
     category,
     mode,
@@ -1297,6 +1480,9 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
         updatedCount: 0,
         duplicateCount: 0,
         skippedNoApplyCount: 0,
+        officialUrlsCount: 0,
+        linkedinFallbackCount: 0,
+        queuedUnresolvedCount: 0,
         errorsCount: 0,
         stoppedAtDuplicate: false,
         canResume: false,
@@ -1305,28 +1491,33 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
       : {}),
   };
 
+  if (!resume) recentSaves = [];
   await recordScanRunStart(scanRunId);
+  await persistHireDoorCheckpoint();
   log(
-    `=== HIREDOOR SCAN ${resume ? 'RESUMED' : 'STARTED'} [Category: ${category} | Mode: ${mode} | Batch: ${batchSize}] ===`,
+    `=== HIREDOOR SCAN ${resume ? 'RESUMED' : 'STARTED'} [Category: ${category} | Mode: ${mode} | Batch: ${batchSize} | Workers: ${WORKER_POOL_SIZE}] ===`,
   );
 
   const workerPages: Array<Page | null> = Array.from({ length: WORKER_POOL_SIZE }, () => null);
   const batch: NormalizedJob[] = [];
+  const batchQueueKeys: string[] = [];
   let flushingPromise: Promise<void> | null = null;
+  let totalProcessedSinceBrowserRecycle = 0;
 
   const flushBatchSerialized = async (forceAll: boolean): Promise<void> => {
     if (flushingPromise) await flushingPromise;
     if (batch.length === 0) return;
     if (!forceAll && batch.length < batchSize) return;
     const toFlush = batch.splice(0, batch.length);
-    flushingPromise = flushBatch(toFlush).finally(() => {
+    const toAck = batchQueueKeys.splice(0, batchQueueKeys.length);
+    flushingPromise = flushBatch(toFlush, toAck).then(() => undefined).finally(() => {
       flushingPromise = null;
     });
     await flushingPromise;
   };
 
   try {
-    const context = await ensureContext();
+    let context = await ensureContext();
     const existingIdsPromise = resume ? null : loadExistingHireDoorExternalIds();
     await ensureAuthenticatedSession(context, cfg);
 
@@ -1348,7 +1539,8 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
       );
       state.totalToScrape = remainingQueue.length;
       state.remainingCount = remainingQueue.length;
-      log(`Queued ${remainingQueue.length} new job detail pages to extract (workers: ${WORKER_POOL_SIZE}).`);
+      log(`Queued ${remainingQueue.length} new job detail pages to extract (workers: ${WORKER_POOL_SIZE}, batch: ${batchSize}).`);
+      await persistHireDoorCheckpoint();
     }
 
     const runWorker = async (workerIdx: number): Promise<void> => {
@@ -1370,7 +1562,22 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
           break;
         }
 
-        if (processedSinceRecycle > 0 && processedSinceRecycle % WORKER_RECYCLE_EVERY === 0) {
+        // Periodically recycle browser on Render Free Tier to keep RSS well under 512MB
+        if (
+          IS_RENDER_LINUX &&
+          WORKER_POOL_SIZE === 1 &&
+          totalProcessedSinceBrowserRecycle > 0 &&
+          totalProcessedSinceBrowserRecycle % BROWSER_RECYCLE_EVERY === 0
+        ) {
+          await flushBatchSerialized(true);
+          const old = workerPages[workerIdx];
+          if (old && !old.isClosed()) await old.close().catch(() => {});
+          workerPages[workerIdx] = null;
+          await closeBrowserSession();
+          context = await ensureContext();
+          await ensureAuthenticatedSession(context, cfg);
+          log(`Recycled Chromium browser after ${totalProcessedSinceBrowserRecycle} jobs to free memory.`);
+        } else if (processedSinceRecycle > 0 && processedSinceRecycle % WORKER_RECYCLE_EVERY === 0) {
           const old = workerPages[workerIdx];
           if (old && !old.isClosed()) await old.close().catch(() => { });
           workerPages[workerIdx] = null;
@@ -1381,6 +1588,7 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
 
         state.processedCount++;
         processedSinceRecycle++;
+        totalProcessedSinceBrowserRecycle++;
         state.currentCategory = item.category;
         state.remainingCount = remainingQueue.length;
         log(
@@ -1398,28 +1606,13 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
           if (!cleanTitle || cleanTitle.length < 3 || /^open position$/i.test(cleanTitle)) {
             state.skippedNoApplyCount++;
             log(`Skipped invalid/empty title at ${item.url}`, 'warn');
+            await persistHireDoorCheckpoint();
             continue;
           }
 
-          const emails = extractRecruitmentEmails(detail.bodyText);
-          const phones = extractRecruitmentPhones(detail.bodyText);
-          const channel = resolveApplicationChannel({
-            officialOrAtsUrl: officialApplyUrl,
-            recruitmentEmail: emails[0] ?? null,
-            recruitmentPhone: phones[0] ?? null,
-          });
-
-          if (!channel.shouldPublish || !channel.url || !officialApplyUrl) {
-            state.skippedNoApplyCount++;
-            sharedDiscoveryQueue.enqueue(
-              `hiredoor:${`${cleanCompany}|${cleanTitle}`.toLowerCase()}`,
-              'application_url',
-              { sourceId: 'hiredoor', companyName: cleanCompany },
-            );
-            log(`Queued unresolved "${cleanTitle}" (${cleanCompany}) for independent URL resolution.`, 'warn');
-            continue;
-          }
-
+          const extId = extractExternalId(item.url);
+          const cleanLocation = sanitizeText(detail.location) || null;
+          const cleanDesc = buildDescription(detail, item.category);
           const logoCandidate = detail.companyLogo?.trim() || null;
           const verifiedLogo =
             logoCandidate &&
@@ -1428,38 +1621,110 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
               isValidCompanyLogoUrl(logoCandidate)
               ? logoCandidate
               : null;
-
           const tags = detail.tags.length
             ? detail.tags.map(sanitizeText).filter(Boolean).slice(0, 15)
             : [item.category === 'Non-Tech' ? 'Non-Tech' : 'Software'];
+          const postedAt = parseRelativePostedAt(detail.postedTime);
+          const emails = extractRecruitmentEmails(detail.bodyText);
+          const phones = extractRecruitmentPhones(detail.bodyText);
+
+          let finalApplyUrl: string | null = officialApplyUrl;
+          let destinationKind: 'official' | 'linkedin' | 'contact' | null = finalApplyUrl ? 'official' : null;
+
+          // If HireDoor did not expose a direct employer URL (e.g. free-account gate), resolve independently:
+          // official careers / ATS -> Tavily -> Exa -> exact canonical LinkedIn job URL
+          if (!finalApplyUrl) {
+            const searched = await discoverExactJobUrl({
+              companyName: cleanCompany,
+              title: cleanTitle,
+              location: cleanLocation,
+              requisitionId: null,
+              sourceId: SOURCE_ID,
+            }).catch(() => null);
+            if (searched?.status === 'matched' && searched.url) {
+              finalApplyUrl = searched.url;
+              destinationKind = searched.destinationType === 'linkedin_exact_job' ? 'linkedin' : 'official';
+              log(
+                `Resolved "${cleanTitle}" (${cleanCompany}) via ${searched.provider}: ${finalApplyUrl} [${destinationKind}]`,
+              );
+            }
+          }
+
+          const channel = resolveApplicationChannel({
+            officialOrAtsUrl: finalApplyUrl,
+            recruitmentEmail: emails[0] ?? null,
+            recruitmentPhone: phones[0] ?? null,
+          });
+
+          const queueKey = `hiredoor:${extId || `${cleanCompany}|${cleanTitle}`.toLowerCase()}`;
+
+          if (!channel.shouldPublish || !channel.url || !finalApplyUrl) {
+            state.skippedNoApplyCount++;
+            state.queuedUnresolvedCount++;
+            // Persist COMPLETE job metadata so background retries never lose anything on restart
+            await sharedDiscoveryQueue.enqueueDurable(queueKey, 'application_url', {
+              sourceId: SOURCE_ID,
+              companyName: cleanCompany,
+              payload: {
+                externalId: extId ?? null,
+                jobDetailsUrl: item.url,
+                companyName: cleanCompany,
+                companyLogoUrl: verifiedLogo,
+                title: cleanTitle,
+                location: cleanLocation,
+                country: inferCountry(detail.location),
+                remote: isRemoteFromMode(detail.workMode, detail.location),
+                employmentType: detail.jobType || 'Full-time',
+                experienceLevel: sanitizeText(detail.experience || detail.eligibleBatch) || null,
+                salaryText: sanitizeText(detail.salary) || null,
+                descriptionText: cleanDesc,
+                skills: tags,
+                postedAt,
+                category: item.category,
+                recruitmentEmail: emails[0] ?? null,
+                recruitmentPhone: phones[0] ?? null,
+              },
+            });
+            log(`Queued unresolved "${cleanTitle}" (${cleanCompany}) with full metadata for retry.`, 'warn');
+            await persistHireDoorCheckpoint();
+            continue;
+          }
+
+          if (destinationKind === 'linkedin' || /linkedin\.com\/jobs\/view\/\d+/i.test(finalApplyUrl)) {
+            state.linkedinFallbackCount++;
+          } else {
+            state.officialUrlsCount++;
+          }
 
           const raw: RawJobCandidate = {
             sourceId: SOURCE_ID,
-            externalId: extractExternalId(item.url),
+            externalId: extId,
             jobDetailsUrl: item.url,
             companyName: cleanCompany,
             companyLogoUrl: verifiedLogo,
             title: cleanTitle,
-            location: sanitizeText(detail.location) || null,
+            location: cleanLocation,
             country: inferCountry(detail.location),
             remote: isRemoteFromMode(detail.workMode, detail.location),
             employmentType: detail.jobType || 'Full-time',
             experienceLevel: sanitizeText(detail.experience || detail.eligibleBatch) || null,
             salaryText: sanitizeText(detail.salary) || null,
-            descriptionText: buildDescription(detail, item.category),
-            applyUrl: officialApplyUrl,
+            descriptionText: cleanDesc,
+            applyUrl: finalApplyUrl,
             skills: tags,
-            postedAt: parseRelativePostedAt(detail.postedTime),
+            postedAt,
           };
 
           const validated = validateAndNormalizeJobWithReason(raw);
           if (!validated.job) {
             state.skippedNoApplyCount++;
             log(`Skipped "${cleanTitle}" (${cleanCompany}) — validation failed: ${validated.reason}`, 'warn');
+            await persistHireDoorCheckpoint();
             continue;
           }
 
           batch.push(validated.job);
+          batchQueueKeys.push(queueKey);
           if (batch.length >= batchSize) {
             await flushBatchSerialized(false);
           }
@@ -1476,7 +1741,11 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
             const dead = workerPages[workerIdx];
             if (dead) await dead.close().catch(() => { });
             workerPages[workerIdx] = null;
+            await closeBrowserSession();
+            context = await ensureContext();
+            await ensureAuthenticatedSession(context, cfg);
           }
+          await persistHireDoorCheckpoint();
         }
       }
     };
@@ -1490,7 +1759,7 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
     state.currentStep = stopRequested ? 'Stopped (can resume)' : 'Completed';
     state.message = stopRequested
       ? `Stopped. Saved ${state.savedCount} new jobs (${remainingQueue.length} remaining).`
-      : `Completed. Saved ${state.savedCount} new, ${state.updatedCount} updated, ${state.duplicateCount} duplicates, ${state.skippedNoApplyCount} skipped.`;
+      : `Completed. Saved ${state.savedCount} new, ${state.updatedCount} updated, ${state.duplicateCount} duplicates, ${state.queuedUnresolvedCount} queued, ${state.skippedNoApplyCount} skipped.`;
     log(`=== HIREDOOR SCAN ${state.status.toUpperCase()}: ${state.message} ===`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1507,6 +1776,8 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
     }
     state.isActive = false;
     updateMetrics();
+    await persistHireDoorCheckpoint();
+    await flushPersistedSourceLogs(SOURCE_ID);
     await recordScanRunFinish(scanRunId);
     if (!stopRequested) {
       await closeBrowserSession();
@@ -1567,27 +1838,54 @@ export async function waitForHireDoorScan(): Promise<HireDoorScanState> {
 }
 
 export async function getHireDoorStatus(): Promise<HireDoorStatusResponse> {
+  if (!activePromise) {
+    await hydrateHireDoorCheckpoint();
+  }
   const cfg = getHireDoorConfig();
   const credentialsConfigured = Boolean(cfg.email && cfg.password);
   let publishedJobs = 0;
   let nextDailyRunAt: string | null = null;
+  if (shouldWriteToFirestoreIngestion()) {
+    try {
+      const docs = await runFirestoreQuery<{ id?: string }>(
+        {
+          from: [{ collectionId: 'jobs' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                { fieldFilter: { field: { fieldPath: 'source_id' }, op: 'EQUAL', value: { stringValue: SOURCE_ID } } },
+                { fieldFilter: { field: { fieldPath: 'status' }, op: 'EQUAL', value: { stringValue: 'published' } } },
+              ],
+            },
+          },
+          select: { fields: [{ fieldPath: 'status' }] },
+          limit: 500,
+        },
+        500,
+      );
+      publishedJobs = docs.length;
+    } catch {
+      publishedJobs = 0;
+    }
+  }
   const admin = getSupabaseAdminClient();
   if (admin) {
-    const [countRes, cronRes] = await Promise.all([
-      admin
+    const cronRes = await admin
+      .from('cron_schedules')
+      .select('enabled, next_run_at')
+      .eq('id', 'hiredoor_incremental')
+      .maybeSingle();
+    if (cronRes.data?.enabled && cronRes.data?.next_run_at) {
+      nextDailyRunAt = String(cronRes.data.next_run_at);
+    }
+    if (!shouldWriteToFirestoreIngestion()) {
+      const countRes = await admin
         .from('jobs')
         .select('id', { count: 'exact', head: true })
         .eq('source_id', SOURCE_ID)
-        .eq('status', 'published'),
-      admin
-        .from('cron_schedules')
-        .select('enabled, next_run_at')
-        .eq('id', 'hiredoor_incremental')
-        .maybeSingle(),
-    ]);
-    publishedJobs = countRes.count ?? 0;
-    if (cronRes.data?.enabled && cronRes.data?.next_run_at) {
-      nextDailyRunAt = String(cronRes.data.next_run_at);
+        .eq('status', 'published');
+      publishedJobs = countRes.count ?? 0;
     }
   }
   updateMetrics();

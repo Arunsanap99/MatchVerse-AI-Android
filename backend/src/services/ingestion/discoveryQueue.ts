@@ -1,4 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  deleteFirestoreDoc,
+  isFirestoreConfigured,
+  runFirestoreQuery,
+  setFirestoreDoc,
+} from '../../lib/firestore.js';
 
 export interface DiscoveryQueueEntry {
   key: string;
@@ -11,6 +17,7 @@ export interface DiscoveryQueueEntry {
   lastError?: string | null;
   status: 'pending' | 'resolved' | 'negative_cached' | 'exhausted';
   resolvedValue?: string | null;
+  payload?: Record<string, unknown> | null;
   updatedAt: string;
 }
 
@@ -105,12 +112,22 @@ export class PersistentDiscoveryQueue {
   enqueue(
     key: string,
     kind: DiscoveryQueueEntry['kind'],
-    opts?: { sourceId?: string; companyName?: string; maxAttempts?: number; nowMs?: number },
+    opts?: {
+      sourceId?: string;
+      companyName?: string;
+      maxAttempts?: number;
+      nowMs?: number;
+      payload?: Record<string, unknown> | null;
+    },
   ): DiscoveryQueueEntry {
     const existing = this.state.queue[key];
     if (existing && (existing.status === 'resolved' || existing.status === 'pending')) {
       if (opts?.sourceId && !existing.sourceId) {
         existing.sourceId = opts.sourceId;
+        this.dirty = true;
+      }
+      if (opts?.payload && Object.keys(opts.payload).length > 0) {
+        existing.payload = { ...(existing.payload ?? {}), ...opts.payload };
         this.dirty = true;
       }
       return existing;
@@ -127,11 +144,97 @@ export class PersistentDiscoveryQueue {
       lastError: null,
       status: 'pending',
       resolvedValue: null,
+      payload: opts?.payload ?? existing?.payload ?? null,
       updatedAt: nowIso,
     };
     this.state.queue[key] = entry;
     this.dirty = true;
     return entry;
+  }
+
+  async enqueueDurable(
+    key: string,
+    kind: DiscoveryQueueEntry['kind'],
+    opts?: {
+      sourceId?: string;
+      companyName?: string;
+      maxAttempts?: number;
+      nowMs?: number;
+      payload?: Record<string, unknown> | null;
+    },
+  ): Promise<DiscoveryQueueEntry> {
+    const entry = this.enqueue(key, kind, opts);
+    if (isFirestoreConfigured()) {
+      const docId = toFirestoreQueueDocId(key);
+      await setFirestoreDoc('discovery_queue', docId, {
+        ...entry,
+        kind: entry.kind,
+        source_id: entry.sourceId ?? null,
+        updated_at: entry.updatedAt,
+      }).catch(() => {});
+    }
+    return entry;
+  }
+
+  async acknowledgeDurable(key: string, resolvedValue?: string | null): Promise<void> {
+    if (resolvedValue) {
+      this.markResolved(key, resolvedValue);
+    } else {
+      delete this.state.queue[key];
+      this.dirty = true;
+    }
+    if (isFirestoreConfigured()) {
+      const docId = toFirestoreQueueDocId(key);
+      await deleteFirestoreDoc('discovery_queue', docId).catch(() => {});
+    }
+  }
+
+  async loadDurableDueItems(sourceId?: string, limit = 50): Promise<DiscoveryQueueEntry[]> {
+    if (!isFirestoreConfigured()) return this.dueItems(limit);
+    try {
+      const docs = await runFirestoreQuery<DiscoveryQueueEntry & { source_id?: string }>(
+        {
+          from: [{ collectionId: 'discovery_queue' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: 'status' },
+              op: 'EQUAL',
+              value: { stringValue: 'pending' },
+            },
+          },
+          limit: Math.min(200, Math.max(limit * 2, 50)),
+        },
+        200,
+      );
+      const nowMs = Date.now();
+      const out: DiscoveryQueueEntry[] = [];
+      for (const d of docs) {
+        const data = d.data;
+        if (!data?.key || !data?.kind) continue;
+        if (sourceId && data.sourceId !== sourceId && data.source_id !== sourceId) continue;
+        if (data.nextRetryAt && Date.parse(data.nextRetryAt) > nowMs) continue;
+        const entry: DiscoveryQueueEntry = {
+          key: data.key,
+          kind: data.kind,
+          sourceId: data.sourceId ?? data.source_id ?? undefined,
+          companyName: data.companyName,
+          attempts: typeof data.attempts === 'number' ? data.attempts : 0,
+          maxAttempts: typeof data.maxAttempts === 'number' ? data.maxAttempts : 4,
+          nextRetryAt: data.nextRetryAt ?? new Date(nowMs).toISOString(),
+          lastError: data.lastError ?? null,
+          status: 'pending',
+          resolvedValue: data.resolvedValue ?? null,
+          payload: data.payload ?? null,
+          updatedAt: data.updatedAt ?? new Date(nowMs).toISOString(),
+        };
+        this.state.queue[entry.key] = entry;
+        out.push(entry);
+        if (out.length >= limit) break;
+      }
+      return out;
+    } catch {
+      return this.dueItems(limit);
+    }
   }
 
   markResolved(key: string, value: string, nowMs = Date.now()): void {
@@ -214,6 +317,10 @@ export class PersistentDiscoveryQueue {
     writeFileSync(this.filePath, JSON.stringify(this.state, null, 2));
     this.dirty = false;
   }
+}
+
+export function toFirestoreQueueDocId(key: string): string {
+  return `dq_${key.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 120)}`;
 }
 
 export const sharedDiscoveryQueue = new PersistentDiscoveryQueue(
