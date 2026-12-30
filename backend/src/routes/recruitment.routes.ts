@@ -392,7 +392,7 @@ function mergeHybridJobItems(
       .from('jobs')
       .select(CARD_COLUMNS, { count: hasSelectiveFilter ? 'exact' : 'estimated' })
       .eq('status', 'published')
-      .eq('apply_url_kind', 'direct')
+      .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
       .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
       .order(orderCol, { ascending, nullsFirst: false })
       .order('id')
