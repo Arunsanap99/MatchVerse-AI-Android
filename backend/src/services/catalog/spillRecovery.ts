@@ -6,7 +6,11 @@ import {
   markSpillItemRetryOrDeadLetter,
   reserveDistributedFirestoreQuota,
 } from './distributedReliability.js';
-import { upsertCompaniesIncremental, upsertJobsIncremental } from './catalogProvider.js';
+import {
+  clearFirestoreCatalogCache,
+  upsertCompaniesIncremental,
+  upsertJobsIncremental,
+} from './catalogProvider.js';
 import { syncDiscoveredBoardsToFirestore, type DiscoveredBoardRecord } from './firestoreDiscoverySync.js';
 import {
   computeContentHash,
@@ -236,6 +240,9 @@ export async function drainSpillQueueOnce(options?: {
       }
     }
 
+    if (replayed > 0) {
+      clearFirestoreCatalogCache();
+    }
     await flushFirestoreQuotaToLedger('ingestion');
     return { claimed: claimed.length, replayed, quotaBlocked, failed, skipped: false };
   } finally {

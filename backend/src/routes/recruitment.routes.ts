@@ -10,6 +10,7 @@ import { loadFxRates } from '../services/fxRates.js';
 import { translateToEnglishCached } from '../services/translation.js';
 import {
   clearFirestoreCatalogCache,
+  getCatalogCacheVersion,
   getFirestoreCatalogStats,
   getFirestoreCompanyById,
   getFirestoreJobById,
@@ -109,11 +110,24 @@ const jobsListInflight = new Map<string, Promise<Record<string, unknown>>>();
 
 const UUID_SCHEMA = z.string().uuid();
 
+let lastSeenCatalogVersion = getCatalogCacheVersion();
+
+function syncCacheWithCatalogVersion(): void {
+  const current = getCatalogCacheVersion();
+  if (current !== lastSeenCatalogVersion) {
+    lastSeenCatalogVersion = current;
+    overviewCache = null;
+    jobsListCache.clear();
+    suggestionsCache.clear();
+  }
+}
+
 export function clearPublicJobsCache(): void {
   overviewCache = null;
   jobsListCache.clear();
   suggestionsCache.clear();
   clearFirestoreCatalogCache();
+  lastSeenCatalogVersion = getCatalogCacheVersion();
 }
 
 function hasExpiredItem(payload: Record<string, unknown>, nowMs: number): boolean {
@@ -175,6 +189,7 @@ recruitmentRouter.get('/overview', async (_req, res) => {
     res.json({ totalJobs: 0, totalCompanies: 0, totalSources: 0, lastScanAt: null, configured: false });
     return;
   }
+  syncCacheWithCatalogVersion();
   if (overviewCache && overviewCache.expiresAt > Date.now()) {
     res.setHeader('X-Cache', 'HIT');
     res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
@@ -364,6 +379,7 @@ function mergeHybridJobItems(
   const cacheKey = canCache
     ? JSON.stringify({ q, location, company, source, workMode, experience, employmentType, category, driveType, skill, postedWithinDays, hasSalary, salaryMin: Number.isFinite(salaryMin) ? salaryMin : null, salaryMax: Number.isFinite(salaryMax) ? salaryMax : null, sort, market, remote, page, limit })
     : '';
+  syncCacheWithCatalogVersion();
   if (canCache) {
     const hit = jobsListCache.get(cacheKey);
     const nowMs = Date.now();
@@ -513,7 +529,10 @@ function mergeHybridJobItems(
         sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
       if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
       if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
-      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit, Boolean(q && market !== 'all' && !location));
+      const indiaFirst =
+        market === 'india' ||
+        Boolean(!location && !source && !company && !companyId && market !== 'all');
+      const merged = mergeHybridJobItems(fbItems, sbItems, sort, limit, indiaFirst);
       const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
       const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
       const total = Math.max(fbTotal, sbTotal, merged.length);

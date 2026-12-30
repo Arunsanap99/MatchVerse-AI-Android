@@ -76,7 +76,14 @@ const listInflight = new Map<string, Promise<{ items: FirestoreJobRecord[]; tota
 const suggestCache = new Map<string, CacheEntry<string[]>>();
 const companyDocCache = new Map<string, CacheEntry<FirestoreCompanyRecord | null>>();
 
+let catalogCacheVersion = 0;
+
+export function getCatalogCacheVersion(): number {
+  return catalogCacheVersion;
+}
+
 export function clearFirestoreCatalogCache(): void {
+  catalogCacheVersion++;
   statsCache = null;
   jobDocCache.clear();
   listCache.clear();

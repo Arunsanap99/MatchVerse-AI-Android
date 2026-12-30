@@ -57,6 +57,7 @@ import {
 } from '../catalog/firestoreIngestion.js';
 import { flushFirestoreQuotaToLedger } from '../catalog/spillRecovery.js';
 import {
+  clearFirestoreCatalogCache,
   expireDueFirestoreJobs,
   listEnabledFirestoreAtsBoards,
   listFirestoreJobSources,
@@ -1065,6 +1066,9 @@ export async function scanOnceFirestoreOnly(
 
     if (!options?.skipMetadataWrites && !errors.length && !quotaBlocked && deduped.length && fetched.scanComplete !== false) {
       jobsExpired = await expireDueFirestoreJobs().catch(() => 0);
+    }
+    if (jobsInserted > 0 || jobsUpdated > 0 || jobsExpired > 0) {
+      clearFirestoreCatalogCache();
     }
     if (errors.length > 0 || quotaBlocked) status = 'failed';
   } catch (err) {
