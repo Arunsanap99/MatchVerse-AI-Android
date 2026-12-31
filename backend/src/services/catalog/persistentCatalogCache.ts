@@ -178,7 +178,8 @@ export async function hydratePersistentCatalogCacheFromSupabase(force = false): 
       for (const j of [...payload.recentJobs, ...recentJobs]) {
         const id = typeof j?.id === 'string' ? j.id.trim() : '';
         if (!id || isCardExpired(j, nowMs)) continue;
-        merged.set(id, j);
+        const existing = merged.get(id);
+        merged.set(id, existing ? mergeCachedJobRecords(existing, j) : j);
       }
       recentJobs = Array.from(merged.values())
         .sort((a, b) => (Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0) - (Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0))
@@ -199,59 +200,187 @@ export async function hydratePersistentCatalogCacheFromSupabase(force = false): 
   }
 }
 
+import { getApplicationUrlPriority } from './feedRanking.js';
+
+/**
+ * Merges two cached representations of the same job ID without losing verified logos,
+ * higher-priority application URLs, richer descriptions/skills, or immutable discovery timestamps.
+ */
+export function mergeCachedJobRecords(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+): Record<string, unknown> {
+  const prioA = getApplicationUrlPriority(a);
+  const prioB = getApplicationUrlPriority(b);
+  const bestUrlSource = prioB < prioA ? b : a;
+
+  const logoA = (typeof a.companyLogoUrl === 'string' && a.companyLogoUrl.trim()) ||
+    ((a.company as Record<string, unknown> | undefined)?.logo_url as string | undefined) || '';
+  const logoB = (typeof b.companyLogoUrl === 'string' && b.companyLogoUrl.trim()) ||
+    ((b.company as Record<string, unknown> | undefined)?.logo_url as string | undefined) || '';
+  const bestLogo = logoB || logoA || null;
+
+  const descA = typeof a.descriptionText === 'string' ? a.descriptionText : '';
+  const descB = typeof b.descriptionText === 'string' ? b.descriptionText : '';
+  const bestDesc = descB.length > descA.length ? descB : descA || null;
+
+  const skillsA = Array.isArray(a.skills) ? a.skills : [];
+  const skillsB = Array.isArray(b.skills) ? b.skills : [];
+  const bestSkills = skillsB.length > skillsA.length ? skillsB : skillsA;
+
+  const da = Date.parse(String(a.firstDiscoveredAt ?? ''));
+  const db = Date.parse(String(b.firstDiscoveredAt ?? ''));
+  const earliestDiscovered =
+    !Number.isNaN(da) && !Number.isNaN(db)
+      ? da <= db
+        ? a.firstDiscoveredAt
+        : b.firstDiscoveredAt
+      : a.firstDiscoveredAt ?? b.firstDiscoveredAt ?? null;
+
+  const website = (b.companyWebsiteUrl || a.companyWebsiteUrl || null) as string | null;
+  const careers = (b.companyCareersUrl || a.companyCareersUrl || null) as string | null;
+
+  return {
+    ...a,
+    ...b,
+    applyUrl: bestUrlSource.applyUrl ?? b.applyUrl ?? a.applyUrl,
+    applyUrlKind: bestUrlSource.applyUrlKind ?? b.applyUrlKind ?? a.applyUrlKind ?? 'direct',
+    applyLabel: bestUrlSource.applyLabel ?? b.applyLabel ?? a.applyLabel ?? null,
+    jobDetailsUrl: bestUrlSource.jobDetailsUrl ?? b.jobDetailsUrl ?? a.jobDetailsUrl ?? null,
+    companyLogoUrl: bestLogo,
+    companyWebsiteUrl: website,
+    companyCareersUrl: careers,
+    company: bestLogo || website || careers
+      ? {
+          ...((a.company as Record<string, unknown> | undefined) ?? {}),
+          ...((b.company as Record<string, unknown> | undefined) ?? {}),
+          ...(bestLogo ? { logo_url: bestLogo } : {}),
+          ...(website ? { website } : {}),
+          ...(careers ? { careers_url: careers } : {}),
+        }
+      : b.company ?? a.company ?? null,
+    descriptionText: bestDesc,
+    skills: bestSkills,
+    firstDiscoveredAt: earliestDiscovered,
+  };
+}
+
 /**
  * Persists the compact durable hybrid catalog cache (recent Firebase jobs + last-known-good
- * list snapshots) to Supabase so it survives Render Free Tier ephemeral restarts.
+ * list snapshots) to Supabase using atomic read-merge + optimistic concurrency control
+ * (`updated_at` CAS retry loop) so stale Render instances NEVER overwrite newer jobs,
+ * verified application URLs, or company logos.
  */
 export async function flushPersistentCatalogCacheToSupabase(): Promise<boolean> {
   if (supabaseFlushInflight || !supabaseTableAvailable) return false;
   const admin = getSupabaseAdminClient();
   if (!admin) return false;
-  // Never let a freshly booted container overwrite durable snapshots/jobs before hydrating them.
   if (!supabaseHydrated) {
     await hydratePersistentCatalogCacheFromSupabase();
   }
   supabaseFlushInflight = true;
   try {
-    const nowMs = Date.now();
-    const freshRecent = recentJobs
-      .filter((j) => !isCardExpired(j, nowMs))
-      .slice(0, PERSISTENT_RECENT_JOBS_MAX)
-      .map(compactCardForStorage);
-    const freshSnapshots: Record<string, PersistentSnapshotEntry> = {};
-    for (const [k, v] of Object.entries(snapshots)) {
-      if (v && nowMs - v.savedAt <= PERSISTENT_SNAPSHOT_MAX_AGE_MS) {
-        freshSnapshots[k] = {
-          key: k,
-          savedAt: v.savedAt,
-          payload: {
-            ...v.payload,
-            items: Array.isArray(v.payload.items)
-              ? (v.payload.items as Array<Record<string, unknown>>).map(compactCardForStorage)
-              : [],
-          },
-        };
+    const MAX_RETRIES = 3;
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      const nowMs = Date.now();
+      const { data: remoteRow, error: readErr } = await admin
+        .from(SUPABASE_CACHE_TABLE)
+        .select('payload, updated_at')
+        .eq('cache_key', SUPABASE_CACHE_KEY)
+        .maybeSingle();
+
+      if (readErr) {
+        if (readErr.code === '42P01' || readErr.code === 'PGRST205') {
+          supabaseTableAvailable = false;
+        }
+        return false;
       }
-    }
-    const body: PersistentCacheDiskShape = {
-      version: 1,
-      updatedAt: new Date(nowMs).toISOString(),
-      recentJobs: freshRecent,
-      snapshots: freshSnapshots,
-    };
-    const { error } = await admin
-      .from(SUPABASE_CACHE_TABLE)
-      .upsert(
-        { cache_key: SUPABASE_CACHE_KEY, payload: body, updated_at: body.updatedAt },
-        { onConflict: 'cache_key' },
-      );
-    if (error) {
-      if (error.code === '42P01' || error.code === 'PGRST205') {
-        supabaseTableAvailable = false;
+
+      const remotePayload = (remoteRow?.payload ?? {}) as Partial<PersistentCacheDiskShape>;
+      const remoteUpdatedAt = typeof remoteRow?.updated_at === 'string' ? remoteRow.updated_at : null;
+
+      // Merge remote + local recentJobs preserving best URLs, logos, descriptions, skills & immutable timestamps
+      const mergedMap = new Map<string, Record<string, unknown>>();
+      for (const j of [...(Array.isArray(remotePayload.recentJobs) ? remotePayload.recentJobs : []), ...recentJobs]) {
+        const id = typeof j?.id === 'string' ? j.id.trim() : '';
+        if (!id || isCardExpired(j, nowMs)) continue;
+        const existing = mergedMap.get(id);
+        mergedMap.set(id, existing ? mergeCachedJobRecords(existing, j) : j);
       }
-      return false;
+
+      const mergedRecent = Array.from(mergedMap.values())
+        .sort((a, b) => (Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0) - (Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0))
+        .slice(0, PERSISTENT_RECENT_JOBS_MAX)
+        .map(compactCardForStorage);
+
+      // Merge snapshots keeping whichever entry is newer (never wipe fresh remote snapshots)
+      const mergedSnapshots: Record<string, PersistentSnapshotEntry> = {};
+      const allSnapSources = [
+        remotePayload.snapshots && typeof remotePayload.snapshots === 'object' ? remotePayload.snapshots : {},
+        snapshots,
+      ];
+      for (const src of allSnapSources) {
+        for (const [k, v] of Object.entries(src)) {
+          if (!v || typeof v !== 'object' || nowMs - Number(v.savedAt ?? 0) > PERSISTENT_SNAPSHOT_MAX_AGE_MS) continue;
+          if (!mergedSnapshots[k] || mergedSnapshots[k].savedAt < v.savedAt) {
+            mergedSnapshots[k] = {
+              key: k,
+              savedAt: v.savedAt,
+              payload: {
+                ...v.payload,
+                items: Array.isArray(v.payload.items)
+                  ? (v.payload.items as Array<Record<string, unknown>>).map(compactCardForStorage)
+                  : [],
+              },
+            };
+          }
+        }
+      }
+
+      const nextUpdatedAt = new Date(Math.max(nowMs, remoteUpdatedAt ? Date.parse(remoteUpdatedAt) + 1 : 0)).toISOString();
+      const body: PersistentCacheDiskShape = {
+        version: 1,
+        updatedAt: nextUpdatedAt,
+        recentJobs: mergedRecent,
+        snapshots: mergedSnapshots,
+      };
+
+      if (!remoteRow) {
+        const { error: insErr } = await admin
+          .from(SUPABASE_CACHE_TABLE)
+          .insert({ cache_key: SUPABASE_CACHE_KEY, payload: body, updated_at: nextUpdatedAt });
+        if (!insErr) {
+          recentJobs = mergedRecent;
+          snapshots = mergedSnapshots;
+          return true;
+        }
+        continue; // raced with another insert -> retry merge
+      }
+
+      // Optimistic Concurrency Control (CAS on exact `updated_at`)
+      const { data: updatedRows, error: upErr } = await admin
+        .from(SUPABASE_CACHE_TABLE)
+        .update({ payload: body, updated_at: nextUpdatedAt })
+        .eq('cache_key', SUPABASE_CACHE_KEY)
+        .eq('updated_at', remoteUpdatedAt!)
+        .select('cache_key');
+
+      if (upErr) {
+        if (upErr.code === '42P01' || upErr.code === 'PGRST205') {
+          supabaseTableAvailable = false;
+        }
+        return false;
+      }
+
+      if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+        // Keep in-memory state synchronized with the merged authoritative cache
+        recentJobs = mergedRecent;
+        snapshots = mergedSnapshots;
+        return true;
+      }
+      // 0 rows matched -> concurrent writer updated first; loop and re-merge cleanly
     }
-    return true;
+    return false;
   } catch {
     return false;
   } finally {
