@@ -2,10 +2,12 @@ import { firestoreQuota, getPacificDayKey, isFirestoreConfigured } from '../../l
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import {
   claimSpillBatchSupabase,
+  getEffectiveSubsystemWriteCap,
   markSpillItemDone,
   markSpillItemRetryOrDeadLetter,
   reserveDistributedFirestoreQuota,
 } from './distributedReliability.js';
+import { isJobWithinFreshnessWindow } from './jobFreshness.js';
 import {
   clearFirestoreCatalogCache,
   upsertCompaniesIncremental,
@@ -181,8 +183,26 @@ export async function drainSpillQueueOnce(options?: {
         continue;
       }
 
+      // Skip expired or >30-day stale queued jobs BEFORE reserving any Firestore write quota.
+      if (row.kind === 'job') {
+        const candidate = row.payload as Record<string, unknown>;
+        const expRaw = typeof candidate.expires_at === 'string' ? candidate.expires_at : null;
+        const postedRaw = typeof candidate.posted_at === 'string' ? candidate.posted_at : null;
+        const discRaw =
+          typeof candidate.first_discovered_at === 'string'
+            ? candidate.first_discovered_at
+            : typeof candidate.created_at === 'string'
+              ? candidate.created_at
+              : null;
+        if (!isDeadlineOpen(expRaw) || !isJobWithinFreshnessWindow(postedRaw, discRaw)) {
+          await markSpillItemDone(row.id);
+          replayed++;
+          continue;
+        }
+      }
+
       const sub = row.kind === 'source' ? 'discovery' : 'ingestion';
-      const cap = row.kind === 'source' ? 1800 : 3600;
+      const cap = getEffectiveSubsystemWriteCap(sub);
       const quota = await reserveDistributedFirestoreQuota('write', sub, 1, { subsystemWriteCap: cap });
       if (!quota.allowed) {
         quotaBlocked = true;
