@@ -491,6 +491,13 @@ function mergeHybridJobItems(
           nextCursor: to + 1 < total ? String(page + 1) : null,
         };
       }
+      const rpcMissing =
+        rpcRes.error?.code === '42883' ||
+        rpcRes.error?.code === 'PGRST202' ||
+        /could not find the function/i.test(rpcRes.error?.message ?? '');
+      if (rpcRes.error && !rpcMissing) {
+        throw new Error('JOBS_RPC_FAILED');
+      }
     }
 
     const { data, count, error } = await query;
