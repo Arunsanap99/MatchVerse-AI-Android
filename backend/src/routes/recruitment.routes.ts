@@ -40,7 +40,11 @@ import {
   MAX_JOB_AGE_DAYS,
   resolveFreshnessTimestamp,
 } from '../services/catalog/jobFreshness.js';
-import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
+import {
+  extractRecruitmentEmails,
+  extractRecruitmentPhones,
+  resolveApplicationChannel,
+} from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
 export function buildJobsListCacheKey(params: { sort: string; market: string; page: number; limit: number }): string {
@@ -235,6 +239,18 @@ function mapJobCard(row: Record<string, unknown>) {
     addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
     deadline: row.expires_at ?? null,
     description: typeof row.description_text === 'string' ? row.description_text : undefined,
+    recruitmentEmail:
+      (channel.url && channel.url.toLowerCase().startsWith('mailto:')
+        ? channel.url.slice(7).split('?')[0].trim()
+        : null) ||
+      (typeof row.description_text === 'string' ? extractRecruitmentEmails(row.description_text)[0] ?? null : null) ||
+      undefined,
+    recruitmentPhone:
+      (channel.url && channel.url.toLowerCase().startsWith('tel:')
+        ? channel.url.slice(4).trim()
+        : null) ||
+      (typeof row.description_text === 'string' ? extractRecruitmentPhones(row.description_text)[0] ?? null : null) ||
+      undefined,
   };
 }
 

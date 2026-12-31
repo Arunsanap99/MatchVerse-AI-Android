@@ -30,6 +30,8 @@ export interface LiveJob {
   freshnessBucket?: 'today' | '24h' | '7d' | '30d' | 'stale';
   addedLabel?: string | null;
   expiresAt: string | null;
+  recruitmentEmail?: string | null;
+  recruitmentPhone?: string | null;
 }
 
 export interface LiveCompany {
@@ -99,6 +101,8 @@ function mapApiJob(r: Record<string, unknown>): LiveJob {
     freshness_bucket: r.freshnessBucket,
     added_label: r.addedLabel,
     expires_at: r.deadline ?? r.expiresAt,
+    recruitment_email: r.recruitmentEmail,
+    recruitment_phone: r.recruitmentPhone,
   });
 }
 
@@ -206,6 +210,18 @@ function mapJob(r: Record<string, unknown>): LiveJob {
         : undefined,
     addedLabel: typeof r.added_label === 'string' ? r.added_label : null,
     expiresAt: typeof r.expires_at === 'string' ? r.expires_at : null,
+    recruitmentEmail:
+      typeof r.recruitment_email === 'string' && r.recruitment_email.includes('@')
+        ? r.recruitment_email.trim()
+        : resolved.url && resolved.url.toLowerCase().startsWith('mailto:')
+          ? resolved.url.slice(7).split('?')[0].trim()
+          : null,
+    recruitmentPhone:
+      typeof r.recruitment_phone === 'string' && r.recruitment_phone.trim()
+        ? r.recruitment_phone.trim()
+        : resolved.url && resolved.url.toLowerCase().startsWith('tel:')
+          ? resolved.url.slice(4).trim()
+          : null,
   };
 }
 

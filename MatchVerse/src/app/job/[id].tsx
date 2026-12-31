@@ -10,7 +10,7 @@ import { eligible,scoreJobMatch } from '@/lib/matchingEngine';
 
 import { jobActivity, saveJobForUser, unsaveJobForUser, upsertApplication } from '@/lib/candidateData';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Bookmark, CheckCircle2, Share2 } from 'lucide-react-native';
+import { Bookmark, CheckCircle2, Copy, Mail, Phone, Share2 } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -379,6 +379,61 @@ export default function JobDetailScreen() {
                 <Pressable onPress={() => setTab('AI Insights')}>
                   <Text style={ui.link}>View AI Match Insights</Text>
                 </Pressable>
+              </View>
+            )}
+            {(job.recruitmentEmail || job.recruitmentPhone) && (
+              <View style={[ui.box, { gap: 10 }]}>
+                <Text style={styles.sectionTitle}>Recruitment Contact</Text>
+                {!!job.recruitmentEmail && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={[styles.body, { flex: 1 }]} numberOfLines={1}>{job.recruitmentEmail}</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Email HR"
+                        onPress={() => void Linking.openURL(`mailto:${job.recruitmentEmail}`).catch(() => Alert.alert('Unable to open mail app.'))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: COLORS.blue, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 }}
+                      >
+                        <Mail size={13} color="#FFFFFF" />
+                        <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '600' }}>Email HR</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy email"
+                        onPress={() => void Share.share({ message: job.recruitmentEmail! }).catch(() => {})}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7 }}
+                      >
+                        <Copy size={13} color={COLORS.navy} />
+                        <Text style={{ color: COLORS.navy, fontSize: 12, fontWeight: '600' }}>Copy</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
+                {!!job.recruitmentPhone && (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <Text style={[styles.body, { flex: 1 }]} numberOfLines={1}>{job.recruitmentPhone}</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Call HR"
+                        onPress={() => void Linking.openURL(`tel:${job.recruitmentPhone}`).catch(() => Alert.alert('Unable to open dialer.'))}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#0D9488', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 }}
+                      >
+                        <Phone size={13} color="#FFFFFF" />
+                        <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '600' }}>Call HR</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy phone"
+                        onPress={() => void Share.share({ message: job.recruitmentPhone! }).catch(() => {})}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7 }}
+                      >
+                        <Copy size={13} color={COLORS.navy} />
+                        <Text style={{ color: COLORS.navy, fontSize: 12, fontWeight: '600' }}>Copy</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                )}
               </View>
             )}
             <CompanyOverviewSection
