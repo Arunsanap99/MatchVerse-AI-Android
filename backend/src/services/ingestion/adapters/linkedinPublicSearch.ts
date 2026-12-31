@@ -131,7 +131,19 @@ export function getLinkedInPublicDiscoveryStatus() {
   };
 }
 
+const BAD_LI_COMPANY_RE =
+  /(\b(?:division|maharashtra|karnataka|telangana|tamil nadu|gujarat|kerala|india|delhi|pune|bengaluru|hyderabad|chennai|mumbai|noida|gurugram|trabaho|linkedin|sde\s*\d|golang|python developer|software engineer|full\s*stack)\b|\|)/i;
+
+function isValidLinkedInCompany(name: string): boolean {
+  const clean = name.trim();
+  if (clean.length < 2 || clean.length > 90) return false;
+  if (BAD_LI_COMPANY_RE.test(clean)) return false;
+  return /[a-zA-Z]/.test(clean);
+}
+
 function parseLinkedInResultTitle(rawTitle: string): { title: string; companyName: string; location: string | null } | null {
+  // Reject non-English localized LinkedIn index titles (e.g. "Mga Trabaho sa LinkedIn", "di ... Pvt Ltd")
+  if (/\b(?:mga trabaho sa|lowongan kerja|emplois?|stellenangebote)\b/i.test(rawTitle)) return null;
   // Typical indexed LinkedIn titles:
   // 1. "Company hiring Role Title in Location | LinkedIn"
   // 2. "Role Title at Company - Location | LinkedIn"
@@ -141,8 +153,10 @@ function parseLinkedInResultTitle(rawTitle: string): { title: string; companyNam
 
   const hiringMatch = cleaned.match(/^(.+?)\s+hiring\s+(.+?)\s+in\s+(.+)$/i);
   if (hiringMatch) {
+    const companyName = hiringMatch[1].trim();
+    if (!isValidLinkedInCompany(companyName)) return null;
     return {
-      companyName: hiringMatch[1].trim(),
+      companyName,
       title: hiringMatch[2].trim(),
       location: hiringMatch[3].trim(),
     };
@@ -153,7 +167,7 @@ function parseLinkedInResultTitle(rawTitle: string): { title: string; companyNam
     const title = atMatch[1].trim();
     const companyName = atMatch[2].replace(/\s*\((?:trusted by|hiring|we are)[^)]*\)/gi, '').trim();
     const location = atMatch[3]?.trim() || null;
-    if (title && companyName) return { title, companyName, location };
+    if (title && isValidLinkedInCompany(companyName)) return { title, companyName, location };
   }
 
   const dashParts = cleaned.split(/\s+[—–-]\s+/);
@@ -161,13 +175,15 @@ function parseLinkedInResultTitle(rawTitle: string): { title: string; companyNam
     const last = dashParts[dashParts.length - 1].trim();
     const title = dashParts.slice(0, dashParts.length - 1).join(' - ').trim();
     if (dashParts.length >= 3) {
+      const companyName = dashParts[1].trim();
+      if (!isValidLinkedInCompany(companyName)) return null;
       return {
         title: dashParts[0].trim(),
-        companyName: dashParts[1].trim(),
+        companyName,
         location: dashParts.slice(2).join(', ').trim(),
       };
     }
-    if (title && last) return { title, companyName: last, location: null };
+    if (title && isValidLinkedInCompany(last)) return { title, companyName: last, location: null };
   }
 
   return null;
