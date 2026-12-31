@@ -392,7 +392,11 @@ const JobListCard = memo(function JobListCard({
         {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
       </View>
       <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
-      {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
+      {!!j.skills.length && (
+        <Text style={cardStyles.meta} numberOfLines={2} ellipsizeMode="tail">
+          Skills: {j.skills.slice(0, 6).join(', ')}
+        </Text>
+      )}
       <View style={cardStyles.footerRow}>
         <Text style={cardStyles.time} numberOfLines={1}>{addedText}</Text>
         <View style={cardStyles.actions}>

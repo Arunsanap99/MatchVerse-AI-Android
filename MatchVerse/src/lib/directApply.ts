@@ -194,7 +194,10 @@ function classifyUrl(url: string): 'direct' | 'listing' | 'unavailable' {
       host.endsWith('.zohorecruit.in') ||
       host.endsWith('.zohorecruit.com') ||
       host === 'docs.google.com' ||
-      host === 'forms.gle'
+      host === 'forms.gle' ||
+      host === 'tally.so' ||
+      host === 'typeform.com' ||
+      host.endsWith('.typeform.com')
     ) {
       return 'direct';
     }

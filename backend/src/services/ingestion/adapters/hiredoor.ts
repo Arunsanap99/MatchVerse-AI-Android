@@ -1165,9 +1165,15 @@ async function extractJobDetail(
       for (const n of headings) {
         const key = (n.textContent || '').trim().toLowerCase();
         if (!key || key.length > 32) continue;
+        const nextEl = n.nextElementSibling;
         const val =
-          (n.nextElementSibling?.textContent?.trim() || '') ||
-          (n.parentElement?.textContent?.replace(n.textContent || '', '').trim() || '');
+          key === 'required skills' && nextEl
+            ? Array.from(nextEl.querySelectorAll('li, span, a, button'))
+                .map((c) => (c.textContent || '').trim())
+                .filter((t) => t.length >= 2 && t.length <= 45)
+                .join('\n') || (nextEl.textContent?.trim() || '')
+            : (nextEl?.textContent?.trim() || '') ||
+              (n.parentElement?.textContent?.replace(n.textContent || '', '').trim() || '');
         if (!val) continue;
         if (!description && key === 'about the role') description = val;
         else if (!respRaw && key === 'responsibilities') respRaw = val;

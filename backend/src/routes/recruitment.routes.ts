@@ -42,6 +42,7 @@ import {
   MAX_JOB_AGE_DAYS,
   resolveFreshnessTimestamp,
 } from '../services/catalog/jobFreshness.js';
+import { normalizeSkillsList } from '../services/catalog/skillsFormatter.js';
 import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
@@ -294,7 +295,7 @@ function mapJobCard(row: Record<string, unknown>) {
     companyCareersUrl: urls.companyCareersUrl ?? undefined,
     source: row.source_id ?? undefined,
     sources,
-    skills: Array.isArray(row.skills) ? row.skills : [],
+    skills: normalizeSkillsList(row.skills),
     postedAt: postedAt ?? undefined,
     firstDiscoveredAt: firstDiscoveredAt ?? undefined,
     postedDateSource: freshnessMeta.source,
@@ -864,6 +865,7 @@ function mergeHybridJobItems(
           const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
           return {
             ...card,
+            skills: normalizeSkillsList(card.skills),
             postedDateSource: resolved.source,
             freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
             addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
@@ -1036,6 +1038,7 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
         const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
         return {
           ...card,
+          skills: normalizeSkillsList(card.skills),
           postedDateSource: resolved.source,
           freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
           addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
@@ -1209,7 +1212,14 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
     res.setHeader('X-Catalog-Provider', 'hybrid');
     res.setHeader('X-Cache', 'PERSISTENT_DETAIL');
     res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
-    res.json(cached);
+    res.json({
+      ...cached,
+      skills: normalizeSkillsList(cached.skills),
+      addedLabel: formatAddedLabel(
+        typeof cached.firstDiscoveredAt === 'string' ? cached.firstDiscoveredAt : null,
+        typeof cached.postedAt === 'string' ? cached.postedAt : null,
+      ),
+    });
     return;
   }
   if (upstreamTransientFailure) {

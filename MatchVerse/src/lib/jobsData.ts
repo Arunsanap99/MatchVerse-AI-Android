@@ -751,7 +751,6 @@ const BLOCKED_APPLY_HOSTS = new Set([
   '127.0.0.1',
   'example.com',
   'www.example.com',
-  'forms.gle',
 ]);
 
 const AGGREGATOR_APPLY_HOST_RE =
@@ -773,7 +772,6 @@ export function verifiedJobUrl(j: Pick<LiveJob, 'companyName' | 'sourceId' | 'ap
     if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
     const host = u.hostname.toLowerCase();
     if (!host.includes('.') || BLOCKED_APPLY_HOSTS.has(host)) return false;
-    if (host === 'docs.google.com' && u.pathname.startsWith('/forms')) return false;
     if (AGGREGATOR_APPLY_HOST_RE.test(host) && !isExactLinkedInVacancy(u)) return false;
     const hasPathOrJid = u.pathname.length > 1 || /^\?gh_jid=\d+/.test(u.search);
     return hasPathOrJid;
