@@ -681,6 +681,7 @@ function mergeHybridJobItems(
     }
 
     const canUseFastRpc =
+      page === 1 &&
       !q && !location && !company && !source && !companyId &&
       workMode !== 'hybrid' && !employmentType && !driveType && !skill &&
       !hasSalary && !Number.isFinite(salaryMin) && !Number.isFinite(salaryMax) &&
