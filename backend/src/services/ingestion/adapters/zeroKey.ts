@@ -113,9 +113,17 @@ export async function fetchHimalayas(): Promise<RawJobCandidate[]> {
   const collected: RawJobCandidate[] = [];
   const seen = new Set<string>();
   for (let offset = 0; offset < 400; offset += 20) {
-    const data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
-      `https://himalayas.app/jobs/api?limit=20&offset=${offset}`
-    );
+    let data: { jobs?: Array<Record<string, unknown>> };
+    try {
+      data = await fetchJson<{ jobs?: Array<Record<string, unknown>> }>(
+        `https://himalayas.app/jobs/api?limit=20&offset=${offset}`,
+        12_000,
+      );
+    } catch (err) {
+      // Preserve already-fetched valid pages instead of discarding hundreds of jobs on a late-page timeout.
+      if (collected.length > 0) break;
+      throw err;
+    }
     const batch = data.jobs ?? [];
     if (!batch.length) break;
     for (const j of batch) {

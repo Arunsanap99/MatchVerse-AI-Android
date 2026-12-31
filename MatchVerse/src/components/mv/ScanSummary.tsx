@@ -73,15 +73,22 @@ export function ScanSummary({ sources, revision }: { sources: boolean; revision?
             {scan.completed} / {scan.total} completed{inProgress && scan.current_source ? '  /  Scanning '+scan.current_source : ''}
           </Text>
           {(scan.recentScanSummary || scan.durableSpillQueue || scan.quotaBlocked) && (
-            <Text style={[s.note, scan.quotaBlocked ? { color: '#92400e', fontWeight: '700' } : undefined]}>
-              {scan.recentScanSummary
-                ? `24h: ${Number(scan.recentScanSummary.jobsInserted ?? 0)} saved · ${Number(scan.recentScanSummary.jobsQueuedPending ?? 0)} queued · ${Number(scan.recentScanSummary.jobsFetched ?? 0)} fetched`
-                : ''}
-              {scan.durableSpillQueue
-                ? `${scan.recentScanSummary ? ' · ' : ''}Spill: ${Number(scan.durableSpillQueue.pending ?? 0)} pending`
-                : ''}
-              {scan.quotaBlocked ? ' · Quota blocked' : ''}
-            </Text>
+            <>
+              <Text style={[s.note, scan.quotaBlocked ? { color: '#92400e', fontWeight: '700' } : undefined]}>
+                {scan.recentScanSummary
+                  ? `24h: ${Number(scan.recentScanSummary.jobsInserted ?? 0)} inserted · ${Number(scan.recentScanSummary.jobsUpdated ?? 0)} updated · ${Number(scan.recentScanSummary.jobsDuplicates ?? 0)} dup`
+                  : ''}
+                {scan.durableSpillQueue
+                  ? `${scan.recentScanSummary ? ' · ' : ''}Spill: ${Number(scan.durableSpillQueue.pending ?? 0)} pending`
+                  : ''}
+                {scan.quotaBlocked ? ' · Quota blocked' : ''}
+              </Text>
+              {scan.recentScanSummary && (
+                <Text style={s.note}>
+                  {`Unresolved: ${Number(scan.recentScanSummary.jobsUnresolved ?? scan.recentScanSummary.jobsQueuedPending ?? 0)} · Expired: ${Number(scan.recentScanSummary.jobsExpired ?? 0)} · Failed: ${Number(scan.recentScanSummary.failedRuns ?? 0)} · Fetched: ${Number(scan.recentScanSummary.jobsFetched ?? 0)}`}
+                </Text>
+              )}
+            </>
           )}
           {!!scan.failed?.length&&<Pressable disabled={!sources} accessibilityRole={sources?'button':'text'}
             accessibilityLabel="View failed sources" style={s.failed}

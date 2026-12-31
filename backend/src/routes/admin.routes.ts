@@ -671,20 +671,23 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         admin
           ? admin
               .from('scan_runs')
-              .select('status, jobs_fetched, jobs_inserted, jobs_updated, meta')
+              .select('status, jobs_fetched, jobs_inserted, jobs_updated, jobs_expired, error_count, meta')
               .gte('started_at', since24h)
               .limit(500)
           : Promise.resolve({ data: null, error: null }),
       ]);
       const spillQueue = readExternalSpillQueue();
-      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
+      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; jobs_expired?: number; error_count?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
       const recentScanSummary = {
         windowHours: 24,
         runsCount: runRows.length,
-        failedRuns: runRows.filter((r) => r.status === 'failed').length,
+        failedRuns: runRows.filter((r) => r.status === 'failed' || Number(r.error_count ?? 0) > 0).length,
         jobsFetched: runRows.reduce((s, r) => s + Number(r.jobs_fetched ?? 0), 0),
         jobsInserted: runRows.reduce((s, r) => s + Number(r.jobs_inserted ?? 0), 0),
         jobsUpdated: runRows.reduce((s, r) => s + Number(r.jobs_updated ?? 0), 0),
+        jobsDuplicates: runRows.reduce((s, r) => s + Number(r.meta?.duplicates ?? 0), 0),
+        jobsUnresolved: runRows.reduce((s, r) => s + Number(r.meta?.queuedUnresolved ?? r.meta?.skippedNoApply ?? r.meta?.jobsQueuedPending ?? 0), 0),
+        jobsExpired: runRows.reduce((s, r) => s + Number(r.jobs_expired ?? 0), 0),
         jobsQueuedPending: runRows.reduce((s, r) => s + Number(r.meta?.jobsQueuedPending ?? 0), 0),
       };
       res.json({
@@ -1002,19 +1005,22 @@ export function createAdminRouter(verifier?: TokenVerifier) {
         admin
           ? admin
               .from('scan_runs')
-              .select('status, jobs_fetched, jobs_inserted, jobs_updated, meta')
+              .select('status, jobs_fetched, jobs_inserted, jobs_updated, jobs_expired, error_count, meta')
               .gte('started_at', since24h)
               .limit(500)
           : Promise.resolve({ data: null, error: null }),
       ]);
-      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
+      const runRows = (recentRuns as { data?: Array<{ status?: string; jobs_fetched?: number; jobs_inserted?: number; jobs_updated?: number; jobs_expired?: number; error_count?: number; meta?: Record<string, unknown> | null }> | null })?.data ?? [];
       const recentScanSummary = {
         windowHours: 24,
         runsCount: runRows.length,
-        failedRuns: runRows.filter((r) => r.status === 'failed').length,
+        failedRuns: runRows.filter((r) => r.status === 'failed' || Number(r.error_count ?? 0) > 0).length,
         jobsFetched: runRows.reduce((s, r) => s + Number(r.jobs_fetched ?? 0), 0),
         jobsInserted: runRows.reduce((s, r) => s + Number(r.jobs_inserted ?? 0), 0),
         jobsUpdated: runRows.reduce((s, r) => s + Number(r.jobs_updated ?? 0), 0),
+        jobsDuplicates: runRows.reduce((s, r) => s + Number(r.meta?.duplicates ?? 0), 0),
+        jobsUnresolved: runRows.reduce((s, r) => s + Number(r.meta?.queuedUnresolved ?? r.meta?.skippedNoApply ?? r.meta?.jobsQueuedPending ?? 0), 0),
+        jobsExpired: runRows.reduce((s, r) => s + Number(r.jobs_expired ?? 0), 0),
         jobsQueuedPending: runRows.reduce((s, r) => s + Number(r.meta?.jobsQueuedPending ?? 0), 0),
       };
       const quotaSnap = firestoreQuota.snapshot();
