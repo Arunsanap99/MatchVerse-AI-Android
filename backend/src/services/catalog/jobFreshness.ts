@@ -95,22 +95,15 @@ export function formatAddedLabel(
   const prefix = isFallback ? 'Posted' : 'Added';
   const diffMs = Math.max(0, nowMs - ms);
   const mins = Math.floor(diffMs / 60_000);
-  if (mins < 5) return `${prefix} just now`;
+  if (mins < 1) return `${prefix} just now`;
   if (mins < 60) return `${prefix} ${mins} min ago`;
   const hrs = Math.floor(diffMs / 3_600_000);
   if (hrs === 1) return `${prefix} 1 hour ago`;
-  if (hrs < 12) return `${prefix} ${hrs} hours ago`;
+  if (hrs < 24) return `${prefix} ${hrs} hours ago`;
 
-  const dNow = new Date(nowMs);
   const dJob = new Date(ms);
-  const sameDay =
-    dNow.getUTCFullYear() === dJob.getUTCFullYear() &&
-    dNow.getUTCMonth() === dJob.getUTCMonth() &&
-    dNow.getUTCDate() === dJob.getUTCDate();
-  if (sameDay) return `${prefix} Today`;
-
   const days = Math.floor(diffMs / DAY_MS);
-  if (days <= 1) return `${prefix} yesterday`;
+  if (days <= 1) return `${prefix} 1 day ago`;
   if (days < 30) return `${prefix} ${days} days ago`;
   return `${prefix} ${dJob.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
 }

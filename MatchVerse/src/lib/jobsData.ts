@@ -230,7 +230,7 @@ export function formatRelativeDate(iso: string | null): string {
   const diffMs = Date.now() - Date.parse(iso);
   if (Number.isNaN(diffMs) || diffMs < 0) return '';
   const mins = Math.floor(diffMs / 60_000);
-  if (mins < 5) return 'Just now';
+  if (mins < 1) return 'Just now';
   const hrs = Math.floor(diffMs / 3_600_000);
   if (hrs < 1) return `${mins} min ago`;
   if (hrs === 1) return '1 hour ago';
@@ -251,22 +251,14 @@ export function formatAddedLabel(job: Pick<LiveJob, 'addedLabel' | 'firstDiscove
   const prefix = job.firstDiscoveredAt ? 'Added' : 'Posted';
   const diffMs = Math.max(0, Date.now() - ms);
   const mins = Math.floor(diffMs / 60_000);
-  if (mins < 5) return `${prefix} just now`;
+  if (mins < 1) return `${prefix} just now`;
   if (mins < 60) return `${prefix} ${mins} min ago`;
   const hrs = Math.floor(diffMs / 3_600_000);
   if (hrs === 1) return `${prefix} 1 hour ago`;
-  if (hrs < 12) return `${prefix} ${hrs} hours ago`;
-  const now = new Date();
+  if (hrs < 24) return `${prefix} ${hrs} hours ago`;
   const d = new Date(ms);
-  if (
-    now.getFullYear() === d.getFullYear() &&
-    now.getMonth() === d.getMonth() &&
-    now.getDate() === d.getDate()
-  ) {
-    return `${prefix} Today`;
-  }
   const days = Math.floor(diffMs / 86_400_000);
-  if (days <= 1) return `${prefix} yesterday`;
+  if (days <= 1) return `${prefix} 1 day ago`;
   if (days < 30) return `${prefix} ${days} days ago`;
   return `${prefix} ${d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}`;
 }

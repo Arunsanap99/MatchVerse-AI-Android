@@ -857,6 +857,18 @@ function mergeHybridJobItems(
         if (fbItems.length > 0) recordRecentlySavedFirebaseJobs(fbItems);
         // Always include recently saved persistent Firebase-only jobs so they are NEVER
         // silently excluded when Firestore reads >= 80%, quota is exhausted, or Render restarts.
+        const hydrateCardFreshness = (card: Record<string, unknown>): Record<string, unknown> => {
+          const postedAt = typeof card.postedAt === 'string' ? card.postedAt : null;
+          const firstDiscoveredAt =
+            typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
+          const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+          return {
+            ...card,
+            postedDateSource: resolved.source,
+            freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
+            addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
+          };
+        };
         const persistentFbItems = getPersistentRecentFirebaseJobs({
           q,
           location,
@@ -868,7 +880,7 @@ function mergeHybridJobItems(
           category,
           market,
           remote,
-        });
+        }).map(hydrateCardFreshness);
         const sbItems =
           sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
         const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
@@ -1016,7 +1028,20 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
     const nowIso = new Date().toISOString();
     const cutoffIso = new Date(Date.now() - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
 
-    const fbItems = getPersistentRecentFirebaseJobs({ market: market === 'all' ? '' : market });
+    const fbItems = getPersistentRecentFirebaseJobs({ market: market === 'all' ? '' : market }).map(
+      (card) => {
+        const postedAt = typeof card.postedAt === 'string' ? card.postedAt : null;
+        const firstDiscoveredAt =
+          typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
+        const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+        return {
+          ...card,
+          postedDateSource: resolved.source,
+          freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
+          addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
+        };
+      },
+    );
 
     let sbItems: Array<Record<string, unknown>> = [];
     let sbTotal = 0;
