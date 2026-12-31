@@ -845,6 +845,7 @@ function mergeHybridJobItems(
             res.json(staleEntry.value);
             return;
           }
+          await hydratePersistentCatalogCacheFromSupabase();
           const diskSnap = getPersistentListSnapshot(cacheKey);
           if (diskSnap) {
             res.setHeader('X-Cache', 'PERSISTENT_STALE');

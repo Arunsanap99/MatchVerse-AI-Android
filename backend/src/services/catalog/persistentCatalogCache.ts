@@ -203,6 +203,10 @@ export async function flushPersistentCatalogCacheToSupabase(): Promise<boolean> 
   if (supabaseFlushInflight || !supabaseTableAvailable) return false;
   const admin = getSupabaseAdminClient();
   if (!admin) return false;
+  // Never let a freshly booted container overwrite durable snapshots/jobs before hydrating them.
+  if (!supabaseHydrated) {
+    await hydratePersistentCatalogCacheFromSupabase();
+  }
   supabaseFlushInflight = true;
   try {
     const nowMs = Date.now();
