@@ -299,6 +299,7 @@ export async function fetchPublishedJobs(params?: {
         lm: limit,
       })
     : '';
+  let staleHit: { value: { items: LiveJob[]; total: number }; expiresAt: number } | undefined;
   if (canCache) {
     const hit = jobsCache.get(cacheKey);
     const nowMs = Date.now();
@@ -309,7 +310,9 @@ export async function fetchPublishedJobs(params?: {
     ) {
       return hit.value;
     }
-    if (hit) jobsCache.delete(cacheKey);
+    if (hit && hit.value.items.length > 0 && !hit.value.items.some((j) => j.expiresAt && Date.parse(j.expiresAt) <= nowMs)) {
+      staleHit = hit;
+    }
     const pending = jobsInflight.get(cacheKey);
     if (pending) return pending;
   }
@@ -450,7 +453,10 @@ export async function fetchPublishedJobs(params?: {
     }
 
     const { data, count, error } = await query;
-    if (error) throw new Error(error.message);
+    if (error) {
+      if (staleHit) return staleHit.value;
+      throw new Error(error.message);
+    }
     const mapped = (data ?? []).map((r) => mapJob(r as Record<string, unknown>));
     const items =
       params?.region === 'international'
