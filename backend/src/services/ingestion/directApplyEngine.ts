@@ -6,6 +6,7 @@ import {
 } from '../jobDiscovery/companyContactExtractor.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from './exactJobSearch.js';
 import { isGeminiGroundingAvailable, searchJobUrlWithGeminiGrounding } from './geminiGroundingSearch.js';
+import { isGroqAvailable, validateCandidateUrlWithGroq } from './groqJobIntel.js';
 import { resolveZeroCreditFirst } from './localAtsIndex.js';
 import { extractExactLinkedInJob } from './universalResolver.js';
 
@@ -162,17 +163,43 @@ export async function resolveDirectApplyUrl(
       requisitionId: input.requisitionId,
     });
     if (gHit.status === 'matched' && gHit.url && gHit.priority < 99) {
-      const res: DirectApplyResolutionResult = {
-        url: gHit.url,
-        priority: gHit.priority,
-        method: gHit.priority === 4 ? 'linkedin_exact_job' : 'gemini_grounding',
-        publishable: true,
-        cached: false,
-        provider: 'gemini_grounding',
-        reason: gHit.reason,
-      };
-      setCached(key, res);
-      return res;
+      // Cross-verify Gemini grounding candidate with Groq when available (never accept mismatches)
+      if (isGroqAvailable()) {
+        const gVal = await validateCandidateUrlWithGroq({
+          targetCompany: input.companyName,
+          targetTitle: input.title,
+          targetLocation: input.location,
+          candidateUrl: gHit.url,
+          candidateTitle: gHit.title ?? input.title,
+        });
+        if (gVal.confidence >= 60 && !gVal.match) {
+          // Rejected by Groq semantic employer/role/seniority check — fall through cleanly
+        } else {
+          const res: DirectApplyResolutionResult = {
+            url: gHit.url,
+            priority: gHit.priority,
+            method: gHit.priority === 4 ? 'linkedin_exact_job' : 'gemini_grounding',
+            publishable: true,
+            cached: false,
+            provider: 'gemini_grounding+groq',
+            reason: gHit.reason,
+          };
+          setCached(key, res);
+          return res;
+        }
+      } else {
+        const res: DirectApplyResolutionResult = {
+          url: gHit.url,
+          priority: gHit.priority,
+          method: gHit.priority === 4 ? 'linkedin_exact_job' : 'gemini_grounding',
+          publishable: true,
+          cached: false,
+          provider: 'gemini_grounding',
+          reason: gHit.reason,
+        };
+        setCached(key, res);
+        return res;
+      }
     }
   }
 

@@ -79,6 +79,7 @@ import { extractDirectApplyLinkFromHtml } from '../jobDiscovery/directApplyExtra
 import { resolveJobCompanyLogoFallback } from './companyLogos.js';
 import { normalizeJobApplicationUrls } from './directApply.js';
 import { resolveUniversalDestination } from './universalResolver.js';
+import { resolveDirectApplyUrl } from './directApplyEngine.js';
 import { classifyVacancyFromSignals } from './activeVacancyVerifier.js';
 
 export interface ScanSummary {
@@ -743,20 +744,41 @@ export async function persistJobs(
       if (extractedFromDesc && verifiedDirect) {
         console.log(`[jobDiscovery.directApplyExtractor] ${job.companyName} - ${job.title} -> ${resolvedDest.selectedUrl}`);
       }
+      const isAtsFeed =
+        ATS_TYPES.has(job.sourceId as SupportedAtsType) ||
+        EXPANDED_NEW_ATS_IDS.has(job.sourceId as ExpandedNewAtsType);
       const contactEmails = !verifiedDirect ? extractRecruitmentEmails(job.descriptionText) : [];
       const contactPhones = !verifiedDirect && !contactEmails.length ? extractRecruitmentPhones(job.descriptionText) : [];
+      let upgradedUrl = verifiedDirect ? resolvedDest.selectedUrl : null;
+      let upgradedLiUrl = resolvedDest.destinationType === 'linkedin_exact_job' ? resolvedDest.selectedUrl : null;
+      // Automatically invoke unified 6-tier engine (local ATS index -> Gemini grounding -> Exa/Tavily -> LinkedIn -> forms/HR, Groq-validated)
+      // when a non-ATS job lacks a verified direct URL.
+      if (!upgradedUrl && !isAtsFeed && !contactEmails.length && !contactPhones.length) {
+        const autoRes = await resolveDirectApplyUrl({
+          companyName: job.companyName,
+          title: job.title,
+          location: job.location,
+          skills: job.skills,
+          experienceLevel: job.experienceLevel,
+          sourceId: job.sourceId,
+          originalApplyUrl: job.applyUrl,
+          careersUrl: job.companyCareersUrl,
+          descriptionText: job.descriptionText,
+        }).catch(() => null);
+        if (autoRes?.publishable && autoRes.url) {
+          if (autoRes.priority === 4) upgradedLiUrl = autoRes.url;
+          else upgradedUrl = autoRes.url;
+        }
+      }
       const appChannel = resolveApplicationChannel({
-        officialOrAtsUrl: verifiedDirect ? resolvedDest.selectedUrl : null,
-        linkedinJobUrl: resolvedDest.destinationType === 'linkedin_exact_job' ? resolvedDest.selectedUrl : null,
+        officialOrAtsUrl: upgradedUrl,
+        linkedinJobUrl: upgradedLiUrl,
         recruitmentEmail: contactEmails[0] ?? null,
         recruitmentPhone: contactPhones[0] ?? null,
       });
       if (!appChannel.shouldPublish) {
         console.log(`[resolveApplicationChannel] draft_retry: ${job.companyName} - ${job.title}`);
       }
-      const isAtsFeed =
-        ATS_TYPES.has(job.sourceId as SupportedAtsType) ||
-        EXPANDED_NEW_ATS_IDS.has(job.sourceId as ExpandedNewAtsType);
       const vacancyEvidence = classifyVacancyFromSignals({
         sourceId: job.sourceId,
         applyUrl: appChannel.url ?? normUrls.applyUrl,

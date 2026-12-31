@@ -34,6 +34,9 @@ healthRouter.get('/', (_req, res) => {
     firestoreQuota: firestoreQuota.snapshot(),
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
+    groqConfigured: Boolean(process.env.GROQ_API_KEY?.trim()) && process.env.ENABLE_GROQ !== 'false',
+    groqModel: (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) && process.env.ENABLE_GEMINI !== 'false',
     releaseAuthConfigured: isReleaseTokenConfigured(),
     supabaseHost,
     pubKeyFormatOk:
