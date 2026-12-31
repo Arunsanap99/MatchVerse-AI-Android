@@ -1044,39 +1044,49 @@ export async function scanOnceFirestoreOnly(
     }
 
     if (!options?.skipMetadataWrites && rejects.length > 0) {
-      let queuedFromRejects = 0;
-      for (const rej of rejects.slice(0, 50)) {
-        await setFirestoreDoc('ingestion_unresolved', `${sourceId}_${rej.key}`, {
-          source_id: sourceId,
-          evidence_key: rej.key,
-          reason: rej.reason,
-          candidate: rej.candidate,
-          last_seen_at: new Date().toISOString(),
-        }).catch(() => {});
-        // Route eligible URL-unresolved jobs into the durable discovery_queue so the
-        // background exponential-backoff worker retries them automatically across all sources.
-        const isRetryableUrlMiss =
+      const BATCH_SIZE = 10;
+      const retryableRejects = rejects.filter(
+        (rej) =>
           /url|apply|link|redirect|unresolved|aggregator|listing/i.test(rej.reason) &&
-          !/expired|spam|invalid_title|missing_company|missing_title/i.test(rej.reason);
-        if (
-          isRetryableUrlMiss &&
-          queuedFromRejects < 15 &&
-          rej.candidate.companyName?.trim() &&
-          rej.candidate.title?.trim()
-        ) {
-          queuedFromRejects++;
-          await sharedDiscoveryQueue.enqueueDurable(
-            `${sourceId}:${rej.key.slice(0, 24)}`,
-            'application_url',
-            {
+          !/expired|spam|invalid_title|missing_company|missing_title/i.test(rej.reason) &&
+          Boolean(rej.candidate.companyName?.trim() && rej.candidate.title?.trim()),
+      );
+      // Persist audit records in safe batches without dropping entries past 50.
+      for (let i = 0; i < rejects.length; i += BATCH_SIZE) {
+        if (firestoreQuota.isRemoteExhausted() || firestoreQuota.snapshot().throttled) break;
+        const slice = rejects.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          slice.map((rej) =>
+            setFirestoreDoc('ingestion_unresolved', `${sourceId}_${rej.key}`, {
+              source_id: sourceId,
+              evidence_key: rej.key,
+              reason: rej.reason,
+              candidate: rej.candidate,
+              last_seen_at: new Date().toISOString(),
+            }).catch(() => {}),
+          ),
+        );
+      }
+      // Enqueue EVERY eligible URL-unresolved job into the durable retry queue using
+      // quota-safe resumable batching (no 15/scan cap). If Firestore quota throttles,
+      // remaining items stay queued in-memory/local file via enqueue() so zero jobs are lost.
+      for (let i = 0; i < retryableRejects.length; i += BATCH_SIZE) {
+        const quotaPaused = firestoreQuota.isRemoteExhausted() || firestoreQuota.snapshot().throttled;
+        const slice = retryableRejects.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          slice.map((rej) => {
+            const companyName = String(rej.candidate.companyName ?? '').trim();
+            const title = String(rej.candidate.title ?? '').trim();
+            const qKey = `${sourceId}:${rej.key.slice(0, 24)}`;
+            const qOpts = {
               sourceId,
-              companyName: rej.candidate.companyName.trim(),
+              companyName,
               payload: {
                 externalId: rej.candidate.externalId ?? null,
                 jobDetailsUrl: rej.candidate.jobDetailsUrl ?? rej.candidate.applyUrl ?? null,
-                companyName: rej.candidate.companyName.trim(),
+                companyName,
                 companyLogoUrl: rej.candidate.companyLogoUrl ?? null,
-                title: rej.candidate.title.trim(),
+                title,
                 location: rej.candidate.location ?? null,
                 country: rej.candidate.country ?? null,
                 remote: Boolean(rej.candidate.remote),
@@ -1088,9 +1098,14 @@ export async function scanOnceFirestoreOnly(
                 postedAt: rej.candidate.postedAt ?? null,
                 lastError: rej.reason,
               },
-            },
-          ).catch(() => {});
-        }
+            };
+            if (quotaPaused) {
+              sharedDiscoveryQueue.enqueue(qKey, 'application_url', qOpts);
+              return Promise.resolve();
+            }
+            return sharedDiscoveryQueue.enqueueDurable(qKey, 'application_url', qOpts).catch(() => {});
+          }),
+        );
       }
     }
 
