@@ -50,7 +50,15 @@ export async function deviceMatches(
 ) {
   const candidate = await deviceCandidate(uid);
   if (!candidate) return { items: [], total: 0, needsResume: true };
-  const baseKey = JSON.stringify([uid, candidate.resumeId, candidate.remoteOnly, candidate.experienceYears]);
+  const baseKey = JSON.stringify([
+    uid,
+    candidate.resumeId,
+    candidate.remoteOnly,
+    candidate.experienceYears,
+    candidate.preferredLocations,
+    candidate.targetRoles,
+    candidate.skills.slice(0, 25),
+  ]);
   const fullKey = JSON.stringify([baseKey, q || '', filter || null]);
   if (scoredCache && scoredCache.key === fullKey && scoredCache.until > Date.now()) {
     return {
@@ -61,6 +69,7 @@ export async function deviceMatches(
   }
   if (!cached || cached.key !== baseKey || cached.until < Date.now()) {
     const nowIso = new Date().toISOString();
+    const freshnessCutoffIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
     const buildPage = (start: number, end: number) => {
       let query = getSupabaseClient()
         .from('jobs')
@@ -68,7 +77,8 @@ export async function deviceMatches(
           'id,title,minYears:min_years,companyId:company_id,companyName:company_name,company:companies(logo_url,website,careers_url),location,country,remote,skills,sourceId:source_id,sources,postedAt:posted_at,salaryText:salary_text,applyUrl:apply_url,expiresAt:expires_at,employmentType:employment_type,experienceLevel:experience_level',
         )
         .eq('status', 'published')
-        .or('expires_at.is.null,expires_at.gt.' + nowIso);
+        .or('expires_at.is.null,expires_at.gt.' + nowIso)
+        .gte('posted_at', freshnessCutoffIso);
       if (candidate.remoteOnly) query = query.eq('remote', true);
       return query
         .order('posted_at', { ascending: false, nullsFirst: false })
@@ -89,9 +99,15 @@ export async function deviceMatches(
   const terms = semantic(q || '')
     .split(' ')
     .filter(Boolean);
+  const MIN_MEANINGFUL_MATCH_SCORE = 60;
+  const SENIOR_TITLE_RE = /\b(senior|sr\.?|staff|principal|lead|architect|director|vp|vice president|head of|manager|engineering manager)\b/i;
+  const isFresherCandidate = candidate.experienceYears <= 1;
   const items = cached.items
     .filter((j) => {
       if (j.expiresAt && Date.parse(j.expiresAt) <= Date.now()) return false;
+      if (isFresherCandidate && (SENIOR_TITLE_RE.test(j.title || '') || (j.minYears ?? 0) >= 3)) {
+        return false;
+      }
       if (
         !eligible(
           candidate.experienceYears,
@@ -144,7 +160,10 @@ export async function deviceMatches(
         match.reasons.push('Related field: ' + context.common.join(', '));
       return { job, match, relevance: candidate.semanticTie ? Math.round(100 * context.score) : 0 };
     })
-    .filter((x) => !filter || x.match.score >= filter.score)
+    .filter((x) => {
+      const floor = filter && filter.score > 0 ? filter.score : q ? 0 : MIN_MEANINGFUL_MATCH_SCORE;
+      return x.match.score >= floor;
+    })
     .sort(
       (a, b) =>
         b.match.score - a.match.score ||
