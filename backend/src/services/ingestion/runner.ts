@@ -1044,6 +1044,7 @@ export async function scanOnceFirestoreOnly(
     }
 
     if (!options?.skipMetadataWrites && rejects.length > 0) {
+      let queuedFromRejects = 0;
       for (const rej of rejects.slice(0, 50)) {
         await setFirestoreDoc('ingestion_unresolved', `${sourceId}_${rej.key}`, {
           source_id: sourceId,
@@ -1052,6 +1053,44 @@ export async function scanOnceFirestoreOnly(
           candidate: rej.candidate,
           last_seen_at: new Date().toISOString(),
         }).catch(() => {});
+        // Route eligible URL-unresolved jobs into the durable discovery_queue so the
+        // background exponential-backoff worker retries them automatically across all sources.
+        const isRetryableUrlMiss =
+          /url|apply|link|redirect|unresolved|aggregator|listing/i.test(rej.reason) &&
+          !/expired|spam|invalid_title|missing_company|missing_title/i.test(rej.reason);
+        if (
+          isRetryableUrlMiss &&
+          queuedFromRejects < 15 &&
+          rej.candidate.companyName?.trim() &&
+          rej.candidate.title?.trim()
+        ) {
+          queuedFromRejects++;
+          await sharedDiscoveryQueue.enqueueDurable(
+            `${sourceId}:${rej.key.slice(0, 24)}`,
+            'application_url',
+            {
+              sourceId,
+              companyName: rej.candidate.companyName.trim(),
+              payload: {
+                externalId: rej.candidate.externalId ?? null,
+                jobDetailsUrl: rej.candidate.jobDetailsUrl ?? rej.candidate.applyUrl ?? null,
+                companyName: rej.candidate.companyName.trim(),
+                companyLogoUrl: rej.candidate.companyLogoUrl ?? null,
+                title: rej.candidate.title.trim(),
+                location: rej.candidate.location ?? null,
+                country: rej.candidate.country ?? null,
+                remote: Boolean(rej.candidate.remote),
+                employmentType: rej.candidate.employmentType ?? null,
+                experienceLevel: rej.candidate.experienceLevel ?? null,
+                salaryText: rej.candidate.salaryText ?? null,
+                descriptionText: rej.candidate.descriptionText ?? null,
+                skills: Array.isArray(rej.candidate.skills) ? rej.candidate.skills : [],
+                postedAt: rej.candidate.postedAt ?? null,
+                lastError: rej.reason,
+              },
+            },
+          ).catch(() => {});
+        }
       }
     }
 
