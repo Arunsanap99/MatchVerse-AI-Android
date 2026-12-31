@@ -463,6 +463,36 @@ function mergeHybridJobItems(
       query = query.gte('posted_at', cutoff);
     }
 
+    const canUseFastRpc =
+      !q && !location && !company && !source && !companyId &&
+      workMode !== 'hybrid' && !employmentType && !driveType && !skill &&
+      !hasSalary && !Number.isFinite(salaryMin) && !Number.isFinite(salaryMax) &&
+      (Number.isNaN(postedWithinDays) || postedWithinDays <= 0);
+    if (canUseFastRpc) {
+      const rpcRes = await supabase.rpc('list_fresh_jobs_page', {
+        p_market: market === 'all' ? 'all' : 'india',
+        p_category: category || '',
+        p_experience: experience || '',
+        p_remote: remote ?? null,
+        p_sort: sort || 'newest',
+        p_limit: limit,
+        p_offset: from,
+        p_max_age_days: MAX_JOB_AGE_DAYS,
+      });
+      if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+        const rows = rpcRes.data as Array<Record<string, unknown>>;
+        const items = rows.map((r) => mapJobCard(r));
+        const total = rows.length > 0 ? Number(rows[0].total_count ?? rows.length) : 0;
+        return {
+          items,
+          total,
+          page,
+          limit,
+          nextCursor: to + 1 < total ? String(page + 1) : null,
+        };
+      }
+    }
+
     const { data, count, error } = await query;
     if (error) throw new Error('JOBS_QUERY_FAILED');
     let rawRows = (data ?? []) as Array<Record<string, unknown>>;
@@ -628,8 +658,12 @@ function mergeHybridJobItems(
         const total = Math.max(fbTotal, sbTotal, merged.length);
         // Never cache empty/degraded responses caused by upstream timeouts or errors.
         const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
-        // Never return a misleading HTTP 200 { items: [], total: 0 } when upstream failed/timed out!
-        if (merged.length === 0 && (sbRes.status === 'rejected' || (fbRes.status === 'rejected' && sbRes.status !== 'fulfilled'))) {
+        // Never return incomplete discovery-only counts or fake HTTP 200 { items: [], total: 0 }
+        // when the primary catalog query failed or timed out.
+        if (sbRes.status === 'rejected' && fbItems.length === 0) {
+          throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
+        }
+        if (merged.length === 0 && anyFailed) {
           throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
         }
         return {
