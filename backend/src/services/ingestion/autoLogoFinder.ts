@@ -1,4 +1,4 @@
-import { isFirestoreConfigured, runFirestoreQuery, updateFirestoreDoc } from '../../lib/firestore.js';
+import { firestoreQuota, isFirestoreConfigured, runFirestoreQuery, updateFirestoreDoc } from '../../lib/firestore.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { clearFirestoreCatalogCache } from '../catalog/catalogProvider.js';
 import type { FirestoreCompanyRecord } from '../catalog/catalogSchema.js';
@@ -8,6 +8,8 @@ import { extractEmployerDomainFromUrl } from './companyLogos.js';
 import { isValidCompanyLogoUrl } from './validator.js';
 
 export interface AutoLogoFinderState {
+  status: 'idle' | 'running' | 'completed' | 'quota_blocked' | 'pending_retry' | 'failed' | 'stopped';
+  quotaBlocked: boolean;
   running: boolean;
   cancelRequested: boolean;
   provider: 'firebase' | 'supabase' | 'none';
@@ -22,6 +24,8 @@ export interface AutoLogoFinderState {
 }
 
 const state: AutoLogoFinderState = {
+  status: 'idle',
+  quotaBlocked: false,
   running: false,
   cancelRequested: false,
   provider: 'none',
@@ -71,11 +75,25 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
   if (!useFirestore && !admin) {
     return { started: false, reason: 'storage_unavailable', status: getAutoLogoFinderStatus() };
   }
+  if (useFirestore) {
+    const qSnap = firestoreQuota.snapshot();
+    if (firestoreQuota.isRemoteExhausted() || qSnap.throttled) {
+      state.status = 'quota_blocked';
+      state.quotaBlocked = true;
+      state.running = false;
+      state.provider = 'firebase';
+      state.finishedAt = new Date().toISOString();
+      state.lastError = `Firestore daily quota exhausted (${qSnap.reads}/${qSnap.readLimit} reads). Pending retry after quota reset.`;
+      return { started: false, reason: 'quota_blocked', status: getAutoLogoFinderStatus() };
+    }
+  }
 
   const batchSize = Math.min(200, Math.max(10, options?.batchSize ?? 80));
   const maxCompanies = Math.min(5_000, Math.max(1, options?.maxCompanies ?? 120));
   const concurrency = Math.min(12, Math.max(1, options?.concurrency ?? 6));
 
+  state.status = 'running';
+  state.quotaBlocked = false;
   state.running = true;
   state.cancelRequested = false;
   state.provider = useFirestore ? 'firebase' : 'supabase';
@@ -166,7 +184,9 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
               } catch (err) {
                 state.failed++;
                 state.lastError = err instanceof Error ? err.message : String(err);
-                if (/QUOTA_EXCEEDED/i.test(state.lastError)) {
+                if (/QUOTA_EXCEEDED|RESOURCE_EXHAUSTED|\b429\b/i.test(state.lastError)) {
+                  state.quotaBlocked = true;
+                  state.status = 'quota_blocked';
                   state.cancelRequested = true;
                   break;
                 }
@@ -233,9 +253,21 @@ export function startAutoLogoFinder(options?: { batchSize?: number; maxCompanies
       }
     } catch (err) {
       state.lastError = err instanceof Error ? err.message : String(err);
+      if (/QUOTA_EXCEEDED|RESOURCE_EXHAUSTED|\b429\b/i.test(state.lastError)) {
+        state.quotaBlocked = true;
+        state.status = 'quota_blocked';
+      } else {
+        state.status = 'failed';
+      }
     } finally {
       state.running = false;
       state.finishedAt = new Date().toISOString();
+      if (state.status === 'running') {
+        if (state.quotaBlocked) state.status = 'quota_blocked';
+        else if (state.cancelRequested) state.status = 'stopped';
+        else if (state.lastError && state.updated === 0) state.status = 'failed';
+        else state.status = 'completed';
+      }
     }
   })();
 
