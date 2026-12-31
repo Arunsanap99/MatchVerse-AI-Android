@@ -7,7 +7,11 @@ import { env } from './config/env.js';
 import { startWorker, schedule, state } from './services/ingestion/control.js';
 import { startCronScheduler } from './services/ingestion/cronScheduler.js';
 import { recoverInterruptedHireDoorScan } from './services/ingestion/adapters/hiredoor.js';
-import { drainSpillQueueOnce, hydrateFirestoreQuotaFromLedger } from './services/catalog/spillRecovery.js';
+import {
+  computeAdaptiveSpillPlan,
+  drainSpillQueueOnce,
+  hydrateFirestoreQuotaFromLedger,
+} from './services/catalog/spillRecovery.js';
 import { firestoreQuota, isFirestoreConfigured } from './lib/firestore.js';
 
 const app = createApp();
@@ -19,14 +23,25 @@ app.listen(env.PORT, () => {
   if (env.hasSupabaseAdmin) {
     // Hydrate persisted daily Firestore quota across Render restarts.
     void hydrateFirestoreQuotaFromLedger().catch(() => {});
-    // Automatically drain durable spill queue after Firebase quota resets (zero calls while 429 cooldown is active).
+    // Adaptive spill-queue recovery: scales batch size & frequency to remaining quota,
+    // reserving headroom for automatic discovery (zero calls while remote 429 cooldown is active).
     if (isFirestoreConfigured()) {
-      const tickSpill = () => {
-        if (firestoreQuota.isRemoteExhausted() || firestoreQuota.snapshot().throttled) return;
-        void drainSpillQueueOnce({ limit: 50 }).catch(() => {});
+      const scheduleNextSpill = (delayMs: number) => {
+        setTimeout(async () => {
+          const snap = firestoreQuota.snapshot();
+          const plan = computeAdaptiveSpillPlan({
+            writesUsed: snap.writes,
+            writeLimit: snap.writeLimit,
+            remoteQuotaExhausted: snap.remoteQuotaExhausted,
+            throttled: snap.throttled,
+          });
+          if (plan.shouldRun && plan.batchSize > 0) {
+            await drainSpillQueueOnce({ limit: plan.batchSize }).catch(() => {});
+          }
+          scheduleNextSpill(plan.nextIntervalMs);
+        }, delayMs).unref();
       };
-      setTimeout(tickSpill, 60_000).unref();
-      setInterval(tickSpill, 10 * 60_000).unref();
+      scheduleNextSpill(60_000);
     }
   }
   if (env.hasSupabaseAdmin && process.env.EXTERNAL_WORKER !== 'true') {

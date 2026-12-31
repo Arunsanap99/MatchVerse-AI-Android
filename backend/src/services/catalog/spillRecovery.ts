@@ -149,6 +149,98 @@ let drainRunning = false;
  * Uses atomic leases (SKIP LOCKED), never burns attempts on global HTTP 429 quota exhaustion,
  * and stops immediately on the first 429 so Firestore is never hammered.
  */
+export interface AdaptiveSpillPlan {
+  shouldRun: boolean;
+  batchSize: number;
+  nextIntervalMs: number;
+  globalRemaining: number;
+  discoveryReserve: number;
+  spillBudget: number;
+  reason: string;
+}
+
+/**
+ * Dynamically adapts spill-queue batch size and drain frequency to remaining
+ * Firestore daily write quota while reserving headroom for regular automatic discovery.
+ */
+export function computeAdaptiveSpillPlan(input: {
+  writesUsed: number;
+  writeLimit?: number;
+  remoteQuotaExhausted?: boolean;
+  throttled?: boolean;
+  discoveryReserve?: number;
+}): AdaptiveSpillPlan {
+  const writeLimit = input.writeLimit ?? 19_500;
+  const discoveryReserve = input.discoveryReserve ?? 3_900;
+  const globalRemaining = Math.max(0, writeLimit - Math.max(0, input.writesUsed));
+  const spillBudget = Math.max(0, globalRemaining - discoveryReserve);
+
+  if (input.remoteQuotaExhausted) {
+    return {
+      shouldRun: false,
+      batchSize: 0,
+      nextIntervalMs: 15 * 60_000,
+      globalRemaining,
+      discoveryReserve,
+      spillBudget,
+      reason: 'remote_quota_429',
+    };
+  }
+  if (input.throttled || spillBudget <= 0) {
+    return {
+      shouldRun: false,
+      batchSize: 0,
+      nextIntervalMs: 15 * 60_000,
+      globalRemaining,
+      discoveryReserve,
+      spillBudget,
+      reason: 'reserved_for_discovery',
+    };
+  }
+  if (spillBudget >= 10_000) {
+    return {
+      shouldRun: true,
+      batchSize: 200,
+      nextIntervalMs: 2 * 60_000,
+      globalRemaining,
+      discoveryReserve,
+      spillBudget,
+      reason: 'high_headroom',
+    };
+  }
+  if (spillBudget >= 4_000) {
+    return {
+      shouldRun: true,
+      batchSize: 100,
+      nextIntervalMs: 5 * 60_000,
+      globalRemaining,
+      discoveryReserve,
+      spillBudget,
+      reason: 'medium_headroom',
+    };
+  }
+  if (spillBudget >= 1_000) {
+    return {
+      shouldRun: true,
+      batchSize: 50,
+      nextIntervalMs: 10 * 60_000,
+      globalRemaining,
+      discoveryReserve,
+      spillBudget,
+      reason: 'low_headroom',
+    };
+  }
+  return {
+    shouldRun: true,
+    batchSize: Math.min(20, spillBudget),
+    nextIntervalMs: 15 * 60_000,
+    globalRemaining,
+    discoveryReserve,
+    spillBudget,
+    reason: 'conservative_trickle',
+  };
+}
+
 export async function drainSpillQueueOnce(options?: {
   workerId?: string;
   limit?: number;
@@ -176,8 +268,35 @@ export async function drainSpillQueueOnce(options?: {
     let failed = 0;
     let quotaBlocked = false;
 
-    for (let i = 0; i < claimed.length; i++) {
-      const row = claimed[i];
+    // Prioritize freshest jobs first and deduplicate duplicate (kind, id) entries within the batch.
+    const seenBatchKeys = new Set<string>();
+    const dedupedClaimed: typeof claimed = [];
+    const sortedClaimed = [...claimed].sort((a, b) => {
+      const ts = (item: (typeof claimed)[number]) => {
+        if (item.kind !== 'job') return Number.MAX_SAFE_INTEGER; // Replay companies/boards first
+        const p = item.payload as Record<string, unknown>;
+        const raw =
+          (typeof p.posted_at === 'string' && p.posted_at) ||
+          (typeof p.first_discovered_at === 'string' && p.first_discovered_at) ||
+          (typeof p.created_at === 'string' && p.created_at) ||
+          '';
+        return Date.parse(raw) || 0;
+      };
+      return ts(b) - ts(a);
+    });
+    for (const item of sortedClaimed) {
+      const key = `${item.kind}::${item.id}`;
+      if (seenBatchKeys.has(key)) {
+        await markSpillItemDone(item.id);
+        replayed++;
+        continue;
+      }
+      seenBatchKeys.add(key);
+      dedupedClaimed.push(item);
+    }
+
+    for (let i = 0; i < dedupedClaimed.length; i++) {
+      const row = dedupedClaimed[i];
       if (quotaBlocked || Date.now() >= deadline) {
         await releaseSpillItemForQuotaReset(row.id, row.attempts, quotaBlocked ? 'firestore_quota_429' : 'drain_deadline');
         continue;
