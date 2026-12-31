@@ -25,6 +25,7 @@ const curated = [
   ['smartrecruiters','Freshworks','Freshworks'],
   ['smartrecruiters','wayfair','Wayfair'],
   ['ashby', 'bunch', 'bunch'],
+  ['bamboohr', 'cubecare', 'Cube Care'],
   ['greenhouse', 'gitlab', 'GitLab'],
   ['greenhouse', 'okta', 'Okta'],
   ['greenhouse', 'datadog', 'Datadog'],

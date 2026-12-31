@@ -517,11 +517,13 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         out.linkedinFallbackCount += 1;
       }
 
-      // Preserve an explicitly named Indian city from the title (e.g. "(Bangalore)") instead of mislabeling with the query hub
-      const explicitCityMatch = parsed.title.match(/\(([^)]*(?:bangalore|bengaluru|hyderabad|pune|mumbai|chennai|noida|gurgaon|gurugram|delhi|kolkata|ahmedabad|jaipur|kochi|indore|nashik|nagpur|surat|vadodara)[^)]*)\)/i);
-      const resolvedLocation = explicitCityMatch
-        ? `${explicitCityMatch[1].replace(/,\s*india/i, '').trim()}, India`
-        : `${cityLabel}, ${region.name}, India`;
+      // Never assign the discovery search location as the employer's actual location.
+      // Use only an explicitly stated city in the title/snippet; otherwise leave undefined.
+      const explicitCityMatch = `${parsed.title} ${row.snippet || ''}`.match(
+        /\b(bangalore|bengaluru|hyderabad|pune|mumbai|navi mumbai|thane|chennai|noida|gurgaon|gurugram|delhi|new delhi|kolkata|ahmedabad|jaipur|kochi|indore|nashik|nagpur|surat|vadodara|tiruchirappalli|gift city|bhubaneswar|visakhapatnam|coimbatore|chandigarh)\b/i,
+      );
+      const resolvedLocation = explicitCityMatch ? `${explicitCityMatch[1]}, India` : undefined;
+      const resolvedCountry = explicitCityMatch ? 'IN' : undefined;
 
       const isRemote = /\bremote\b/i.test(`${row.title} ${row.snippet || ''}`);
       out.jobs.push({
@@ -530,11 +532,11 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         title: parsed.title,
         companyName,
         location: resolvedLocation,
-        country: 'IN',
+        country: resolvedCountry,
         remote: isRemote,
         applyUrl: finalUrl,
         jobDetailsUrl: finalUrl,
-        descriptionText: row.snippet || `${parsed.title} at ${companyName} in ${cityLabel}, ${region.name}, India`,
+        descriptionText: row.snippet || `${parsed.title} at ${companyName}${resolvedLocation ? ` in ${resolvedLocation}` : ''}`,
       });
       accepted += 1;
     }

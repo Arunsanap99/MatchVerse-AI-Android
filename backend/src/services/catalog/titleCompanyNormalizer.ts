@@ -92,13 +92,19 @@ export function cleanJobTitle(rawTitle: unknown, rawCompany?: unknown): string |
   for (const comp of companyVariants) {
     if (!comp || comp.length < 3) continue;
     const escaped = comp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const prefixRe = new RegExp(`^${escaped}\\s*(?:[-–—:|]\\s*|\\s+)`, 'i');
+    // Also match dot/space-optional prefix (e.g. "R.S.Consultants" vs "R.S. Consultants")
+    const flexPattern = comp
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s*');
+    const prefixRe = new RegExp(`^(?:${escaped}|${flexPattern})\\s*(?:[-–—:|]\\s*|\\s+)`, 'i');
     const stripped = title.replace(prefixRe, '').trim();
     if (stripped && stripped.length >= 4 && isValidPublicJobTitle(stripped)) {
       title = stripped;
     }
     // Also remove trailing " - CompanyName" or " | CompanyName"
-    const suffixRe = new RegExp(`\\s*[-–—:|]\\s*${escaped}$`, 'i');
+    const suffixRe = new RegExp(`\\s*[-–—:|]\\s*(?:${escaped}|${flexPattern})$`, 'i');
     const strippedTail = title.replace(suffixRe, '').trim();
     if (strippedTail && strippedTail.length >= 4 && isValidPublicJobTitle(strippedTail)) {
       title = strippedTail;
