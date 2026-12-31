@@ -288,7 +288,10 @@ export function mergeAndRankHybridJobs(
       ),
     );
     if (bucketA !== bucketB) return bucketA - bucketB;
-    return (Date.parse(String(b.postedAt ?? b.firstDiscoveredAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? a.firstDiscoveredAt ?? '')) || 0);
+    const newestA = Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0;
+    const newestB = Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0;
+    if (newestA !== newestB) return newestB - newestA;
+    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
   });
 
   if (options?.applyPriorityMix && sort === 'newest') {

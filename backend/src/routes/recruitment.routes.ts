@@ -897,7 +897,7 @@ function mergeHybridJobItems(
           indiaFirst,
           isDefaultHomeFeed,
           isDefaultHomeFeed,
-        );
+        ).map(hydrateCardFreshness);
         const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
         const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
         const total = Math.max(fbTotal, sbTotal, merged.length);
