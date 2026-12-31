@@ -16,7 +16,7 @@ import { ui, Mark } from '@/components/mv/Guide';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
-import { fetchPublishedJobs, fetchRecentlyAddedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
+import { fetchPublishedJobs, fetchRecentlyAddedJobs, formatAddedLabel, invalidateJobsListCache, verifiedJobUrl, type LiveJob } from '@/lib/jobsData';
 import { listSavedJobs, type SavedJobItem } from '@/lib/candidateData';
 import { getSupabaseClient } from '@/lib/supabase';
 const go = (s: string) => router.push(s as never);
@@ -152,9 +152,9 @@ export default function Home() {
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
   // Dedicated Recently Added API list (latest 10 ordered by immutable first_discovered_at DESC).
   // Never slices from the Home 50 feed.
-  const recentlyAdded = recentlyAddedList.slice(0, 10);
+  const recentlyAdded = recentlyAddedList.filter((j) => verifiedJobUrl(j)).slice(0, 10);
   const recentlyAddedIds = new Set(recentlyAdded.map((j) => j.id));
-  const latestHiring = recent.filter((j) => !recentlyAddedIds.has(j.id)).slice(0, 3);
+  const latestHiring = recent.filter((j) => verifiedJobUrl(j) && !recentlyAddedIds.has(j.id)).slice(0, 3);
   const row = (j: LiveJob) => {
     const matchScore = cardMatch(j);
     const target = resolveApplyTarget(j);

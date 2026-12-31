@@ -226,6 +226,58 @@ export function applyDiscoveryPriorityMix(
   return picked.slice(0, limit);
 }
 
+const KNOWN_ATS_HOST_RE =
+  /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|myworkdayjobs\.com|rippling\.com|oraclecloud\.com|keka\.com|darwinbox\.(?:in|com)|zohorecruit\.(?:in|com)|turbohire\.co|gupy\.io|bamboohr\.com|breezy\.hr|recruitee\.com|applytojob\.com|pinpointhq\.com|personio\.(?:de|com)|teamtailor\.com|homerun\.co|softgarden\.de|jobscore\.com|join\.com)$/i;
+
+const AGGREGATOR_BLOCK_RE =
+  /(^|\.)(devsunite\.com|hiredoor\.in|jobgether\.com|arbeitnow\.|himalayas\.app|jobicy\.com|remotive\.com|remoteok\.com|weworkremotely\.com|workingnomads\.com|jobspresso\.co|nodesk\.co|cryptojobslist\.com|indeed\.com|naukri\.com|internshala\.com|unstop\.com|wellfound\.com|glassdoor\.com|glassdoor\.co\.in|foundit\.in)$/i;
+
+const EXACT_LINKEDIN_RE = /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i;
+
+/**
+ * Deterministic application URL priority across all MatchVerse public feeds:
+ *   1 = Official employer direct URL
+ *   2 = Official ATS URL
+ *   4 = Exact canonical LinkedIn /jobs/view/<id> URL
+ *   5 = Verified employer recruitment form (Google Forms / forms.gle / Tally / Typeform)
+ *   6 = Verified public HR recruitment email/phone (mailto: / tel:)
+ *  99 = Missing, unavailable, or aggregator URL (must NEVER appear in public feeds)
+ */
+export function getApplicationUrlPriority(item: Record<string, unknown>): number {
+  const kind = String(item.applyUrlKind ?? item.apply_url_kind ?? '').toLowerCase();
+  if (kind === 'unavailable') return 99;
+  const raw = String(item.applyUrl ?? item.apply_url ?? '').trim();
+  if (!raw) return 99;
+  if (/^(mailto:|tel:)/i.test(raw)) return 6;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return 99;
+    if (u.username || u.password || u.port) return 99;
+    const host = u.hostname.toLowerCase();
+    if (!host.includes('.') || host === 'localhost' || host === 'example.com' || host === 'www.example.com') {
+      return 99;
+    }
+    if ((host === 'linkedin.com' || host.endsWith('.linkedin.com')) && EXACT_LINKEDIN_RE.test(u.pathname)) {
+      return 4;
+    }
+    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) return 99;
+    if (AGGREGATOR_BLOCK_RE.test(host)) return 99;
+    if (
+      (host === 'docs.google.com' && u.pathname.startsWith('/forms')) ||
+      host === 'forms.gle' ||
+      host === 'tally.so' ||
+      host === 'typeform.com' ||
+      host.endsWith('.typeform.com')
+    ) {
+      return 5;
+    }
+    if (KNOWN_ATS_HOST_RE.test(host)) return 2;
+    return 1;
+  } catch {
+    return 99;
+  }
+}
+
 export function mergeAndRankHybridJobs(
   primary: Record<string, unknown>[],
   secondary: Record<string, unknown>[],
@@ -240,8 +292,8 @@ export function mergeAndRankHybridJobs(
     ensurePerSource?: number;
   },
 ): Record<string, unknown>[] {
-  const seenIds = new Set<string>();
-  const seenKeys = new Set<string>();
+  const idToIndex = new Map<string, number>();
+  const keyToIndex = new Map<string, number>();
   const merged: Record<string, unknown>[] = [];
   for (const item of [...primary, ...secondary]) {
     if (
@@ -252,11 +304,29 @@ export function mergeAndRankHybridJobs(
     ) {
       continue;
     }
+    const prio = getApplicationUrlPriority(item);
+    if (prio >= 99) continue; // Strictly exclude jobs with no valid application method
+
     const id = typeof item.id === 'string' ? item.id : '';
     const key = dedupKeyForJobCard(item);
-    if ((id && seenIds.has(id)) || seenKeys.has(key)) continue;
-    if (id) seenIds.add(id);
-    seenKeys.add(key);
+    const existingIdx = (id && idToIndex.has(id) ? idToIndex.get(id) : undefined) ?? keyToIndex.get(key);
+    if (existingIdx !== undefined) {
+      // Automatically upgrade lower-priority application URLs when a better verified URL exists
+      const existingPrio = getApplicationUrlPriority(merged[existingIdx]);
+      if (prio < existingPrio) {
+        merged[existingIdx] = {
+          ...merged[existingIdx],
+          applyUrl: item.applyUrl,
+          applyUrlKind: item.applyUrlKind ?? 'direct',
+          applyLabel: item.applyLabel ?? merged[existingIdx].applyLabel,
+          jobDetailsUrl: item.jobDetailsUrl ?? merged[existingIdx].jobDetailsUrl,
+        };
+      }
+      continue;
+    }
+    const nextIdx = merged.length;
+    if (id) idToIndex.set(id, nextIdx);
+    keyToIndex.set(key, nextIdx);
     merged.push(item);
   }
   merged.sort((a, b) => {

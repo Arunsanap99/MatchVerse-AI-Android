@@ -95,7 +95,10 @@ function AIJobMatchesScreen() {
         if (request !== sequence.current) return;
         if (saved) setSavedIds(saved.map((item) => item.job_id));
         need(data.needsResume);
-        setJobs((prev) => [...(offset ? prev : []), ...data.items.map((x) => x.job)]);
+        setJobs((prev) => [
+          ...(offset ? prev : []),
+          ...data.items.map((x) => x.job).filter((j) => verifiedJobUrl(j)),
+        ]);
         setTotal(data.total);
       } catch (err) {
         if (request !== sequence.current) return;

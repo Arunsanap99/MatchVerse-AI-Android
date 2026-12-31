@@ -143,7 +143,7 @@ export default function Jobs() {
             if (!offset) return r.items;
             // Deduplicate on append so infinite scroll never causes duplicate keys or jumps.
             const seen = new Set(old.map((x) => x.id));
-            const next = r.items.filter((x) => !seen.has(x.id));
+            const next = r.items.filter((x) => verifiedJobUrl(x) && !seen.has(x.id));
             return next.length ? [...old, ...next] : old;
           });
           count(r.total);

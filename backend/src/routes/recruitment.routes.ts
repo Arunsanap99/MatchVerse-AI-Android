@@ -24,6 +24,7 @@ import { resolveJobCompanyLogoFallback } from '../services/ingestion/companyLogo
 import {
   canonicalJobUrlForDedup,
   DISCOVERY_FEED_SOURCES,
+  getApplicationUrlPriority,
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
 import {
@@ -1090,15 +1091,31 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
 
     // Deduplicate across Firebase-only persistent cache + Supabase rows preserving
     // job-identifying query parameters (`?id=`, `?gh_jid=`, `?jobId=`, etc.).
-    const seenIds = new Set<string>();
-    const seenUrls = new Set<string>();
+    const idToIdx = new Map<string, number>();
+    const urlToIdx = new Map<string, number>();
     const combined: Array<Record<string, unknown>> = [];
     const pushUnique = (item: Record<string, unknown>) => {
+      const prio = getApplicationUrlPriority(item);
+      if (prio >= 99) return;
       const id = String(item.id ?? '').trim();
       const url = canonicalJobUrlForDedup(typeof item.applyUrl === 'string' ? item.applyUrl : '');
-      if (!id || seenIds.has(id) || (url && seenUrls.has(url))) return;
-      seenIds.add(id);
-      if (url) seenUrls.add(url);
+      if (!id) return;
+      const existingIdx = idToIdx.get(id) ?? (url ? urlToIdx.get(url) : undefined);
+      if (existingIdx !== undefined) {
+        if (prio < getApplicationUrlPriority(combined[existingIdx])) {
+          combined[existingIdx] = {
+            ...combined[existingIdx],
+            applyUrl: item.applyUrl,
+            applyUrlKind: item.applyUrlKind ?? 'direct',
+            applyLabel: item.applyLabel ?? combined[existingIdx].applyLabel,
+            jobDetailsUrl: item.jobDetailsUrl ?? combined[existingIdx].jobDetailsUrl,
+          };
+        }
+        return;
+      }
+      const nextIdx = combined.length;
+      idToIdx.set(id, nextIdx);
+      if (url) urlToIdx.set(url, nextIdx);
       combined.push(item);
     };
     for (const item of [...fbItems, ...sbItems]) pushUnique(item);
