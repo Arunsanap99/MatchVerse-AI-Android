@@ -804,23 +804,16 @@ recruitmentRouter.get('/companies', async (req, res) => {
         const cutoffIso = new Date(nowMs - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
         const nowIso = new Date(nowMs).toISOString();
         activeCompaniesInflight = (async () => {
-          const collected: Array<{ company_id?: string | null; status?: string | null; posted_at?: string | null; expires_at?: string | null; apply_url_kind?: string | null }> = [];
-          for (let offset = 0; offset < 5000; offset += 1000) {
-            const { data: jRows, error: jErr } = await supabase
-              .from('jobs')
-              .select('company_id, status, posted_at, expires_at, apply_url_kind')
-              .eq('status', 'published')
-              .not('company_id', 'is', null)
-              .gte('posted_at', cutoffIso)
-              .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-              .order('posted_at', { ascending: false })
-              .range(offset, offset + 999);
-            if (jErr) throw new Error('ACTIVE_COMPANIES_LOOKUP_FAILED');
-            const batch = jRows ?? [];
-            collected.push(...batch);
-            if (batch.length < 1000) break;
-          }
-          const ids = computeActiveCompanyIds(collected, nowMs);
+          const { data: jRows, error: jErr } = await supabase
+            .from('jobs')
+            .select('company_id, status, posted_at, expires_at, apply_url_kind')
+            .eq('status', 'published')
+            .not('company_id', 'is', null)
+            .gte('posted_at', cutoffIso)
+            .order('posted_at', { ascending: false })
+            .limit(1000);
+          if (jErr) throw new Error('ACTIVE_COMPANIES_LOOKUP_FAILED');
+          const ids = computeActiveCompanyIds(jRows ?? [], nowMs);
           if (ids.size > 0) {
             activeCompaniesCache = { ids, expiresAt: Date.now() + ACTIVE_COMPANIES_TTL_MS };
           }
