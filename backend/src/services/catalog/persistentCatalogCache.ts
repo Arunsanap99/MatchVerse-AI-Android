@@ -371,6 +371,20 @@ export function getPersistentListSnapshot(
   return { ...entry.payload, items: validItems };
 }
 
+export function getPersistentJobById(jobId: string, nowMs = Date.now()): Record<string, unknown> | null {
+  hydrateOnce();
+  const target = jobId.trim();
+  if (!target) return null;
+  const fromRecent = recentJobs.find((j) => String(j.id ?? '') === target);
+  if (fromRecent && !isCardExpired(fromRecent, nowMs)) return fromRecent;
+  for (const snap of Object.values(snapshots)) {
+    const items = Array.isArray(snap?.payload?.items) ? (snap.payload.items as Array<Record<string, unknown>>) : [];
+    const found = items.find((j) => String(j.id ?? '') === target);
+    if (found && !isCardExpired(found, nowMs)) return found;
+  }
+  return null;
+}
+
 export function getPersistentCatalogCacheStats() {
   hydrateOnce();
   return {

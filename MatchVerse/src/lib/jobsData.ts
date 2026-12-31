@@ -509,7 +509,16 @@ export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | nu
       return mapApiJob(apiDoc);
     }
   }
-  if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
+  // Check local in-memory list cache so active jobs opened from Home/Jobs/Matches never
+  // falsely show "expired" during transient backend 429/503/timeout responses.
+  const nowMs = Date.now();
+  for (const entry of jobsCache.values()) {
+    const found = entry.value.items.find((j) => j.id === jobId);
+    if (found && (!found.expiresAt || Date.parse(found.expiresAt) > nowMs)) {
+      return found;
+    }
+  }
+  if (!isSupabaseConfigured) throw new Error('Unable to load job right now. Please retry.');
   const supabase = getSupabaseClient();
   const { data, error } = await supabase
     .from('jobs')
@@ -519,7 +528,7 @@ export async function fetchPublishedJobById(jobId: string): Promise<LiveJob | nu
     .or('expires_at.is.null,expires_at.gt.' + new Date().toISOString())
     .maybeSingle();
 
-  if (error) throw new Error(error.message);
+  if (error) throw new Error('Unable to load job right now. Please retry.');
   return data ? mapJob(data as Record<string, unknown>) : null;
 }
 

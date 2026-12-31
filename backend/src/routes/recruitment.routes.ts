@@ -27,6 +27,7 @@ import {
 } from '../services/catalog/feedRanking.js';
 import {
   flushPersistentCatalogCacheToSupabase,
+  getPersistentJobById,
   getPersistentListSnapshot,
   getPersistentRecentFirebaseJobs,
   hydratePersistentCatalogCacheFromSupabase,
@@ -985,32 +986,87 @@ function mergeHybridJobItems(
 });
 
 recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
-  if (!UUID_SCHEMA.safeParse(req.params.jobId).success) {
+  const jobId = req.params.jobId;
+  if (!UUID_SCHEMA.safeParse(jobId).success) {
     res.status(404).json({ error: 'Job not found.' });
     return;
   }
+  let upstreamTransientFailure = false;
+  const qSnap = firestoreQuota.snapshot();
+  const skipFirestoreDetail =
+    firestoreQuota.isRemoteExhausted() ||
+    qSnap.throttled ||
+    (qSnap.readLimit > 0 && qSnap.reads / qSnap.readLimit >= 0.95);
   if (shouldUseFirestoreForCatalog()) {
-    try {
-      const doc = await getFirestoreJobById(req.params.jobId);
-      if (doc && doc.status === 'published') {
-        const expMs = doc.expires_at ? Date.parse(doc.expires_at) : NaN;
-        if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+    if (skipFirestoreDetail) {
+      upstreamTransientFailure = true;
+    } else {
+      try {
+        const doc = await getFirestoreJobById(jobId);
+        if (doc && doc.status === 'published') {
+          const expMs = doc.expires_at ? Date.parse(doc.expires_at) : NaN;
+          if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+            res.status(404).json({ error: 'Job not found.' });
+            return;
+          }
+          const card = mapJobCard(doc as unknown as Record<string, unknown>);
+          recordRecentlySavedFirebaseJobs([card]);
+          res.setHeader('X-Catalog-Provider', 'firebase');
+          res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+          res.json(card);
+          return;
+        }
+        if (doc && doc.status !== 'published') {
           res.status(404).json({ error: 'Job not found.' });
           return;
         }
-        res.setHeader('X-Catalog-Provider', 'firebase');
-        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
-        res.json(mapJobCard(doc as unknown as Record<string, unknown>));
-        return;
+      } catch (err) {
+        upstreamTransientFailure = true;
+        logError('recruitment.jobs.detail.firestore', err);
       }
-      if (doc && doc.status !== 'published') {
-        res.status(404).json({ error: 'Job not found.' });
+    }
+  }
+  if (env.hasSupabasePublic) {
+    try {
+      const supabase = getSupabasePublicClient();
+      const { data, error } = await supabase
+        .from('jobs')
+        .select(`${CARD_COLUMNS}, description_text`)
+        .eq('id', jobId)
+        .eq('status', 'published')
+        .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+        .maybeSingle();
+      if (error) {
+        upstreamTransientFailure = true;
+      } else if (data) {
+        const card = mapJobCard(data as Record<string, unknown>);
+        res.setHeader('X-Catalog-Provider', 'supabase');
+        res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+        res.json(card);
         return;
       }
     } catch (err) {
-      logError('recruitment.jobs.detail.firestore', err);
+      upstreamTransientFailure = true;
+      logError('recruitment.jobs.detail.supabase', err);
     }
   }
+  // Resolve Firebase-only jobs durably from `mv_catalog_cache` when Firestore is quota-restricted
+  // or Supabase does not hold the record — never misclassify active jobs as 404/expired.
+  await hydratePersistentCatalogCacheFromSupabase();
+  const cached = getPersistentJobById(jobId);
+  if (cached) {
+    res.setHeader('X-Catalog-Provider', 'hybrid');
+    res.setHeader('X-Cache', 'PERSISTENT_DETAIL');
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    res.json(cached);
+    return;
+  }
+  if (upstreamTransientFailure) {
+    res.status(503).json({ error: 'Job details are temporarily unavailable. Please retry.' });
+    return;
+  }
+  res.status(404).json({ error: 'Job not found.' });
+  return;
   if (!env.hasSupabasePublic) {
     res.status(503).json({ error: 'Supabase is not configured.' });
     return;

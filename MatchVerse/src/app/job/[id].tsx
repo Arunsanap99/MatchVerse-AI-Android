@@ -40,6 +40,7 @@ export default function JobDetailScreen() {
   const [job, setJob] = useState<LiveJob | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
   const [expanded, expand] = useState(false);
   const [tab, setTab] = useState<Tab>('Overview');
   const [activityReady,ready]=useState(false);
@@ -110,7 +111,7 @@ export default function JobDetailScreen() {
     return () => {
       active = false;
     };
-  }, [params.id,user?.id]);
+  }, [params.id, user?.id, retryTick]);
 
   const [blocked,block]=useState('');
   const applyTarget = job ? resolveApplyTarget(job) : null;
@@ -177,7 +178,8 @@ export default function JobDetailScreen() {
         <BackHeader title="Job Details" />
         <View style={styles.center}>
           <Text style={styles.errorTitle}>{error || 'Job not found.'}</Text>
-          <PrimaryButton title="Browse Live Jobs" onPress={() => router.replace('/jobs')} />
+          <PrimaryButton title="Retry" onPress={() => setRetryTick((x) => x + 1)} />
+          <PrimaryButton title="Browse Live Jobs" variant="outline" onPress={() => router.replace('/jobs')} />
         </View>
       </SafeAreaView>
     );
