@@ -25,6 +25,7 @@ import {
   canonicalJobUrlForDedup,
   DISCOVERY_FEED_SOURCES,
   getApplicationUrlPriority,
+  isValidPublicJobTitle,
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
 import {
@@ -1095,6 +1096,7 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
     const urlToIdx = new Map<string, number>();
     const combined: Array<Record<string, unknown>> = [];
     const pushUnique = (item: Record<string, unknown>) => {
+      if (!isValidPublicJobTitle(item.title)) return;
       const prio = getApplicationUrlPriority(item);
       if (prio >= 99) return;
       const id = String(item.id ?? '').trim();

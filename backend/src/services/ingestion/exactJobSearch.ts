@@ -48,8 +48,8 @@ export function getConfiguredSearchProvider(): AuthorizedSearchProvider | null {
 
 export function getConfiguredSearchProviders(): AuthorizedSearchProvider[] {
   const out: AuthorizedSearchProvider[] = [];
-  if (process.env.TAVILY_API_KEY?.trim()) out.push('tavily');
   if (process.env.EXA_API_KEY?.trim()) out.push('exa');
+  if (process.env.TAVILY_API_KEY?.trim()) out.push('tavily');
   if (process.env.BRAVE_SEARCH_API_KEY?.trim()) out.push('brave');
   if (process.env.GOOGLE_CSE_API_KEY?.trim() && process.env.GOOGLE_CSE_CX?.trim()) out.push('google_cse');
   if (process.env.SERPER_API_KEY?.trim()) out.push('serper');

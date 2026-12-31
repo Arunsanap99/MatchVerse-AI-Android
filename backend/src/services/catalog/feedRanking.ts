@@ -243,6 +243,17 @@ const EXACT_LINKEDIN_RE = /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i;
  *   6 = Verified public HR recruitment email/phone (mailto: / tel:)
  *  99 = Missing, unavailable, or aggregator URL (must NEVER appear in public feeds)
  */
+const JUNK_TITLE_RE =
+  /^(page[_\s-]?title|untitled|null|undefined|n\/a|none|test|loading\.{0,3}|error|404|not found|job description|careers?|apply now|home|index)$/i;
+
+export function isValidPublicJobTitle(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const clean = raw.trim();
+  if (clean.length < 2 || clean.length > 180) return false;
+  if (JUNK_TITLE_RE.test(clean)) return false;
+  return /[a-zA-Z]/.test(clean);
+}
+
 export function getApplicationUrlPriority(item: Record<string, unknown>): number {
   const kind = String(item.applyUrlKind ?? item.apply_url_kind ?? '').toLowerCase();
   if (kind === 'unavailable') return 99;
@@ -304,6 +315,7 @@ export function mergeAndRankHybridJobs(
     ) {
       continue;
     }
+    if (!isValidPublicJobTitle(item.title)) continue;
     const prio = getApplicationUrlPriority(item);
     if (prio >= 99) continue; // Strictly exclude jobs with no valid application method
 

@@ -27,7 +27,7 @@ import {
  * Usage: npx tsx src/scripts/resolveSpillDevsUnite.ts [limit]
  */
 async function main() {
-  const limit = Math.max(1, Math.min(50, Number(process.argv[2] ?? 15)));
+  const limit = Math.max(1, Math.min(200, Number(process.argv[2] ?? 81)));
   const providers = getConfiguredSearchProviders();
   console.log('SEARCH_PROVIDERS', JSON.stringify(providers));
 
