@@ -73,7 +73,8 @@ export interface PanIndiaCategory {
 export const PAN_INDIA_TECH_CATEGORIES: readonly PanIndiaCategory[] = INDIAN_TECH_ROLE_TRACKS.map((t) => ({
   id: t.id,
   label: t.label,
-  terms: `${t.terms} ${t.companyStyles}`,
+  // Concise high-recall query terms (avoid over-constraining Tavily/Exa with company-style noise)
+  terms: t.terms.split(/\s+/).slice(0, 4).join(' '),
   segment: 'indian_tech' as const,
 }));
 
@@ -217,7 +218,7 @@ export function getPanIndiaDiscoveryStatus() {
   };
 }
 
-const BAD_SLUG_RE = /^(?:[a-z]{2}-[a-z]{2}|jobs|careers|en|fr|de|es|pt|apply|about|search)$/i;
+const BAD_SLUG_RE = /^(?:[a-z]{2}-[a-z]{2}|[a-z]{2}-\d{3}|jobs|careers|en|fr|de|es|pt|apply|about|search)$/i;
 
 export function detectAtsBoardFromUrl(url: string): { type: string; slug: string; name: string } | null {
   try {
@@ -309,7 +310,6 @@ async function runProviderQuery(
         query,
         search_depth: 'basic',
         max_results: maxResults,
-        days: 7, // Prioritize jobs posted within 7 days (still capped by 30-day freshness window)
         include_domains: includeDomains,
         exclude_domains: SPAM_EXCLUDE_DOMAINS,
         include_answer: false,
@@ -414,7 +414,7 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
   const targetedRegion = options?.state
     ? INDIA_STATES_AND_UTS.find((r) => r.name.toLowerCase() === options.state!.toLowerCase() || r.code.toLowerCase() === options.state!.toLowerCase())
     : undefined;
-  const regionsPerRun = targetedRegion || options?.city ? 1 : Math.max(1, Math.min(4, options?.regionsPerRun ?? 2));
+  const regionsPerRun = targetedRegion || options?.city ? 1 : Math.max(1, Math.min(12, options?.regionsPerRun ?? 6));
   const selectedRegions: IndiaRegion[] = [];
   if (targetedRegion) {
     selectedRegions.push(targetedRegion);
@@ -554,17 +554,16 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
     if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);
     const regionStartJobs = out.jobs.length;
 
-    // Pass 1: Official ATS boards ONLY (prevents LinkedIn directory pages crowding out ATS hits)
+    // Pass 1: Official ATS boards ONLY — query ALL configured providers (Tavily + Exa) for maximum India coverage
     let atsHits = 0;
     for (const provider of providers) {
       try {
         state.providerStats[provider].calls += 1;
-        const rows = await runProviderQuery(provider, baseQuery, ATS_ONLY_DOMAINS, 8);
+        const rows = await runProviderQuery(provider, baseQuery, ATS_ONLY_DOMAINS, 12);
         const hits = await acceptRows(rows, region, cityLabel, false);
         atsHits += hits;
         if (hits > 0) {
           state.providerStats[provider].hits += hits;
-          break;
         }
       } catch (err) {
         out.errors += 1;
@@ -572,17 +571,16 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
       }
     }
 
-    // Pass 2: Canonical LinkedIn /jobs/view/ fallback when ATS yields < 2 verified jobs for this city/region
-    if (useLinkedInFallback && atsHits < 2) {
+    // Pass 2: Canonical LinkedIn /jobs/view/ fallback when ATS yields < 5 verified jobs for this city/region
+    if (useLinkedInFallback && atsHits < 5) {
       const liQuery = `${baseQuery} site:linkedin.com/jobs/view`;
       for (const provider of providers) {
         try {
           state.providerStats[provider].calls += 1;
-          const rows = await runProviderQuery(provider, liQuery, ['linkedin.com'], 8);
+          const rows = await runProviderQuery(provider, liQuery, ['linkedin.com'], 12);
           const liHits = await acceptRows(rows, region, cityLabel, true);
           if (liHits > 0) {
             state.providerStats[provider].hits += liHits;
-            break;
           }
         } catch (err) {
           out.errors += 1;

@@ -6,6 +6,7 @@ import { emitScanLog } from './logStream.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 import { sortSourcesByDiscoveryPriority } from './discoveryPriority.js';
+import { getHireDoorConfig, startHireDoorScan, waitForHireDoorScan } from './adapters/hiredoor.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
   if (!entry) return 'Unregistered source';
@@ -13,6 +14,11 @@ export function sourceBlocker(id: string) {
     return entry.accessNote || 'Written authorization required from ' + entry.name;
   if (id === 'company_careers_jsonld' && !process.env.APPROVED_EMPLOYER_ORIGINS?.trim())
     return 'No approved employer origins configured. Require employer permission and a permitted careers URL.';
+  if (id === 'hiredoor') {
+    const cfg = getHireDoorConfig();
+    if (!cfg.email || !cfg.password) return 'Configure HIREDOOR_EMAIL and HIREDOOR_PASSWORD';
+    return null;
+  }
   if (!supportedSource(id))
     return id === 'jsearch'
       ? 'Requires a licensed RapidAPI key and explicit JSearch approval in APPROVED_API_SOURCES'
@@ -294,7 +300,23 @@ export async function tick() {
           );
           return;
         }
-        const result = available(id) ? await runSourceScan(id).catch(() => null) : null;
+        const result = !available(id)
+          ? null
+          : id === 'hiredoor'
+            ? await (async () => {
+                const cfg = getHireDoorConfig();
+                const started = startHireDoorScan({
+                  category: 'both',
+                  mode: 'incremental',
+                  limit: cfg.maxJobsPerScan,
+                  maxPages: cfg.maxPages,
+                  batchSize: cfg.batchSize,
+                });
+                if (!started.started) return { status: 'completed' as const, errorCount: 0 };
+                const hd = await waitForHireDoorScan();
+                return { status: hd.status === 'failed' ? ('failed' as const) : ('completed' as const), errorCount: hd.errorsCount };
+              })().catch(() => null)
+            : await runSourceScan(id).catch(() => null);
         const failed = !result || result.status === 'failed' || result.errorCount > 0;
         s = await mutate((r) =>
           r.worker !== worker

@@ -6,6 +6,7 @@ import { emitScanLog } from './logStream.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+import { clearPublicJobsCache } from '../../routes/recruitment.routes.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import {
   fetchAtsBoard,
@@ -1069,6 +1070,7 @@ export async function scanOnceFirestoreOnly(
     }
     if (jobsInserted > 0 || jobsUpdated > 0 || jobsExpired > 0) {
       clearFirestoreCatalogCache();
+      clearPublicJobsCache();
     }
     if (errors.length > 0 || quotaBlocked) status = 'failed';
   } catch (err) {
