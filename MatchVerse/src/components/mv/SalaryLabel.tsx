@@ -1,11 +1,11 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { localizeSalary } from '@/lib/salaryFormat';
 import { useFxRates } from '@/providers/FxRatesProvider';
 import { Text } from './Typography';
 
-export function SalaryLabel({
+export const SalaryLabel = React.memo(function SalaryLabel({
   value,
   country,
   location,
@@ -17,7 +17,10 @@ export function SalaryLabel({
   showDetails?: boolean;
 }) {
   const fx = useFxRates();
-  const localized = localizeSalary(value, fx, { country, location });
+  const localized = useMemo(
+    () => localizeSalary(value, fx, { country, location }),
+    [value, fx, country, location],
+  );
   if (!localized) {
     return (
       <Text style={showDetails ? styles.detailMeta : styles.undisclosed} numberOfLines={1}>
@@ -50,7 +53,7 @@ export function SalaryLabel({
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   compact: {

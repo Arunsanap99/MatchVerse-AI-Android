@@ -1,7 +1,7 @@
 import { useCardMatch } from '@/lib/useCardMatch';
 import { MatchPill } from '@/components/mv/Primitives';
 import { SalaryLabel } from '@/components/mv/SalaryLabel';
-import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef, memo } from 'react';
 import { Bookmark } from 'lucide-react-native';
 import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -57,7 +57,10 @@ export default function Jobs() {
     () => (user && savedState.uid === user.id ? savedState.ids : []),
     [savedState, user],
   );
+  const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
   const sequence = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   useEffect(() => {
     if (!user) return;
     const uid = user.id;
@@ -105,8 +108,14 @@ export default function Jobs() {
   );
   const load = useCallback(
     async (offset = 0) => {
+      if (offset > 0 && loadingMoreRef.current) return;
       const seq = ++sequence.current;
-      setBusy(true);
+      if (offset > 0) {
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+      } else {
+        setBusy(true);
+      }
       fail('');
       try {
         const r = await fetchPublishedJobs({
@@ -122,12 +131,22 @@ export default function Jobs() {
           limit: 25,
         });
         if (seq === sequence.current) {
-          list((old) => (offset ? [...old, ...r.items] : r.items));
+          list((old) => {
+            if (!offset) return r.items;
+            // Deduplicate on append so infinite scroll never causes duplicate keys or jumps.
+            const seen = new Set(old.map((x) => x.id));
+            const next = r.items.filter((x) => !seen.has(x.id));
+            return next.length ? [...old, ...next] : old;
+          });
           count(r.total);
         }
       } catch {
         if (seq === sequence.current) fail('Jobs could not load. Check your connection and retry.');
       } finally {
+        if (offset > 0) {
+          loadingMoreRef.current = false;
+          setLoadingMore(false);
+        }
         if (seq === sequence.current) setBusy(false);
       }
     },
@@ -175,71 +194,23 @@ export default function Jobs() {
     }
   }, []);
   const keyExtractor = useCallback((j: LiveJob) => j.id, []);
+  const onOpenJob = useCallback((id: string) => router.push(('/job/' + id) as never), []);
+  const handleEndReached = useCallback(() => {
+    if (busy || loadingMoreRef.current || items.length === 0 || items.length >= total) return;
+    void load(items.length);
+  }, [busy, items.length, total, load]);
   const renderItem = useCallback(
-    ({ item: j }: { item: LiveJob }) => {
-      const target = resolveApplyTarget(j);
-      const available = verifiedJobUrl(j) && target.kind !== 'unavailable';
-      const matchScore = cardMatch(j);
-      const isSaved = savedIds.includes(j.id);
-      return (
-        <Pressable
-          style={cardStyles.card}
-          onPress={() => router.push(('/job/' + j.id) as never)}
-        >
-          <View style={cardStyles.topRow}>
-            <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} size={36} />
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
-              <Text style={cardStyles.company} numberOfLines={1}>{[j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 ')}</Text>
-            </View>
-            {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
-          </View>
-          <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
-          {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
-          <View style={cardStyles.footerRow}>
-            <Text style={cardStyles.time} numberOfLines={1}>
-              {formatAddedLabel(j)}
-            </Text>
-            <View style={cardStyles.actions}>
-              {available ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${target.label} to ${j.title}`}
-                  onPress={(e) => {
-                    e.stopPropagation?.();
-                    void openDirectApply(j);
-                  }}
-                  style={cardStyles.applyBtn}
-                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-                >
-                  <Text style={cardStyles.applyText}>{target.label}</Text>
-                </Pressable>
-              ) : (
-                <Text style={cardStyles.time}>Direct application link unavailable</Text>
-              )}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={isSaved ? 'Remove saved job' : 'Save job'}
-                onPress={(e) => {
-                  e.stopPropagation?.();
-                  void toggleSave(j.id);
-                }}
-                style={cardStyles.bookmarkBtn}
-                hitSlop={6}
-              >
-                <Bookmark
-                  size={17}
-                  color={isSaved ? '#2563EB' : '#0F172A'}
-                  fill={isSaved ? '#2563EB' : 'none'}
-                  strokeWidth={1.9}
-                />
-              </Pressable>
-            </View>
-          </View>
-        </Pressable>
-      );
-    },
-    [openDirectApply, savedIds, toggleSave, cardMatch],
+    ({ item: j }: { item: LiveJob }) => (
+      <JobListCard
+        job={j}
+        matchScore={cardMatch(j)}
+        isSaved={savedIdSet.has(j.id)}
+        onOpen={onOpenJob}
+        onApply={openDirectApply}
+        onToggleSave={toggleSave}
+      />
+    ),
+    [openDirectApply, savedIdSet, toggleSave, cardMatch, onOpenJob],
   );
   const chip = (s: string, active: boolean, action: () => void) => (
     <Pressable
@@ -350,10 +321,13 @@ export default function Jobs() {
       <FlatList
         data={items}
         keyExtractor={keyExtractor}
-        initialNumToRender={10}
-        maxToRenderPerBatch={10}
-        windowSize={7}
+        initialNumToRender={7}
+        maxToRenderPerBatch={6}
+        updateCellsBatchingPeriod={40}
+        windowSize={5}
         removeClippedSubviews={Platform.OS === 'android'}
+        onEndReached={handleEndReached}
+        onEndReachedThreshold={0.45}
         contentContainerStyle={{ gap: 12, padding: 16, paddingTop: 4, paddingBottom: 100 }}
         keyboardShouldPersistTaps="handled"
         refreshing={busy && !items.length}
@@ -365,12 +339,10 @@ export default function Jobs() {
         }
         renderItem={renderItem}
         ListFooterComponent={
-          busy && items.length > 0 ? (
-            <ActivityIndicator color={C.blue} />
-          ) : !busy && items.length < total ? (
-            <Pressable style={[ui.box, { alignItems: 'center' }]} onPress={() => void load(items.length)}>
-              <Text style={ui.link}>Load more openings</Text>
-            </Pressable>
+          loadingMore ? (
+            <View style={{ paddingVertical: 14 }}>
+              <ActivityIndicator color={C.blue} />
+            </View>
           ) : undefined
         }
       />
@@ -378,6 +350,82 @@ export default function Jobs() {
     </SafeAreaView>
   );
 }
+
+const JobListCard = memo(function JobListCard({
+  job: j,
+  matchScore,
+  isSaved,
+  onOpen,
+  onApply,
+  onToggleSave,
+}: {
+  job: LiveJob;
+  matchScore: number | null;
+  isSaved: boolean;
+  onOpen: (id: string) => void;
+  onApply: (job: LiveJob) => void;
+  onToggleSave: (id: string) => void;
+}) {
+  const target = useMemo(() => resolveApplyTarget(j), [j]);
+  const available = useMemo(() => verifiedJobUrl(j) && target.kind !== 'unavailable', [j, target.kind]);
+  const subtitle = useMemo(
+    () => [j.companyName, j.location || j.country, j.remote && !/remote/i.test(j.location || '') ? 'Remote' : ''].filter(Boolean).join(' \u00b7 '),
+    [j.companyName, j.location, j.country, j.remote],
+  );
+  const addedText = useMemo(() => formatAddedLabel(j), [j]);
+  return (
+    <Pressable style={cardStyles.card} onPress={() => onOpen(j.id)}>
+      <View style={cardStyles.topRow}>
+        <Mark name={j.companyName} companyId={j.companyId} applyUrl={j.applyUrl} company={j.company} size={36} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={cardStyles.title} numberOfLines={2}>{j.title}</Text>
+          <Text style={cardStyles.company} numberOfLines={1}>{subtitle}</Text>
+        </View>
+        {matchScore !== null && <MatchPill label={matchScore + '% Match'} />}
+      </View>
+      <SalaryLabel value={j.salaryText} country={j.country} location={j.location} />
+      {!!j.skills.length && <Text style={cardStyles.meta} numberOfLines={2}>Skills: {j.skills.slice(0, 4).join(', ')}</Text>}
+      <View style={cardStyles.footerRow}>
+        <Text style={cardStyles.time} numberOfLines={1}>{addedText}</Text>
+        <View style={cardStyles.actions}>
+          {available ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`${target.label} to ${j.title}`}
+              onPress={(e) => {
+                e.stopPropagation?.();
+                onApply(j);
+              }}
+              style={cardStyles.applyBtn}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            >
+              <Text style={cardStyles.applyText}>{target.label}</Text>
+            </Pressable>
+          ) : (
+            <Text style={cardStyles.time}>Direct application link unavailable</Text>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={isSaved ? 'Remove saved job' : 'Save job'}
+            onPress={(e) => {
+              e.stopPropagation?.();
+              onToggleSave(j.id);
+            }}
+            style={cardStyles.bookmarkBtn}
+            hitSlop={6}
+          >
+            <Bookmark
+              size={17}
+              color={isSaved ? '#2563EB' : '#0F172A'}
+              fill={isSaved ? '#2563EB' : 'none'}
+              strokeWidth={1.9}
+            />
+          </Pressable>
+        </View>
+      </View>
+    </Pressable>
+  );
+});
 
 const cardStyles = StyleSheet.create({
   card: {

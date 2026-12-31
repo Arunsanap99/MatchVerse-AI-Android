@@ -1,11 +1,12 @@
 import { Text } from '@/components/mv/Typography';
 import React from 'react';
-import { Image, View, Pressable, ScrollView } from 'react-native';
+import { View, Pressable, ScrollView } from 'react-native';
+import { Image } from 'expo-image';
 import { COLORS as C } from '@/constants/mockData';
 import { letterTileStyle, useCompanyBrand } from '@/providers/CompanyBrandProvider';
 import { ui } from './ui';
 export { ui } from './ui';
-export function Mark({
+export const Mark = React.memo(function Mark({
   name,
   size = 36,
   company,
@@ -39,7 +40,10 @@ export function Mark({
         }}
       >
         <Image
-          resizeMode="contain"
+          contentFit="contain"
+          cachePolicy="memory-disk"
+          recyclingKey={logoUrl}
+          transition={0}
           accessibilityLabel={name}
           onError={() => markFailed(logoUrl)}
           source={{ uri: logoUrl }}
@@ -76,7 +80,7 @@ export function Mark({
       </Text>
     </View>
   );
-}
+});
 export function Role({ name, company, sub }: { name: string; company: string; sub?: string | null }) {
   return (
     <View style={ui.row}>
