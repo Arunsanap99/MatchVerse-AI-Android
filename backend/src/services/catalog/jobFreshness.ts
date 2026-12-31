@@ -90,7 +90,7 @@ export function formatAddedLabel(
   const discMs = parseTs(firstDiscoveredAt);
   const isFallback = discMs === null;
   const ms = discMs ?? parseTs(fallbackPostedAt);
-  if (ms === null) return 'Recently added';
+  if (ms === null) return '';
 
   const prefix = isFallback ? 'Posted' : 'Added';
   const diffMs = Math.max(0, nowMs - ms);

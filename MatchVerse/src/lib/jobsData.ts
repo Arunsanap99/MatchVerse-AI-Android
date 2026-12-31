@@ -210,9 +210,9 @@ function mapJob(r: Record<string, unknown>): LiveJob {
 }
 
 export function formatRelativeDate(iso: string | null): string {
-  if (!iso) return 'Recently';
+  if (!iso) return '';
   const diffMs = Date.now() - Date.parse(iso);
-  if (Number.isNaN(diffMs) || diffMs < 0) return 'Recently';
+  if (Number.isNaN(diffMs) || diffMs < 0) return '';
   const mins = Math.floor(diffMs / 60_000);
   if (mins < 5) return 'Just now';
   const hrs = Math.floor(diffMs / 3_600_000);
@@ -226,11 +226,12 @@ export function formatRelativeDate(iso: string | null): string {
 }
 
 export function formatAddedLabel(job: Pick<LiveJob, 'addedLabel' | 'firstDiscoveredAt' | 'postedAt'>): string {
-  if (job.addedLabel) return job.addedLabel;
+  // Always compute from real immutable firstDiscoveredAt (or original employer postedAt)
+  // so cached cards never show stale "Added just now" or fake/dummy dates.
   const iso = job.firstDiscoveredAt ?? job.postedAt;
-  if (!iso) return 'Recently added';
+  if (!iso) return '';
   const ms = Date.parse(iso);
-  if (Number.isNaN(ms)) return 'Recently added';
+  if (Number.isNaN(ms)) return '';
   const prefix = job.firstDiscoveredAt ? 'Added' : 'Posted';
   const diffMs = Math.max(0, Date.now() - ms);
   const mins = Math.floor(diffMs / 60_000);
