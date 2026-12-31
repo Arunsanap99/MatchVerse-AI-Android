@@ -281,6 +281,47 @@ export function formatOriginalPostedDate(job: Pick<LiveJob, 'postedAt' | 'firstD
   return 'Posting date unavailable';
 }
 
+/**
+ * Fetches newly discovered published jobs from the dedicated `/jobs/recently-added`
+ * endpoint ordered strictly by immutable `first_discovered_at DESC` across Firebase
+ * and Supabase. Never derives from the Home 50 slice.
+ */
+export async function fetchRecentlyAddedJobs(params?: {
+  page?: number;
+  limit?: number;
+  region?: 'all' | 'india' | 'international' | 'remote';
+}): Promise<{ items: LiveJob[]; total: number; nextCursor: string | null }> {
+  const limit = Math.min(50, Math.max(1, params?.limit ?? 10));
+  const page = Math.max(1, params?.page ?? 1);
+  const market = params?.region === 'all' ? 'all' : 'india';
+  if (API_BASE) {
+    const apiData = await fetchCatalogApi<{
+      items?: Record<string, unknown>[];
+      total?: number;
+      nextCursor?: string | null;
+    }>(`/api/v1/recruitment/jobs/recently-added?market=${encodeURIComponent(market)}&page=${page}&limit=${limit}`);
+    if (apiData && Array.isArray(apiData.items)) {
+      const items = apiData.items.map(mapApiJob);
+      return {
+        items,
+        total: typeof apiData.total === 'number' ? apiData.total : items.length,
+        nextCursor: apiData.nextCursor ?? null,
+      };
+    }
+  }
+  const fallback = await fetchPublishedJobs({
+    region: params?.region ?? 'india',
+    sort: 'Newest',
+    offset: (page - 1) * limit,
+    limit,
+  });
+  return {
+    items: fallback.items,
+    total: fallback.total,
+    nextCursor: (page - 1) * limit + fallback.items.length < fallback.total ? String(page + 1) : null,
+  };
+}
+
 export async function fetchPublishedJobs(params?: {
   category?: string;
   company?: string;

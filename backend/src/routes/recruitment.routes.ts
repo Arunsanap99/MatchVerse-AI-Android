@@ -347,6 +347,7 @@ function syncCacheWithCatalogVersion(): void {
     lastSeenCatalogVersion = current;
     overviewCache = null;
     jobsListCache.clear();
+  recentlyAddedCache.clear();
     suggestionsCache.clear();
     discoveryPoolCache = null;
     companiesListCache.clear();
@@ -356,6 +357,7 @@ function syncCacheWithCatalogVersion(): void {
 export function clearPublicJobsCache(): void {
   overviewCache = null;
   jobsListCache.clear();
+  recentlyAddedCache.clear();
   suggestionsCache.clear();
   discoveryPoolCache = null;
   companiesListCache.clear();
@@ -982,6 +984,121 @@ function mergeHybridJobItems(
     logError('recruitment.jobs.list', err);
     const status = err instanceof Error && err.message === 'HYBRID_UPSTREAM_UNAVAILABLE' ? 503 : 500;
     res.status(status).json({ error: 'Unable to load jobs right now. Please retry.' });
+  }
+});
+
+const recentlyAddedCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
+
+/**
+ * Dedicated endpoint returning newly discovered published jobs across Firebase (via
+ * persistent durable cache + live reads when budget allows) and Supabase, ordered strictly
+ * by immutable `first_discovered_at DESC` within the 30-day freshness window.
+ * Never derives from the Home 50 slice.
+ */
+recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
+  const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
+  const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '10'), 10) || 10));
+  const market = typeof req.query.market === 'string' ? req.query.market.trim().toLowerCase() : 'india';
+  const offset = (page - 1) * limit;
+  const cacheKey = `${market}:${page}:${limit}`;
+  syncCacheWithCatalogVersion();
+  const hit = recentlyAddedCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now() && !hasExpiredItem(hit.value, Date.now())) {
+    res.setHeader('X-Cache', 'HIT');
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+    res.json(hit.value);
+    return;
+  }
+
+  try {
+    await hydratePersistentCatalogCacheFromSupabase();
+    const nowIso = new Date().toISOString();
+    const cutoffIso = new Date(Date.now() - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
+
+    const fbItems = getPersistentRecentFirebaseJobs({ market: market === 'all' ? '' : market });
+
+    let sbItems: Array<Record<string, unknown>> = [];
+    let sbTotal = 0;
+    if (env.hasSupabasePublic) {
+      try {
+        const supabase = getSupabasePublicClient();
+        let query = supabase
+          .from('jobs')
+          .select(CARD_COLUMNS, { count: 'estimated' })
+          .eq('status', 'published')
+          .or('apply_url_kind.eq.direct,apply_url_kind.is.null')
+          .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+          .gte('first_discovered_at', cutoffIso)
+          .order('first_discovered_at', { ascending: false, nullsFirst: false })
+          .order('id')
+          .range(offset, offset + limit - 1);
+        if (market === 'india') {
+          query = query
+            .neq('source_id', 'jobtech_sweden')
+            .or('country.ilike.%india%,location.ilike.%india%');
+        }
+        const sbRes = await Promise.race([
+          query,
+          new Promise<{ data: null; count: null; error: { message: string } }>((resolve) =>
+            setTimeout(() => resolve({ data: null, count: null, error: { message: 'sb_recent_timeout' } }), 8_000),
+          ),
+        ]);
+        if (!sbRes.error && Array.isArray(sbRes.data)) {
+          sbItems = (sbRes.data as Array<Record<string, unknown>>).map((r) => mapJobCard(r));
+          sbTotal = sbRes.count ?? sbItems.length;
+        }
+      } catch (err) {
+        logError('recruitment.jobs.recentlyAdded.supabase', err);
+      }
+    }
+
+    // Deduplicate across Firebase-only persistent cache + Supabase rows and order strictly
+    // by immutable `firstDiscoveredAt DESC` (with pagination only on combined page 1+).
+    const seenIds = new Set<string>();
+    const seenUrls = new Set<string>();
+    const combined: Array<Record<string, unknown>> = [];
+    const pushUnique = (item: Record<string, unknown>) => {
+      const id = String(item.id ?? '').trim();
+      const url = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
+      if (!id || seenIds.has(id) || (url && seenUrls.has(url))) return;
+      seenIds.add(id);
+      if (url) seenUrls.add(url);
+      combined.push(item);
+    };
+    for (const item of [...fbItems, ...sbItems]) pushUnique(item);
+    combined.sort((a, b) => {
+      const da = Date.parse(String(a.firstDiscoveredAt ?? '')) || 0;
+      const db = Date.parse(String(b.firstDiscoveredAt ?? '')) || 0;
+      return db - da;
+    });
+
+    const pageItems = page === 1
+      ? combined.slice(0, limit)
+      : sbItems.slice(0, limit);
+    const enriched = await enrichJobCardsWithCompanyLogos(pageItems);
+    const total = Math.max(sbTotal + fbItems.length, combined.length);
+    const payload = {
+      items: enriched,
+      total,
+      page,
+      limit,
+      nextCursor: offset + enriched.length < total && enriched.length > 0 ? String(page + 1) : null,
+      orderedBy: 'first_discovered_at_desc',
+    };
+    if (enriched.length > 0) {
+      if (recentlyAddedCache.size >= 30) {
+        const oldest = recentlyAddedCache.keys().next().value;
+        if (oldest) recentlyAddedCache.delete(oldest);
+      }
+      recentlyAddedCache.set(cacheKey, { value: payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
+    }
+    res.setHeader('X-Cache', 'MISS');
+    res.setHeader('X-Catalog-Provider', 'hybrid');
+    res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+    res.json(payload);
+  } catch (err) {
+    logError('recruitment.jobs.recentlyAdded', err);
+    res.status(503).json({ error: 'Unable to load recently added jobs right now. Please retry.' });
   }
 });
 

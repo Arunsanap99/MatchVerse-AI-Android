@@ -12,11 +12,12 @@ import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
 import { resolveApplyTarget } from '@/lib/directApply';
-import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, fetchRecentlyAddedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
   'All Jobs',
+  'Recently Added',
   'Latest Hiring',
   'Tech',
   'Non-Tech',
@@ -118,18 +119,25 @@ export default function Jobs() {
       }
       fail('');
       try {
-        const r = await fetchPublishedJobs({
-          category,
-          region,
-          q,
-          company,
-          location,
-          sort,
-          pay,
-          kind,
-          offset,
-          limit: 25,
-        });
+        const r =
+          category === 'Recently Added'
+            ? await fetchRecentlyAddedJobs({
+                region,
+                page: Math.floor(offset / 25) + 1,
+                limit: 25,
+              })
+            : await fetchPublishedJobs({
+                category,
+                region,
+                q,
+                company,
+                location,
+                sort,
+                pay,
+                kind,
+                offset,
+                limit: 25,
+              });
         if (seq === sequence.current) {
           list((old) => {
             if (!offset) return r.items;
