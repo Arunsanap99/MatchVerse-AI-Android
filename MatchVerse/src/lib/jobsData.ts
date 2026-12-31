@@ -518,10 +518,12 @@ export async function fetchCompanies(params?: { q?: string; limit?: number }): P
   }
   if (!isSupabaseConfigured) throw new Error('Supabase is not configured.');
   const supabase = getSupabaseClient();
+  const cutoffIso = new Date(Date.now() - 30 * 86_400_000).toISOString();
   let query = supabase
     .from('companies')
     .select('id, slug, name, website, careers_url, logo_url, industry, location, jobs!inner(id)')
     .eq('jobs.status', 'published')
+    .gte('jobs.posted_at', cutoffIso)
     .limit(1, { referencedTable: 'jobs' })
     .order('name', { ascending: true })
     .limit(Math.min(50, params?.limit ?? 20));

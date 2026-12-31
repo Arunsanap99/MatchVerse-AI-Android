@@ -31,6 +31,10 @@ import {
   MAX_JOB_AGE_DAYS,
   resolveFreshnessTimestamp,
 } from '../services/catalog/jobFreshness.js';
+import {
+  computeActiveCompanyIds,
+  filterActiveCompanies,
+} from '../services/catalog/activeCompanies.js';
 import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
 
@@ -134,6 +138,10 @@ let discoveryPoolCache: { value: Record<string, unknown>[]; expiresAt: number } 
 let discoveryPoolInflight: Promise<Record<string, unknown>[]> | null = null;
 const DISCOVERY_POOL_TTL_MS = 120_000;
 
+let activeCompaniesCache: { ids: Set<string>; expiresAt: number } | null = null;
+let activeCompaniesInflight: Promise<Set<string>> | null = null;
+const ACTIVE_COMPANIES_TTL_MS = 5 * 60_000;
+
 const UUID_SCHEMA = z.string().uuid();
 
 let lastSeenCatalogVersion = getCatalogCacheVersion();
@@ -146,6 +154,7 @@ function syncCacheWithCatalogVersion(): void {
     jobsListCache.clear();
     suggestionsCache.clear();
     discoveryPoolCache = null;
+    activeCompaniesCache = null;
   }
 }
 
@@ -154,6 +163,7 @@ export function clearPublicJobsCache(): void {
   jobsListCache.clear();
   suggestionsCache.clear();
   discoveryPoolCache = null;
+  activeCompaniesCache = null;
   clearFirestoreCatalogCache();
   lastSeenCatalogVersion = getCatalogCacheVersion();
 }
@@ -743,10 +753,12 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
 });
 
 recruitmentRouter.get('/companies', async (req, res) => {
+  syncCacheWithCatalogVersion();
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
   const page = Math.min(200, Math.max(1, Number.parseInt(String(req.query.page ?? '1'), 10) || 1));
   const limit = Math.min(50, Math.max(1, Number.parseInt(String(req.query.limit ?? '20'), 10) || 20));
-  if (shouldUseFirestoreForCatalog()) {
+  const includeInactive = req.query.includeInactive === 'true';
+  if (shouldUseFirestoreForCatalog() && !firestoreQuota.isRemoteExhausted()) {
     try {
       const fb = await listFirestoreCompanies(q, page, limit);
       res.setHeader('X-Catalog-Provider', 'firebase');
@@ -780,34 +792,94 @@ recruitmentRouter.get('/companies', async (req, res) => {
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
+  // Compute active company IDs from live published jobs within 30 days.
+  // Never marks companies inactive in storage or on upstream failure (returns 503 instead).
+  let activeIds: Set<string> | null = null;
+  if (!includeInactive) {
+    const nowMs = Date.now();
+    if (activeCompaniesCache && activeCompaniesCache.expiresAt > nowMs) {
+      activeIds = activeCompaniesCache.ids;
+    } else {
+      if (!activeCompaniesInflight) {
+        const cutoffIso = new Date(nowMs - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
+        const nowIso = new Date(nowMs).toISOString();
+        activeCompaniesInflight = (async () => {
+          const collected: Array<{ company_id?: string | null; status?: string | null; posted_at?: string | null; expires_at?: string | null; apply_url_kind?: string | null }> = [];
+          for (let offset = 0; offset < 5000; offset += 1000) {
+            const { data: jRows, error: jErr } = await supabase
+              .from('jobs')
+              .select('company_id, status, posted_at, expires_at, apply_url_kind')
+              .eq('status', 'published')
+              .not('company_id', 'is', null)
+              .gte('posted_at', cutoffIso)
+              .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+              .order('posted_at', { ascending: false })
+              .range(offset, offset + 999);
+            if (jErr) throw new Error('ACTIVE_COMPANIES_LOOKUP_FAILED');
+            const batch = jRows ?? [];
+            collected.push(...batch);
+            if (batch.length < 1000) break;
+          }
+          const ids = computeActiveCompanyIds(collected, nowMs);
+          if (ids.size > 0) {
+            activeCompaniesCache = { ids, expiresAt: Date.now() + ACTIVE_COMPANIES_TTL_MS };
+          }
+          return ids;
+        })().finally(() => {
+          activeCompaniesInflight = null;
+        });
+      }
+      try {
+        activeIds = await activeCompaniesInflight;
+      } catch (err) {
+        logError('recruitment.companies.active_lookup', err);
+        res.status(503).json({ error: 'Unable to load active companies right now. Please retry.' });
+        return;
+      }
+    }
+  }
+
   let query = supabase
     .from('companies')
     .select('id, slug, name, website, careers_url, logo_url, industry, location', { count: 'exact' })
-    .order('name', { ascending: true })
-    .range(from, to);
+    .order('name', { ascending: true });
 
   if (q) query = query.ilike('name', `%${escapeLike(q)}%`);
 
+  if (activeIds && activeIds.size > 0) {
+    // Pass a bounded slice of active IDs for fast indexed IN filtering, then filter exact page.
+    const idList = Array.from(activeIds).slice(0, 300);
+    query = query.in('id', idList).range(from, to);
+  } else {
+    query = query.range(from, to);
+  }
+
   const { data, count, error } = await query;
   if (error) {
-    res.status(500).json({ error: 'Unable to load companies.' });
+    res.status(503).json({ error: 'Unable to load companies right now. Please retry.' });
     return;
   }
 
+  const rawItems = (data ?? []).map((c) => ({
+    id: String(c.id),
+    name: c.name,
+    website: c.website ?? undefined,
+    careersUrl: c.careers_url ?? undefined,
+    logoUrl: c.logo_url ?? undefined,
+    industry: c.industry ?? undefined,
+    location: c.location ?? undefined,
+  }));
+  const items = activeIds ? filterActiveCompanies(rawItems, activeIds) : rawItems;
+  const total = activeIds ? Math.max(activeIds.size, items.length) : (count ?? 0);
+
+  res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=180');
   res.json({
-    items: (data ?? []).map((c) => ({
-      id: c.id,
-      name: c.name,
-      website: c.website ?? undefined,
-      careersUrl: c.careers_url ?? undefined,
-      logoUrl: c.logo_url ?? undefined,
-      industry: c.industry ?? undefined,
-      location: c.location ?? undefined,
-    })),
-    total: count ?? 0,
+    items,
+    total,
+    activeCount: activeIds ? activeIds.size : undefined,
     page,
     limit,
-    nextCursor: count && to + 1 < count ? String(page + 1) : null,
+    nextCursor: to + 1 < total ? String(page + 1) : null,
   });
 });
 
