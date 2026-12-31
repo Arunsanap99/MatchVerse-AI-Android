@@ -23,6 +23,8 @@ const curated = [
   ['greenhouse','druva','Druva'],
   ['workable','trexquant','Trexquant Investment'],
   ['smartrecruiters','Freshworks','Freshworks'],
+  ['smartrecruiters','wayfair','Wayfair'],
+  ['ashby', 'bunch', 'bunch'],
   ['greenhouse', 'gitlab', 'GitLab'],
   ['greenhouse', 'okta', 'Okta'],
   ['greenhouse', 'datadog', 'Datadog'],
