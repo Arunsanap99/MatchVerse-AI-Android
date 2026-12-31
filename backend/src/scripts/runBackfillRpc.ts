@@ -10,7 +10,7 @@ async function main() {
   const db = getSupabaseAdminClient();
   if (!db) throw new Error('SUPABASE_SERVICE_ROLE_KEY not configured');
 
-  let batchSize = 250;
+  let batchSize = 125;
   let round = 0;
   let totalUpdated = 0;
   let consecutiveErrs = 0;
@@ -24,15 +24,16 @@ async function main() {
     });
     if (error) {
       consecutiveErrs++;
-      console.warn(`[round ${round}] batch=${batchSize} err: ${error.message}`);
+      const backoffMs = Math.min(30_000, 3_000 * consecutiveErrs);
+      console.warn(`[round ${round}] batch=${batchSize} err: ${error.message} (backoff ${backoffMs}ms)`);
       if (/timeout/i.test(error.message) && batchSize > 100) {
-        batchSize = Math.max(100, Math.floor(batchSize / 2));
+        batchSize = 100;
         console.warn(`[round ${round}] shrinking batchSize -> ${batchSize}`);
       }
-      if (consecutiveErrs >= 8) {
+      if (consecutiveErrs >= 12) {
         throw new Error(`Aborting after ${consecutiveErrs} consecutive errors (safe to re-run).`);
       }
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, backoffMs));
       continue;
     }
     consecutiveErrs = 0;
@@ -51,7 +52,7 @@ async function main() {
       console.log('BACKFILL_COMPLETE', JSON.stringify({ totalUpdated, remainingNull: remaining, rounds: round }));
       break;
     }
-    await new Promise((r) => setTimeout(r, 200));
+    await new Promise((r) => setTimeout(r, 600));
   }
 }
 
