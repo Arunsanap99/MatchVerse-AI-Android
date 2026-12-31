@@ -432,8 +432,9 @@ export function mapNormalizedJobsToFirestore(
           resolvedApplyUrl = fallbackDest.selectedUrl;
           resolvedKind = 'direct';
         } else {
+          // Always extract BOTH HR email AND phone number when present (never skip phone if email exists).
           const contactEmails = extractRecruitmentEmails(job.descriptionText);
-          const contactPhones = !contactEmails.length ? extractRecruitmentPhones(job.descriptionText) : [];
+          const contactPhones = extractRecruitmentPhones(job.descriptionText);
           const channel = resolveApplicationChannel({
             recruitmentEmail: contactEmails[0] ?? null,
             recruitmentPhone: contactPhones[0] ?? null,

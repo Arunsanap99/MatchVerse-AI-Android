@@ -17,6 +17,7 @@ import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
 import { fetchPublishedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
+import { listSavedJobs, type SavedJobItem } from '@/lib/candidateData';
 import { getSupabaseClient } from '@/lib/supabase';
 const go = (s: string) => router.push(s as never);
 export default function Home() {
@@ -33,6 +34,7 @@ export default function Home() {
     complete: number;
     resume: string;
     matches: { job: LiveJob; match: { score: number } }[];
+    savedJobs: SavedJobItem[];
   }>();
   const userId = user?.id ?? null;
   const userEmail = user?.email ?? null;
@@ -75,7 +77,7 @@ export default function Home() {
 
         try {
           const db = getSupabaseClient();
-          const [sRes, aRes, cRes, rRes, mRes] = await Promise.allSettled([
+          const [sRes, aRes, cRes, rRes, mRes, svListRes] = await Promise.allSettled([
             db.from('saved_jobs').select('id', { count: 'exact', head: true }).eq('user_id', userId),
             db
               .from('job_applications')
@@ -89,6 +91,7 @@ export default function Home() {
               .maybeSingle(),
             db.from('current_analysis').select('id,parsed_data').eq('user_id', userId).maybeSingle(),
             deviceMatches(userId, undefined, 0),
+            listSavedJobs(userId),
           ]);
           if (!active) return;
 
@@ -120,6 +123,10 @@ export default function Home() {
             applied: aVal,
             resume: resumeLabel,
             matches: mData ? mData.items.slice(0, 3) : (info?.matches ?? []),
+            savedJobs:
+              svListRes.status === 'fulfilled'
+                ? svListRes.value.filter((x) => Boolean(x.jobs)).slice(0, 3)
+                : (info?.savedJobs ?? []),
           });
         } catch {
           if (active) fail('Could not refresh all sections. Tap to retry.');
@@ -281,6 +288,24 @@ export default function Home() {
           <>
             {section('Recommended for you', '/matches')}
             {info.matches.map((x) => row(x.job))}
+          </>
+        )}
+        {!!info?.savedJobs.length && (
+          <>
+            {section('Saved jobs', '/saved')}
+            {info.savedJobs.map((item) => {
+              const j = item.jobs!;
+              return (
+                <Pressable key={item.id} style={[ui.box, ui.row]} onPress={() => go('/job/' + j.id)}>
+                  <Mark name={j.company_name} companyId={j.company_id} applyUrl={j.apply_url} company={j.company} />
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={ui.title} numberOfLines={1}>{j.title}</Text>
+                    <Text style={ui.muted} numberOfLines={1}>{[j.company_name, j.location].filter(Boolean).join(' | ')}</Text>
+                  </View>
+                  <ArrowRight size={16} color={C.blue} />
+                </Pressable>
+              );
+            })}
           </>
         )}
         {info && (

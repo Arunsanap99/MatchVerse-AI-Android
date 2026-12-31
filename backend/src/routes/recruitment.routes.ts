@@ -20,6 +20,7 @@ import {
   shouldUseFirestoreForCatalog,
   shouldUseHybridCatalog,
 } from '../services/catalog/catalogProvider.js';
+import { resolveJobCompanyLogoFallback } from '../services/ingestion/companyLogos.js';
 import {
   DISCOVERY_FEED_SOURCES,
   mergeAndRankHybridJobs,
@@ -173,17 +174,34 @@ function mapJobCard(row: Record<string, unknown>) {
         ? row.created_at
         : null;
   const freshnessMeta = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+  const existingLogo =
+    (typeof row.company_logo_url === 'string' && row.company_logo_url) ||
+    (row.company && typeof row.company === 'object' && typeof (row.company as { logo_url?: unknown }).logo_url === 'string'
+      ? String((row.company as { logo_url: string }).logo_url)
+      : '') ||
+    '';
+  const fallbackLogo =
+    existingLogo ||
+    resolveJobCompanyLogoFallback(
+      existingLogo || null,
+      urls.companyWebsiteUrl ||
+        urls.companyCareersUrl ||
+        channel.url ||
+        (typeof row.apply_url === 'string' ? row.apply_url : null),
+    ) ||
+    null;
   return {
     id: row.id,
     title: row.title,
     companyId: row.company_id ?? undefined,
     companyName: row.company_name,
+    companyLogoUrl: fallbackLogo ?? undefined,
     company:
-      (typeof row.company_logo_url === 'string' && row.company_logo_url) ||
+      fallbackLogo ||
       urls.companyWebsiteUrl ||
       urls.companyCareersUrl
         ? {
-            logo_url: typeof row.company_logo_url === 'string' ? row.company_logo_url : null,
+            logo_url: fallbackLogo,
             website: urls.companyWebsiteUrl ?? null,
             careers_url: urls.companyCareersUrl ?? null,
           }
