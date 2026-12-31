@@ -1100,8 +1100,7 @@ export async function scanOnceFirestoreOnly(
               },
             };
             if (quotaPaused) {
-              sharedDiscoveryQueue.enqueue(qKey, 'application_url', qOpts);
-              return Promise.resolve();
+              return sharedDiscoveryQueue.enqueueSharedOverflow(qKey, 'application_url', qOpts).catch(() => {});
             }
             return sharedDiscoveryQueue.enqueueDurable(qKey, 'application_url', qOpts).catch(() => {});
           }),

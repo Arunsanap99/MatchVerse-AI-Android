@@ -5,6 +5,10 @@ import {
   runFirestoreQuery,
   setFirestoreDoc,
 } from '../../lib/firestore.js';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
+
+const SHARED_OVERFLOW_TABLE = 'mv_catalog_cache';
+const SHARED_OVERFLOW_KEY = 'discovery_queue_overflow:v1';
 
 export interface DiscoveryQueueEntry {
   key: string;
@@ -178,6 +182,99 @@ export class PersistentDiscoveryQueue {
       }).catch(() => {});
     }
     return entry;
+  }
+
+  /**
+   * Persists unresolved jobs into the shared Supabase `mv_catalog_cache` overflow row
+   * (`discovery_queue_overflow:v1`) when Firebase quota is exhausted so zero entries are
+   * lost on Render Free Tier restarts.
+   */
+  async enqueueSharedOverflow(
+    key: string,
+    kind: DiscoveryQueueEntry['kind'],
+    opts?: {
+      sourceId?: string;
+      companyName?: string;
+      maxAttempts?: number;
+      nowMs?: number;
+      payload?: Record<string, unknown> | null;
+    },
+  ): Promise<DiscoveryQueueEntry> {
+    const entry = this.enqueue(key, kind, opts);
+    const admin = getSupabaseAdminClient();
+    if (!admin) return entry;
+    try {
+      const { data } = await admin
+        .from(SHARED_OVERFLOW_TABLE)
+        .select('payload')
+        .eq('cache_key', SHARED_OVERFLOW_KEY)
+        .maybeSingle();
+      const existingMap = (data?.payload && typeof data.payload === 'object' ? (data.payload as { items?: Record<string, DiscoveryQueueEntry> }).items : null) ?? {};
+      existingMap[key] = entry;
+      await admin
+        .from(SHARED_OVERFLOW_TABLE)
+        .upsert(
+          {
+            cache_key: SHARED_OVERFLOW_KEY,
+            payload: { version: 1, updatedAt: new Date().toISOString(), items: existingMap },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'cache_key' },
+        );
+    } catch {
+      // In-memory entry remains queued as fallback.
+    }
+    return entry;
+  }
+
+  /**
+   * Drains shared Supabase overflow entries back into Firestore `discovery_queue` once quota recovers.
+   */
+  async drainSharedOverflowToFirestore(limit = 50): Promise<number> {
+    if (!isFirestoreConfigured()) return 0;
+    const admin = getSupabaseAdminClient();
+    if (!admin) return 0;
+    try {
+      const { data, error } = await admin
+        .from(SHARED_OVERFLOW_TABLE)
+        .select('payload')
+        .eq('cache_key', SHARED_OVERFLOW_KEY)
+        .maybeSingle();
+      if (error || !data?.payload) return 0;
+      const items = ((data.payload as { items?: Record<string, DiscoveryQueueEntry> }).items) ?? {};
+      const keys = Object.keys(items);
+      if (!keys.length) return 0;
+      let moved = 0;
+      for (const k of keys.slice(0, limit)) {
+        const entry = items[k];
+        if (!entry) {
+          delete items[k];
+          continue;
+        }
+        const docId = toFirestoreQueueDocId(k);
+        await setFirestoreDoc('discovery_queue', docId, {
+          ...entry,
+          kind: entry.kind,
+          source_id: entry.sourceId ?? null,
+          updated_at: new Date().toISOString(),
+        });
+        delete items[k];
+        moved++;
+      }
+      await admin
+        .from(SHARED_OVERFLOW_TABLE)
+        .upsert(
+          {
+            cache_key: SHARED_OVERFLOW_KEY,
+            payload: { version: 1, updatedAt: new Date().toISOString(), items },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'cache_key' },
+        );
+      return moved;
+    } catch {
+      return 0;
+    }
   }
 
   async acknowledgeDurable(key: string, resolvedValue?: string | null): Promise<void> {
