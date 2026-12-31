@@ -25,8 +25,10 @@ import {
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
 import {
+  flushPersistentCatalogCacheToSupabase,
   getPersistentListSnapshot,
   getPersistentRecentFirebaseJobs,
+  hydratePersistentCatalogCacheFromSupabase,
   recordRecentlySavedFirebaseJobs,
   savePersistentListSnapshot,
 } from '../services/catalog/persistentCatalogCache.js';
@@ -39,6 +41,101 @@ import {
 } from '../services/catalog/jobFreshness.js';
 import { resolveApplicationChannel } from '../services/jobDiscovery/companyContactExtractor.js';
 import { isExactCanonicalLinkedInJobUrl, normalizeJobApplicationUrls } from '../services/ingestion/directApply.js';
+
+export function buildJobsListCacheKey(params: { sort: string; market: string; page: number; limit: number }): string {
+  return JSON.stringify({
+    q: '',
+    location: '',
+    company: '',
+    source: '',
+    workMode: '',
+    experience: '',
+    employmentType: '',
+    category: '',
+    driveType: '',
+    skill: '',
+    postedWithinDays: null,
+    hasSalary: false,
+    salaryMin: null,
+    salaryMax: null,
+    sort: params.sort,
+    market: params.market,
+    remote: undefined,
+    page: params.page,
+    limit: params.limit,
+  });
+}
+
+let prewarmRunning = false;
+
+/**
+ * Automatic startup & periodic prewarmer for the default Home feed (`limit=50` & `limit=20`).
+ * Hydrates durable snapshots from Supabase `mv_catalog_cache`, executes one bounded indexed
+ * RPC call (no parallel 8-source fanout), merges persistent Firebase-only jobs with zero
+ * extra Firestore reads, and persists the fresh verified snapshot back to `mv_catalog_cache`.
+ */
+export async function prewarmHomeCatalogSnapshot(): Promise<{ warmed: boolean; total: number; itemsCount: number }> {
+  if (prewarmRunning || !env.hasSupabasePublic) return { warmed: false, total: 0, itemsCount: 0 };
+  prewarmRunning = true;
+  try {
+    await hydratePersistentCatalogCacheFromSupabase();
+    const supabase = getSupabasePublicClient();
+    let rpcRes: { data: unknown; error: { message?: string } | null } = { data: null, error: { message: 'not_started' } };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      rpcRes = await Promise.race([
+        supabase.rpc('list_fresh_jobs_page', {
+          p_market: 'india',
+          p_category: '',
+          p_experience: '',
+          p_remote: null,
+          p_sort: 'newest',
+          p_limit: 50,
+          p_offset: 0,
+          p_max_age_days: MAX_JOB_AGE_DAYS,
+        }),
+        new Promise<{ data: null; error: { message: string } }>((resolve) =>
+          setTimeout(() => resolve({ data: null, error: { message: 'prewarm_timeout' } }), 12_000),
+        ),
+      ]);
+      if (!rpcRes.error && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) break;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+    }
+    if (rpcRes.error || !Array.isArray(rpcRes.data) || rpcRes.data.length === 0) {
+      return { warmed: false, total: 0, itemsCount: 0 };
+    }
+    const rows = rpcRes.data as Array<Record<string, unknown>>;
+    const sbItems = rows.map((r) => mapJobCard(r));
+    const persistentFb = getPersistentRecentFirebaseJobs({ market: 'india' });
+    const sbTotal = Number(rows[0].total_count ?? rows.length);
+    const merged50 = mergeAndRankHybridJobs(persistentFb, sbItems, 'newest', 50, {
+      indiaFirst: true,
+      balanceSources: true,
+      applyPriorityMix: true,
+      ensureSources: DISCOVERY_FEED_SOURCES,
+      ensurePerSource: 2,
+    });
+    const nowMs = Date.now();
+    for (const [market, lim] of [['', 50], ['india', 50], ['', 20], ['india', 20]] as const) {
+      const items = lim === 50 ? merged50 : merged50.slice(0, lim);
+      const payload = {
+        items,
+        total: Math.max(sbTotal, items.length),
+        page: 1,
+        limit: lim,
+        nextCursor: items.length >= lim ? '2' : null,
+      };
+      const key = buildJobsListCacheKey({ sort: 'newest', market, page: 1, limit: lim });
+      jobsListCache.set(key, { value: payload, expiresAt: nowMs + JOBS_LIST_TTL_MS });
+      savePersistentListSnapshot(key, payload, nowMs);
+    }
+    await flushPersistentCatalogCacheToSupabase().catch(() => false);
+    return { warmed: true, total: sbTotal, itemsCount: merged50.length };
+  } catch {
+    return { warmed: false, total: 0, itemsCount: 0 };
+  } finally {
+    prewarmRunning = false;
+  }
+}
 
 export const recruitmentRouter = Router();
 

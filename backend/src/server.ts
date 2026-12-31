@@ -12,7 +12,11 @@ import {
   drainSpillQueueOnce,
   hydrateFirestoreQuotaFromLedger,
 } from './services/catalog/spillRecovery.js';
-import { hydratePersistentCatalogCacheFromSupabase } from './services/catalog/persistentCatalogCache.js';
+import {
+  hydratePersistentCatalogCacheFromSupabase,
+} from './services/catalog/persistentCatalogCache.js';
+import { prewarmHomeCatalogSnapshot } from './routes/recruitment.routes.js';
+import { sharedDiscoveryQueue } from './services/ingestion/discoveryQueue.js';
 import { firestoreQuota, isFirestoreConfigured } from './lib/firestore.js';
 
 const app = createApp();
@@ -22,9 +26,15 @@ app.listen(env.PORT, () => {
   if (process.env.RENDER_GIT_COMMIT && process.env.MV_RENDER_BROWSER_PROBE==='true') void checkBrowser();
   void recoverInterruptedHireDoorScan().catch(() => {});
   if (env.hasSupabaseAdmin) {
-    // Hydrate persisted daily Firestore quota & durable hybrid catalog cache across Render restarts.
+    // Hydrate persisted daily Firestore quota & durable hybrid catalog cache across Render restarts,
+    // then immediately prewarm the default Home snapshots without waiting for a user request.
     void hydrateFirestoreQuotaFromLedger().catch(() => {});
-    void hydratePersistentCatalogCacheFromSupabase().catch(() => {});
+    void hydratePersistentCatalogCacheFromSupabase()
+      .then(() => prewarmHomeCatalogSnapshot())
+      .catch(() => {});
+    setInterval(() => {
+      void prewarmHomeCatalogSnapshot().catch(() => {});
+    }, 15 * 60_000).unref();
     // Adaptive spill-queue recovery: scales batch size & frequency to remaining quota,
     // reserving headroom for automatic discovery (zero calls while remote 429 cooldown is active).
     if (isFirestoreConfigured()) {
@@ -39,6 +49,7 @@ app.listen(env.PORT, () => {
           });
           if (plan.shouldRun && plan.batchSize > 0) {
             await drainSpillQueueOnce({ limit: plan.batchSize }).catch(() => {});
+            await sharedDiscoveryQueue.drainSharedOverflowToFirestore(Math.min(25, plan.batchSize)).catch(() => {});
           }
           scheduleNextSpill(plan.nextIntervalMs);
         }, delayMs).unref();
