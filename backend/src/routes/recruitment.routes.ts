@@ -46,7 +46,12 @@ import {
   resolveFreshnessTimestamp,
 } from '../services/catalog/jobFreshness.js';
 import { normalizeSkillsList } from '../services/catalog/skillsFormatter.js';
-import { cleanJobTitle, normalizeCompanyDisplayName } from '../services/catalog/titleCompanyNormalizer.js';
+import {
+  cleanJobTitle,
+  normalizeCompanyDisplayName,
+  normalizeCountryDisplay,
+  normalizeLocationDisplay,
+} from '../services/catalog/titleCompanyNormalizer.js';
 import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
@@ -264,9 +269,9 @@ function mapJobCard(row: Record<string, unknown>) {
     null;
   return {
     id: row.id,
-    title: row.title,
+    title: cleanJobTitle(row.title, row.company_name) ?? row.title,
     companyId: row.company_id ?? undefined,
-    companyName: row.company_name,
+    companyName: normalizeCompanyDisplayName(row.company_name) || row.company_name,
     companyLogoUrl: fallbackLogo ?? undefined,
     company:
       fallbackLogo ||
@@ -280,8 +285,8 @@ function mapJobCard(row: Record<string, unknown>) {
         : row.company && typeof row.company === 'object'
           ? row.company
           : undefined,
-    location: row.location ?? undefined,
-    country: row.country ?? undefined,
+    location: normalizeLocationDisplay(row.location) ?? row.location ?? undefined,
+    country: normalizeCountryDisplay(row.country) ?? row.country ?? undefined,
     remote: Boolean(row.remote),
     employmentType: row.employment_type ?? undefined,
     experienceLevel: row.experience_level ?? undefined,
@@ -873,6 +878,8 @@ function mergeHybridJobItems(
             ...card,
             title,
             companyName: companyName || card.companyName,
+            location: normalizeLocationDisplay(card.location) ?? card.location,
+            country: normalizeCountryDisplay(card.country) ?? card.country,
             skills: normalizeSkillsList(card.skills),
             postedDateSource: resolved.source,
             freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
@@ -1056,6 +1063,8 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
           ...card,
           title,
           companyName: companyName || card.companyName,
+          location: normalizeLocationDisplay(card.location) ?? card.location,
+          country: normalizeCountryDisplay(card.country) ?? card.country,
           skills: normalizeSkillsList(card.skills),
           postedDateSource: resolved.source,
           freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
@@ -1253,6 +1262,8 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
       ...cached,
       title,
       companyName: companyName || cached.companyName,
+      location: normalizeLocationDisplay(cached.location) ?? cached.location,
+      country: normalizeCountryDisplay(cached.country) ?? cached.country,
       skills: normalizeSkillsList(cached.skills),
       addedLabel: formatAddedLabel(
         typeof cached.firstDiscoveredAt === 'string' ? cached.firstDiscoveredAt : null,

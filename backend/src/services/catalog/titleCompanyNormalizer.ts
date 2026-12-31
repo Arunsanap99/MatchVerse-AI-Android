@@ -72,9 +72,105 @@ export function normalizeCompanyDisplayName(rawName: unknown): string {
  * website/ATS branding, and duplicate whitespace — without altering genuine role names.
  * Returns null if the title is invalid/placeholder (never fabricates titles).
  */
+const COUNTRY_CODE_NAMES: Record<string, string> = {
+  in: 'India',
+  cn: 'China',
+  tw: 'Taiwan',
+  us: 'United States',
+  uk: 'United Kingdom',
+  gb: 'United Kingdom',
+  de: 'Germany',
+  fr: 'France',
+  nl: 'Netherlands',
+  es: 'Spain',
+  it: 'Italy',
+  pl: 'Poland',
+  pt: 'Portugal',
+  se: 'Sweden',
+  ch: 'Switzerland',
+  at: 'Austria',
+  be: 'Belgium',
+  ie: 'Ireland',
+  ca: 'Canada',
+  au: 'Australia',
+  nz: 'New Zealand',
+  sg: 'Singapore',
+  my: 'Malaysia',
+  jp: 'Japan',
+  kr: 'South Korea',
+  hk: 'Hong Kong',
+  vn: 'Vietnam',
+  th: 'Thailand',
+  id: 'Indonesia',
+  ph: 'Philippines',
+  ae: 'United Arab Emirates',
+  sa: 'Saudi Arabia',
+  br: 'Brazil',
+  mx: 'Mexico',
+  za: 'South Africa',
+  il: 'Israel',
+  cz: 'Czech Republic',
+  hu: 'Hungary',
+  ro: 'Romania',
+  fi: 'Finland',
+  dk: 'Denmark',
+  no: 'Norway',
+};
+
+/**
+ * Converts trailing or standalone 2-letter ISO country codes into full English country names
+ * (e.g. "Suzhou, cn" -> "Suzhou, China", "Taipei, tw" -> "Taipei, Taiwan", "Bengaluru, in" -> "Bengaluru, India").
+ */
+export function normalizeLocationDisplay(rawLocation: unknown): string | null {
+  if (typeof rawLocation !== 'string') return null;
+  let loc = rawLocation.replace(/\s+/g, ' ').trim();
+  if (!loc) return null;
+  // Exact 2-letter country code
+  const lower = loc.toLowerCase();
+  if (COUNTRY_CODE_NAMES[lower]) return COUNTRY_CODE_NAMES[lower];
+  // Trailing ", xx" ISO code (case-insensitive)
+  loc = loc.replace(/,\s*([a-z]{2})\s*$/i, (_m, code: string) => {
+    const mapped = COUNTRY_CODE_NAMES[code.toLowerCase()];
+    return mapped ? `, ${mapped}` : _m;
+  });
+  return loc;
+}
+
+export function normalizeCountryDisplay(rawCountry: unknown): string | null {
+  if (typeof rawCountry !== 'string') return null;
+  const clean = rawCountry.trim();
+  if (!clean) return null;
+  return COUNTRY_CODE_NAMES[clean.toLowerCase()] ?? clean;
+}
+
+/**
+ * Strips redundant non-Latin translated segments (CJK / Hangul / Thai) from bilingual
+ * job titles when a complete English designation is already present.
+ * Never fabricates translations — if no English designation exists, returns the original title.
+ */
+function stripBilingualTranslation(title: string): string {
+  if (!/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/.test(title)) return title;
+  // Normalize full-width parentheses/punctuation before stripping translated CJK tail
+  let cleaned = title
+    .replace(/（/g, ' (')
+    .replace(/）/g, ') ')
+    .replace(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+(?:[\s_\-–—/|()]*[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+)*/g, ' ')
+    // Remove leftover trailing internal tags like "_EM" or duplicate "(OBC)" after CJK removal
+    .replace(/\s*_\s*[A-Z]{1,4}\s*$/i, '')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '')
+    .trim();
+  // Deduplicate repeated trailing parenthetical tag like "(OBC) (OBC)"
+  cleaned = cleaned.replace(/(\([^)]+\))\s*\1\s*$/i, '$1').trim();
+  // Only accept if a meaningful English designation remains
+  if (/[a-zA-Z]{3,}/.test(cleaned) && cleaned.length >= 4) return cleaned;
+  return title;
+}
+
 export function cleanJobTitle(rawTitle: unknown, rawCompany?: unknown): string | null {
   if (typeof rawTitle !== 'string') return null;
-  let title = rawTitle.replace(/\s+/g, ' ').trim();
+  let title = stripBilingualTranslation(rawTitle.replace(/\s+/g, ' ').trim());
   if (!isValidPublicJobTitle(title)) return null;
 
   // Remove `@ Company` suffix (e.g. "Software Development Engineer 2 @ Sarvam")
