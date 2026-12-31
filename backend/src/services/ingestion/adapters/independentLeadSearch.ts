@@ -20,22 +20,24 @@ export type IndependentLeadSourceId = (typeof INDEPENDENT_LEAD_SOURCE_IDS)[numbe
 
 const SOURCE_QUERIES: Record<IndependentLeadSourceId, string[]> = {
   talentd: [
-    'site:talentd.in fresher OR intern OR software engineer hiring India 2026',
-    'site:talentd.in developer OR analyst OR off campus drive India 2026',
+    'site:talentd.in (software engineer OR full stack OR MERN OR java OR python) fresher OR intern India 2026',
+    'site:talentd.in (AI OR data science OR devops OR cloud OR cybersecurity OR QA OR android) hiring India 2026',
+    'site:talentd.in (UI UX OR IT support OR off campus drive) India 2026',
   ],
   freshershunt: [
-    'site:freshershunt.in off campus drive OR fresher hiring India 2026',
-    'site:freshershunt.in internship OR software engineer recruitment India 2026',
-    'site:freshershunt.in "apply now" (intern OR trainee OR analyst OR developer) India 2026',
-    'site:freshershunt.in (careers OR workday OR greenhouse OR lever OR smartrecruiters) hiring India',
+    'site:freshershunt.in (software engineer OR developer OR full stack OR java OR python) off campus India 2026',
+    'site:freshershunt.in (internship OR fresher OR graduate trainee) (AI OR data OR cloud OR QA OR android) India 2026',
+    'site:freshershunt.in "apply now" (MERN OR devops OR cybersecurity OR UI UX OR IT support) India 2026',
+    'site:freshershunt.in (careers OR workday OR greenhouse OR lever OR smartrecruiters) software hiring India',
   ],
   freshersvoice: [
-    'site:freshersvoice.com off campus OR fresher recruitment India 2026',
-    'site:freshersvoice.com software engineer OR intern hiring India 2026',
+    'site:freshersvoice.com (software engineer OR full stack OR java OR python) off campus India 2026',
+    'site:freshersvoice.com (intern OR fresher OR graduate) (AI OR data OR cloud OR QA OR devops OR android) India 2026',
   ],
   weekday: [
-    'site:jobs.weekday.works software engineer OR developer India',
-    'site:jobs.weekday.works backend OR frontend OR fullstack OR AI India',
+    'site:jobs.weekday.works (software engineer OR full stack OR MERN OR backend OR frontend) India',
+    'site:jobs.weekday.works (AI OR ML OR data science OR devops OR cloud OR cybersecurity OR android) India',
+    'site:jobs.weekday.works (QA OR SDET OR UI UX OR python OR java) startup India',
   ],
 };
 

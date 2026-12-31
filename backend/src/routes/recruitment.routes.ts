@@ -325,10 +325,12 @@ function mergeHybridJobItems(
   limit: number,
   indiaFirst = false,
   balanceSources = false,
+  applyPriorityMix = false,
 ): Record<string, unknown>[] {
   return mergeAndRankHybridJobs(primary, secondary, sort, limit, {
     indiaFirst,
     balanceSources,
+    applyPriorityMix,
     ensureSources: balanceSources ? DISCOVERY_FEED_SOURCES : undefined,
     ensurePerSource: 2,
   });
@@ -658,6 +660,7 @@ function mergeHybridJobItems(
           sort,
           limit,
           indiaFirst,
+          isDefaultHomeFeed,
           isDefaultHomeFeed,
         );
         const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;

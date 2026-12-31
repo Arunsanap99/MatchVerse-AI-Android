@@ -4,6 +4,11 @@ import {
   isJobWithinFreshnessWindow,
 } from './jobFreshness.js';
 import { isIndiaEligibleLocation } from './catalogProvider.js';
+import {
+  allocateDiscoverySlots,
+  classifyDiscoverySegment,
+  discoveryPriorityRank,
+} from '../ingestion/discoveryPriority.js';
 
 export const DISCOVERY_FEED_SOURCES = [
   'hiredoor',
@@ -136,6 +141,49 @@ export function balanceSourceDiversity(
   return picked.slice(0, limit);
 }
 
+/**
+ * Enforces the 80 / 10 / 10 Home recommendation mix while preserving freshness-first order
+ * (Today -> 24h -> 7d -> 30d) inside each segment and filling unused slots gracefully.
+ */
+export function applyDiscoveryPriorityMix(
+  sorted: Record<string, unknown>[],
+  limit: number,
+): Record<string, unknown>[] {
+  if (sorted.length <= 1 || limit <= 0) return sorted.slice(0, Math.max(0, limit));
+  const quotas = allocateDiscoverySlots(limit);
+  const buckets: Record<'indian_tech' | 'indian_non_tech' | 'intl_remote_eligible' | 'other', Record<string, unknown>[]> = {
+    indian_tech: [],
+    indian_non_tech: [],
+    intl_remote_eligible: [],
+    other: [],
+  };
+  for (const item of sorted) {
+    buckets[classifyDiscoverySegment(item)].push(item);
+  }
+  const picked: Record<string, unknown>[] = [];
+  const pickedSet = new Set<Record<string, unknown>>();
+  const take = (arr: Record<string, unknown>[], count: number) => {
+    for (let i = 0; i < arr.length && count > 0 && picked.length < limit; i++) {
+      const item = arr[i];
+      if (pickedSet.has(item)) continue;
+      picked.push(item);
+      pickedSet.add(item);
+      count--;
+    }
+  };
+  take(buckets.indian_tech, quotas.indian_tech);
+  take(buckets.indian_non_tech, quotas.indian_non_tech);
+  take(buckets.intl_remote_eligible, quotas.intl_remote_eligible);
+  // Fill any remaining slots with the freshest eligible items across segments (Indian tech first)
+  if (picked.length < limit) {
+    for (const seg of ['indian_tech', 'indian_non_tech', 'intl_remote_eligible', 'other'] as const) {
+      take(buckets[seg], limit - picked.length);
+      if (picked.length >= limit) break;
+    }
+  }
+  return picked.slice(0, limit);
+}
+
 export function mergeAndRankHybridJobs(
   primary: Record<string, unknown>[],
   secondary: Record<string, unknown>[],
@@ -144,6 +192,7 @@ export function mergeAndRankHybridJobs(
   options?: {
     indiaFirst?: boolean;
     balanceSources?: boolean;
+    applyPriorityMix?: boolean;
     maxPerSource?: number;
     ensureSources?: readonly string[];
     ensurePerSource?: number;
@@ -179,7 +228,9 @@ export function mergeAndRankHybridJobs(
       return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
     }
     if (options?.indiaFirst) {
-      const rankDiff = indiaPriorityRank(a) - indiaPriorityRank(b);
+      const rankDiff = options.applyPriorityMix
+        ? discoveryPriorityRank(a) - discoveryPriorityRank(b)
+        : indiaPriorityRank(a) - indiaPriorityRank(b);
       if (rankDiff !== 0) return rankDiff;
     }
     const bucketA = freshnessBucketRank(
@@ -197,6 +248,17 @@ export function mergeAndRankHybridJobs(
     if (bucketA !== bucketB) return bucketA - bucketB;
     return (Date.parse(String(b.postedAt ?? b.firstDiscoveredAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? a.firstDiscoveredAt ?? '')) || 0);
   });
+
+  if (options?.applyPriorityMix && sort === 'newest') {
+    const preBalanced = options.balanceSources
+      ? balanceSourceDiversity(merged, merged.length, {
+          maxPerSource: options.maxPerSource ?? Math.max(4, Math.ceil(limit * 0.2)),
+          ensureSources: options.ensureSources,
+          ensurePerSource: options.ensurePerSource,
+        })
+      : merged;
+    return applyDiscoveryPriorityMix(preBalanced, limit);
+  }
 
   if (options?.balanceSources && sort === 'newest') {
     return balanceSourceDiversity(merged, limit, {

@@ -2,6 +2,7 @@ import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from '../exactJobSearch.js';
 import { extractExactLinkedInJob } from '../universalResolver.js';
 import { INDIA_STATES_AND_UTS } from './panIndiaDiscovery.js';
+import { buildWeightedRotation, INDIAN_TECH_ROLE_TRACKS } from '../discoveryPriority.js';
 import type { RawJobCandidate } from '../types.js';
 
 export interface LinkedInPublicDiscoveryStats {
@@ -24,19 +25,34 @@ interface LinkedInSearchProfile {
   weight: number; // Higher weight = appears more often in Tech/Intern/Fresher-first rotation
 }
 
-const SEARCH_PROFILES: LinkedInSearchProfile[] = [
-  { id: 'swe', label: 'Software Engineering', terms: 'Software Engineer Developer', weight: 3 },
-  { id: 'fresher_intern', label: 'Internships & Freshers', terms: 'Intern Fresher Graduate Engineer', weight: 3 },
-  { id: 'ai_ml_sec', label: 'AI/ML & Cybersecurity', terms: 'AI ML Data Scientist Cybersecurity', weight: 2 },
-  { id: 'startup_remote', label: 'Startups & Remote India', terms: 'Remote India Startup Engineer', weight: 2 },
-  { id: 'product_data', label: 'Product & Data', terms: 'Product Manager Data Analyst', weight: 1 },
+const TECH_PROFILES: LinkedInSearchProfile[] = INDIAN_TECH_ROLE_TRACKS.map((t) => ({
+  id: t.id,
+  label: t.label,
+  terms: t.terms,
+  weight: 1,
+}));
+
+const NON_TECH_PROFILES: LinkedInSearchProfile[] = [
   { id: 'non_tech', label: 'Non-Tech / Business', terms: 'Marketing HR Finance Sales Operations', weight: 1 },
   { id: 'core_eng', label: 'Core Engineering & Ops', terms: 'Mechanical Civil Electrical Engineer', weight: 1 },
 ];
 
-// Weighted rotation ring: Tech, internships & freshers receive higher frequency without excluding Non-Tech.
-const ROTATION_RING: LinkedInSearchProfile[] = SEARCH_PROFILES.flatMap((p) =>
-  Array.from({ length: p.weight }, () => p),
+const INTL_REMOTE_PROFILES: LinkedInSearchProfile[] = [
+  { id: 'intl_remote_swe', label: 'International Remote Software (India Eligible)', terms: 'Remote Worldwide APAC Software Engineer Full Stack', weight: 1 },
+  { id: 'intl_remote_ai', label: 'International Remote AI/Cloud (India Eligible)', terms: 'Remote Global Anywhere AI ML Cloud DevOps', weight: 1 },
+];
+
+const SEARCH_PROFILES: LinkedInSearchProfile[] = [
+  ...TECH_PROFILES,
+  ...NON_TECH_PROFILES,
+  ...INTL_REMOTE_PROFILES,
+];
+
+// Exact 20-slot 80 / 10 / 10 rotation ring: 16 Indian Tech : 2 Indian Non-Tech : 2 Intl Remote eligible for Indians.
+const ROTATION_RING: LinkedInSearchProfile[] = buildWeightedRotation(
+  TECH_PROFILES,
+  NON_TECH_PROFILES,
+  INTL_REMOTE_PROFILES,
 );
 
 const CHECKPOINT_ID = 'linkedin_public_search';

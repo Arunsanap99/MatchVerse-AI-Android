@@ -3,6 +3,11 @@ import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../directApply.js';
 import { getConfiguredSearchProviders } from '../exactJobSearch.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from '../universalResolver.js';
+import {
+  buildWeightedRotation,
+  DISCOVERY_PRIORITY_WEIGHTS,
+  INDIAN_TECH_ROLE_TRACKS,
+} from '../discoveryPriority.js';
 import type { RawJobCandidate } from '../types.js';
 
 export interface IndiaRegion {
@@ -52,15 +57,48 @@ export const INDIA_STATES_AND_UTS: IndiaRegion[] = [
   { code: 'LD', name: 'Lakshadweep', kind: 'ut', hubs: ['Kavaratti'] },
 ];
 
-/** Tech-first category ordering while covering Non-Tech, core engineering, services, freshers & startups. */
-export const PAN_INDIA_CATEGORIES = [
-  { id: 'software_it', label: 'Software / IT / AI / Cybersecurity', terms: 'Software Engineer Developer' },
-  { id: 'fresher_intern', label: 'Freshers / Internships / Graduate', terms: 'Software Intern Fresher Graduate Engineer' },
-  { id: 'startup', label: 'IT Startups & Product Engineering', terms: 'Product Engineer Backend Frontend AI Startup' },
-  { id: 'non_tech', label: 'Non-Tech / HR / Marketing / Finance / Sales', terms: 'Marketing HR Finance Sales Analyst' },
-  { id: 'core_eng', label: 'Mechanical / Civil / Electrical / Manufacturing', terms: 'Mechanical Civil Electrical Engineer' },
-  { id: 'services', label: 'Healthcare / Banking / Education / Retail / Logistics', terms: 'Operations Retail Banking Logistics' },
-] as const;
+/**
+ * 80 / 10 / 10 discovery categories:
+ * - 80% Indian technology jobs (all 14 tech tracks + freshers & internships, startups/MNCs/product/service/emerging)
+ * - 10% Indian non-tech jobs
+ * - 10% International remote jobs eligible for Indians
+ */
+export interface PanIndiaCategory {
+  id: string;
+  label: string;
+  terms: string;
+  segment: 'indian_tech' | 'indian_non_tech' | 'intl_remote_eligible';
+}
+
+export const PAN_INDIA_TECH_CATEGORIES: readonly PanIndiaCategory[] = INDIAN_TECH_ROLE_TRACKS.map((t) => ({
+  id: t.id,
+  label: t.label,
+  terms: `${t.terms} ${t.companyStyles}`,
+  segment: 'indian_tech' as const,
+}));
+
+export const PAN_INDIA_NON_TECH_CATEGORIES: readonly PanIndiaCategory[] = [
+  { id: 'non_tech_biz', label: 'Non-Tech / HR / Marketing / Finance / Sales', terms: 'Marketing HR Finance Sales Business Development Operations', segment: 'indian_non_tech' },
+  { id: 'non_tech_core', label: 'Core Engineering & Services', terms: 'Mechanical Civil Electrical Healthcare Banking Logistics', segment: 'indian_non_tech' },
+];
+
+export const PAN_INDIA_INTL_REMOTE_CATEGORIES: readonly PanIndiaCategory[] = [
+  { id: 'intl_remote_tech', label: 'International Remote Eligible for Indians', terms: 'Remote Worldwide APAC Software Engineer Developer Full Stack', segment: 'intl_remote_eligible' },
+  { id: 'intl_remote_ai_cloud', label: 'International Remote AI/Cloud/DevOps', terms: 'Remote Global Anywhere AI ML Cloud DevOps Python', segment: 'intl_remote_eligible' },
+];
+
+export const PAN_INDIA_CATEGORIES: readonly PanIndiaCategory[] = [
+  ...PAN_INDIA_TECH_CATEGORIES,
+  ...PAN_INDIA_NON_TECH_CATEGORIES,
+  ...PAN_INDIA_INTL_REMOTE_CATEGORIES,
+];
+
+/** Exact 20-slot weighted rotation ring: 16 Indian Tech (80%) : 2 Indian Non-Tech (10%) : 2 Intl Remote (10%). */
+export const PAN_INDIA_ROTATION_RING: readonly PanIndiaCategory[] = buildWeightedRotation(
+  PAN_INDIA_TECH_CATEGORIES,
+  PAN_INDIA_NON_TECH_CATEGORIES,
+  PAN_INDIA_INTL_REMOTE_CATEGORIES,
+);
 
 const ATS_ONLY_DOMAINS = [
   'boards.greenhouse.io',
@@ -173,6 +211,8 @@ export function getPanIndiaDiscoveryStatus() {
     totalRegions: INDIA_STATES_AND_UTS.length,
     totalHubs: INDIA_STATES_AND_UTS.reduce((sum, r) => sum + r.hubs.length, 0),
     categoriesCount: PAN_INDIA_CATEGORIES.length,
+    rotationRingSize: PAN_INDIA_ROTATION_RING.length,
+    priorityWeights: DISCOVERY_PRIORITY_WEIGHTS,
     providersConfigured: getConfiguredSearchProviders().filter((p) => p === 'tavily' || p === 'exa'),
   };
 }
@@ -269,6 +309,7 @@ async function runProviderQuery(
         query,
         search_depth: 'basic',
         max_results: maxResults,
+        days: 7, // Prioritize jobs posted within 7 days (still capped by 30-day freshness window)
         include_domains: includeDomains,
         exclude_domains: SPAM_EXCLUDE_DOMAINS,
         include_answer: false,
@@ -389,10 +430,10 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
     ? PAN_INDIA_CATEGORIES.find((c) => c.id === options.category || c.label.toLowerCase().includes(options.category!.toLowerCase()))
     : undefined;
   const category = targetedCat ?? (options?.mode === 'startups'
-    ? PAN_INDIA_CATEGORIES.find((c) => c.id === 'startup')!
-    : PAN_INDIA_CATEGORIES[state.categoryCursor % PAN_INDIA_CATEGORIES.length]);
+    ? PAN_INDIA_TECH_CATEGORIES.find((c) => c.id === 'full_stack')!
+    : PAN_INDIA_ROTATION_RING[state.categoryCursor % PAN_INDIA_ROTATION_RING.length]);
   if (!targetedCat && options?.mode !== 'startups') {
-    state.categoryCursor = (state.categoryCursor + 1) % PAN_INDIA_CATEGORIES.length;
+    state.categoryCursor = (state.categoryCursor + 1) % PAN_INDIA_ROTATION_RING.length;
   }
 
   const seenUrls = new Set<string>();
@@ -505,7 +546,9 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
     if (!options?.city?.trim()) state.hubCursor += 1;
     const baseQuery = options?.keyword?.trim()
       ? `${options.keyword.trim()} ${cityLabel} India`
-      : `${category.terms} ${cityLabel} India`;
+      : category.segment === 'intl_remote_eligible'
+        ? `${category.terms} India eligible`
+        : `${category.terms} ${cityLabel} India`;
 
     out.regionsScanned.push(`${cityLabel}, ${region.name}`);
     if (!out.categoriesScanned.includes(category.id)) out.categoriesScanned.push(category.id);

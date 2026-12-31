@@ -5,6 +5,7 @@ import { runSourceScan, runExpirySweep, supportedSource } from './runner.js';
 import { emitScanLog } from './logStream.js';
 import { revalidatePublishedJobs } from './urlVerifier.js';
 import { MASTER_SOURCE_CATALOG } from './sourceCatalog.js';
+import { sortSourcesByDiscoveryPriority } from './discoveryPriority.js';
 export function sourceBlocker(id: string) {
   const entry = MASTER_SOURCE_CATALOG.find((s) => s.id === id);
   if (!entry) return 'Unregistered source';
@@ -142,8 +143,8 @@ export async function queue(id?: string, retry = false, scheduled = false) {
   const dueRows = r.data
     .filter(x => !scheduled || dueForScan(x))
     .filter(x => !credentialBlocker(String(x.id), stored));
-  // Equal high priority for ALL enabled & authorized sources via fair oldest-scanned-first round-robin.
-  const ids = sortSourcesFairly(dueRows);
+  // 80/10/10 Indian-tech-first scheduling with fair oldest-scanned-first rotation inside each tier.
+  const ids = sortSourcesByDiscoveryPriority(dueRows);
   for (const row of r.data) {
     const reason = credentialBlocker(row.id, stored);
     if (reason)
