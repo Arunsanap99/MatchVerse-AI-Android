@@ -167,12 +167,30 @@ export interface JobListFilter {
 const INDIANA_USA_RE = /\b(fort\s+wayne|indianapolis|south\s+bend|evansville|bloomington|lafayette|west\s+lafayette|muncie|terre\s+haute|carmel|fishers|noblesville|kokomo|elkhart|mishawaka|hammond|gary|anderson|columbus,\s*in|indiana)\b/i;
 const INDIA_MATCH_RE =
   /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|delhi|ncr|noida|gurgaon|gurugram|chennai|kolkata|ahmedabad|jaipur|kochi|indore|chandigarh|nashik|aurangabad|nagpur|surat|vadodara|coimbatore|mysuru|bhubaneswar|lucknow|kanpur|maharashtra|karnataka|tamil\s+nadu|telangana|gujarat|rajasthan|worldwide|anywhere|global|apac)\b|\bin\s*$/i;
+const FOREIGN_RESTRICTED_RE =
+  /\b(remote\s+(?:within|in)\s+the\s+u\.?s\.?|u\.?s\.?\s*only|usa\s*only|united\s+states(?:\s+only)?|united\s+kingdom(?:\s+only)?|uk\s*only|london\b|manchester\b|edinburgh\b|europe\s*only|eu\s*only|emea\s*only|latam\s*only|canada(?:\s+only)?|toronto\b|vancouver\b|australia(?:\s+only)?|sydney\b|melbourne\b|germany(?:\s+only)?|berlin\b|munich\b|france(?:\s+only)?|paris\b|sweden\b|stockholm\b|brazil\b|netherlands\b|amsterdam\b|spain\b|madrid\b|barcelona\b|poland\b|ireland\b|dublin\b|singapore\s*only|japan\s*only|tokyo\b)\b/i;
+
+const FOREIGN_COUNTRY_SET = new Set([
+  'us', 'usa', 'u.s.', 'u.s.a.', 'united states', 'united states of america',
+  'uk', 'gb', 'gbr', 'united kingdom', 'great britain', 'england', 'scotland',
+  'ca', 'can', 'canada', 'au', 'aus', 'australia', 'de', 'deu', 'germany',
+  'fr', 'fra', 'france', 'se', 'swe', 'sweden', 'br', 'bra', 'brazil',
+  'nl', 'nld', 'netherlands', 'es', 'esp', 'spain', 'it', 'ita', 'italy',
+  'pl', 'pol', 'poland', 'ie', 'irl', 'ireland', 'jp', 'jpn', 'japan',
+]);
+
+const EXPLICIT_INDIA_ELIGIBLE_GLOBAL_RE =
+  /\b(india|worldwide|anywhere|global(?:ly)?|remote\s*-\s*global|apac|asia[\s-]pacific)\b/i;
+
 export function isIndiaEligibleLocation(country?: string | null, location?: string | null): boolean {
   const c = (country ?? '').trim().toLowerCase();
   const loc = (location ?? '').trim();
-  if (c === 'us' || c === 'usa' || INDIANA_USA_RE.test(loc)) return false;
+  if (FOREIGN_COUNTRY_SET.has(c) && !INDIA_MATCH_RE.test(loc)) return false;
+  if (INDIANA_USA_RE.test(loc)) return false;
   if (c === 'in' || c === 'ind' || c === 'india') return true;
   if (INDIA_MATCH_RE.test(loc)) return true;
+  if (FOREIGN_RESTRICTED_RE.test(loc)) return false;
+  if (EXPLICIT_INDIA_ELIGIBLE_GLOBAL_RE.test(loc)) return true;
   return false;
 }
 const NON_ENGLISH_BOARD_SET = new Set(['jobtech_sweden', 'gupy']);
