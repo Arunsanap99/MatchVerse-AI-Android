@@ -45,6 +45,7 @@ import {
   resolveFreshnessTimestamp,
 } from '../services/catalog/jobFreshness.js';
 import { normalizeSkillsList } from '../services/catalog/skillsFormatter.js';
+import { cleanJobTitle, normalizeCompanyDisplayName } from '../services/catalog/titleCompanyNormalizer.js';
 import {
   extractRecruitmentEmails,
   extractRecruitmentPhones,
@@ -865,8 +866,12 @@ function mergeHybridJobItems(
           const firstDiscoveredAt =
             typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
           const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+          const companyName = normalizeCompanyDisplayName(card.companyName);
+          const title = cleanJobTitle(card.title, companyName) ?? card.title;
           return {
             ...card,
+            title,
+            companyName: companyName || card.companyName,
             skills: normalizeSkillsList(card.skills),
             postedDateSource: resolved.source,
             freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
@@ -1038,8 +1043,12 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
         const firstDiscoveredAt =
           typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
         const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+        const companyName = normalizeCompanyDisplayName(card.companyName);
+        const title = cleanJobTitle(card.title, companyName) ?? card.title;
         return {
           ...card,
+          title,
+          companyName: companyName || card.companyName,
           skills: normalizeSkillsList(card.skills),
           postedDateSource: resolved.source,
           freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
@@ -1228,11 +1237,15 @@ recruitmentRouter.get('/jobs/:jobId', async (req, res) => {
   await hydratePersistentCatalogCacheFromSupabase();
   const cached = getPersistentJobById(jobId);
   if (cached) {
+    const companyName = normalizeCompanyDisplayName(cached.companyName);
+    const title = cleanJobTitle(cached.title, companyName) ?? cached.title;
     res.setHeader('X-Catalog-Provider', 'hybrid');
     res.setHeader('X-Cache', 'PERSISTENT_DETAIL');
     res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
     res.json({
       ...cached,
+      title,
+      companyName: companyName || cached.companyName,
       skills: normalizeSkillsList(cached.skills),
       addedLabel: formatAddedLabel(
         typeof cached.firstDiscoveredAt === 'string' ? cached.firstDiscoveredAt : null,

@@ -244,7 +244,7 @@ const EXACT_LINKEDIN_RE = /^\/jobs\/view\/(?:[a-z0-9-]+-)?(\d{7,15})\/?$/i;
  *  99 = Missing, unavailable, or aggregator URL (must NEVER appear in public feeds)
  */
 const JUNK_TITLE_RE =
-  /^(page[_\s-]?title|untitled|null|undefined|n\/a|none|test|loading\.{0,3}|error|404|not found|job description|careers?|apply now|home|index)$/i;
+  /^(page[_\s-]?title|job[_\s-]?title|untitled|null|undefined|n\/a|none|test|loading\.{0,3}|error|404|not found|job description|careers?|apply now|home|index)$/i;
 
 export function isValidPublicJobTitle(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
