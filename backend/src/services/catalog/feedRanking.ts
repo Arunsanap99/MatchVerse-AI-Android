@@ -21,8 +21,50 @@ export const DISCOVERY_FEED_SOURCES = [
   'weekday',
 ] as const;
 
+const TRACKING_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'gh_src',
+  'ref',
+  'referrer',
+  'source',
+  'src',
+  'trk',
+  'trkinfo',
+  'fbclid',
+  'gclid',
+  'mc_cid',
+  'mc_eid',
+]);
+
+/**
+ * Normalizes an apply URL for deduplication while PRESERVING job-identifying query
+ * parameters (e.g. `?id=`, `?gh_jid=`, `?jobId=`, `?req=`, `?jk=`, `?ashby_jid=`).
+ * Only strips known marketing/tracking params and fragments.
+ */
+export function canonicalJobUrlForDedup(rawUrl: string | null | undefined): string {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    const kept: Array<[string, string]> = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      if (kl.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(kl)) continue;
+      kept.push([kl, v.trim()]);
+    }
+    kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const qs = kept.length ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')}` : '';
+    return `${u.hostname.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${qs}`;
+  } catch {
+    return rawUrl.split('#')[0].toLowerCase().trim();
+  }
+}
+
 export function dedupKeyForJobCard(item: Record<string, unknown>): string {
-  const apply = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
+  const apply = canonicalJobUrlForDedup(typeof item.applyUrl === 'string' ? item.applyUrl : '');
   if (apply) return `url::${apply}`;
   const company = typeof item.companyName === 'string' ? item.companyName.toLowerCase().trim() : '';
   const title = typeof item.title === 'string' ? item.title.toLowerCase().trim() : '';

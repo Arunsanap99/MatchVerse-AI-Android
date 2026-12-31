@@ -30,7 +30,10 @@ import {
 } from '../ingestion/leadResolver.js';
 import { boards } from '../ingestion/urlVerifier.js';
 import { discoverCompanyIntelligence, needsCompanyIntelligence } from './companyIntelligence.js';
-import { recordRecentlySavedFirebaseJobs } from './persistentCatalogCache.js';
+import {
+  flushPersistentCatalogCacheToSupabase,
+  recordRecentlySavedFirebaseJobs,
+} from './persistentCatalogCache.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../ingestion/adapters/ats.js';
 
 const boardsByNormName = new Map<string, Array<{ type: SupportedAtsType; slug: string; name: string }>>();
@@ -589,6 +592,7 @@ export async function persistJobsToFirestorePrimary(
         expiresAt: j.expires_at,
       }));
     recordRecentlySavedFirebaseJobs(publishedCards);
+    void flushPersistentCatalogCacheToSupabase().catch(() => {});
   }
   return {
     companies,

@@ -22,6 +22,7 @@ import {
 } from '../services/catalog/catalogProvider.js';
 import { resolveJobCompanyLogoFallback } from '../services/ingestion/companyLogos.js';
 import {
+  canonicalJobUrlForDedup,
   DISCOVERY_FEED_SOURCES,
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
@@ -1019,9 +1020,13 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
 
     let sbItems: Array<Record<string, unknown>> = [];
     let sbTotal = 0;
+    let sbFailed = false;
     if (env.hasSupabasePublic) {
       try {
         const supabase = getSupabasePublicClient();
+        // Fetch a slightly wider prefix window on page 1+ so combined Firebase + Supabase
+        // sorting by `first_discovered_at DESC` stays accurate across ALL pagination pages.
+        const sbRangeEnd = Math.min(offset + limit + Math.min(fbItems.length, 50) - 1, 999);
         let query = supabase
           .from('jobs')
           .select(CARD_COLUMNS, { count: 'estimated' })
@@ -1031,7 +1036,7 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
           .gte('first_discovered_at', cutoffIso)
           .order('first_discovered_at', { ascending: false, nullsFirst: false })
           .order('id')
-          .range(offset, offset + limit - 1);
+          .range(Math.max(0, offset - Math.min(fbItems.length, offset)), sbRangeEnd);
         if (market === 'india') {
           query = query
             .neq('source_id', 'jobtech_sweden')
@@ -1046,20 +1051,23 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
         if (!sbRes.error && Array.isArray(sbRes.data)) {
           sbItems = (sbRes.data as Array<Record<string, unknown>>).map((r) => mapJobCard(r));
           sbTotal = sbRes.count ?? sbItems.length;
+        } else {
+          sbFailed = true;
         }
       } catch (err) {
+        sbFailed = true;
         logError('recruitment.jobs.recentlyAdded.supabase', err);
       }
     }
 
-    // Deduplicate across Firebase-only persistent cache + Supabase rows and order strictly
-    // by immutable `firstDiscoveredAt DESC` (with pagination only on combined page 1+).
+    // Deduplicate across Firebase-only persistent cache + Supabase rows preserving
+    // job-identifying query parameters (`?id=`, `?gh_jid=`, `?jobId=`, etc.).
     const seenIds = new Set<string>();
     const seenUrls = new Set<string>();
     const combined: Array<Record<string, unknown>> = [];
     const pushUnique = (item: Record<string, unknown>) => {
       const id = String(item.id ?? '').trim();
-      const url = typeof item.applyUrl === 'string' ? item.applyUrl.split('?')[0].toLowerCase().trim() : '';
+      const url = canonicalJobUrlForDedup(typeof item.applyUrl === 'string' ? item.applyUrl : '');
       if (!id || seenIds.has(id) || (url && seenUrls.has(url))) return;
       seenIds.add(id);
       if (url) seenUrls.add(url);
@@ -1072,17 +1080,18 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
       return db - da;
     });
 
-    const pageItems = page === 1
-      ? combined.slice(0, limit)
-      : sbItems.slice(0, limit);
+    const pageStart = page === 1 ? 0 : Math.min(combined.length, Math.min(offset, fbItems.length));
+    const pageItems = combined.slice(pageStart, pageStart + limit);
     const enriched = await enrichJobCardsWithCompanyLogos(pageItems);
     const total = Math.max(sbTotal + fbItems.length, combined.length);
+    const hasMore = sbFailed ? page === 1 : offset + enriched.length < total && enriched.length > 0;
     const payload = {
       items: enriched,
       total,
       page,
       limit,
-      nextCursor: offset + enriched.length < total && enriched.length > 0 ? String(page + 1) : null,
+      partial: sbFailed || undefined,
+      nextCursor: hasMore ? String(page + 1) : null,
       orderedBy: 'first_discovered_at_desc',
     };
     if (enriched.length > 0) {
