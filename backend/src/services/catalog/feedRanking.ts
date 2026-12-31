@@ -277,14 +277,14 @@ export function mergeAndRankHybridJobs(
     }
     const bucketA = freshnessBucketRank(
       getFreshnessBucket(
-        typeof a.postedAt === 'string' ? a.postedAt : null,
         typeof a.firstDiscoveredAt === 'string' ? a.firstDiscoveredAt : null,
+        typeof a.postedAt === 'string' ? a.postedAt : null,
       ),
     );
     const bucketB = freshnessBucketRank(
       getFreshnessBucket(
-        typeof b.postedAt === 'string' ? b.postedAt : null,
         typeof b.firstDiscoveredAt === 'string' ? b.firstDiscoveredAt : null,
+        typeof b.postedAt === 'string' ? b.postedAt : null,
       ),
     );
     if (bucketA !== bucketB) return bucketA - bucketB;
