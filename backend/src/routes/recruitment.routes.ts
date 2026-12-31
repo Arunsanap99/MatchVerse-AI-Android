@@ -25,6 +25,12 @@ import {
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
 import {
+  getPersistentListSnapshot,
+  getPersistentRecentFirebaseJobs,
+  recordRecentlySavedFirebaseJobs,
+  savePersistentListSnapshot,
+} from '../services/catalog/persistentCatalogCache.js';
+import {
   DAY_MS,
   formatAddedLabel,
   getFreshnessBucket,
@@ -652,6 +658,21 @@ function mergeHybridJobItems(
           fbRes.status === 'fulfilled'
             ? fbRes.value.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>))
             : [];
+        if (fbItems.length > 0) recordRecentlySavedFirebaseJobs(fbItems);
+        // Always include recently saved persistent Firebase-only jobs so they are NEVER
+        // silently excluded when Firestore reads >= 80%, quota is exhausted, or Render restarts.
+        const persistentFbItems = getPersistentRecentFirebaseJobs({
+          q,
+          location,
+          company,
+          source,
+          companyId,
+          workMode,
+          experience,
+          category,
+          market,
+          remote,
+        });
         const sbItems =
           sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
         const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
@@ -661,7 +682,7 @@ function mergeHybridJobItems(
           market === 'india' ||
           Boolean(!location && !source && !company && !companyId && market !== 'all');
         const merged = mergeHybridJobItems(
-          fbItems,
+          [...fbItems, ...persistentFbItems],
           [...sbItems, ...extraDiscovery],
           sort,
           limit,
@@ -709,6 +730,7 @@ function mergeHybridJobItems(
                   if (oldest) jobsListCache.delete(oldest);
                 }
                 jobsListCache.set(cacheKey, { value: r.payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
+                savePersistentListSnapshot(cacheKey, r.payload);
               }
               return r.payload;
             })
@@ -724,6 +746,14 @@ function mergeHybridJobItems(
             res.setHeader('X-Catalog-Provider', 'hybrid');
             res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
             res.json(staleEntry.value);
+            return;
+          }
+          const diskSnap = getPersistentListSnapshot(cacheKey);
+          if (diskSnap) {
+            res.setHeader('X-Cache', 'PERSISTENT_STALE');
+            res.setHeader('X-Catalog-Provider', 'hybrid');
+            res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+            res.json(diskSnap);
             return;
           }
           throw hybridErr;

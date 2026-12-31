@@ -30,6 +30,7 @@ import {
 } from '../ingestion/leadResolver.js';
 import { boards } from '../ingestion/urlVerifier.js';
 import { discoverCompanyIntelligence, needsCompanyIntelligence } from './companyIntelligence.js';
+import { recordRecentlySavedFirebaseJobs } from './persistentCatalogCache.js';
 import { fetchAtsBoard, type SupportedAtsType } from '../ingestion/adapters/ats.js';
 
 const boardsByNormName = new Map<string, Array<{ type: SupportedAtsType; slug: string; name: string }>>();
@@ -562,6 +563,32 @@ export async function persistJobsToFirestorePrimary(
   }
   const companies = await upsertCompaniesIncremental(mapped.companies, options?.adapter);
   const jobsRes = await upsertJobsIncremental(mapped.jobs, options?.adapter);
+  if (!options?.adapter && !jobsRes.quotaBlocked && (jobsRes.inserted > 0 || jobsRes.updated > 0)) {
+    const publishedCards = mapped.jobs
+      .filter((j) => j.status === 'published' && (j.apply_url_kind === 'direct' || !j.apply_url_kind))
+      .map((j) => ({
+        id: j.id,
+        title: j.title,
+        companyId: j.company_id,
+        companyName: j.company_name,
+        location: j.location,
+        country: j.country,
+        remote: j.remote,
+        employmentType: j.employment_type,
+        experienceLevel: j.experience_level,
+        salaryText: j.salary_text,
+        applyUrl: j.apply_url,
+        applyUrlKind: j.apply_url_kind,
+        jobDetailsUrl: j.job_details_url,
+        source: j.source_id,
+        sourceId: j.source_id,
+        skills: j.skills,
+        postedAt: j.posted_at,
+        firstDiscoveredAt: j.first_discovered_at,
+        expiresAt: j.expires_at,
+      }));
+    recordRecentlySavedFirebaseJobs(publishedCards);
+  }
   return {
     companies,
     jobs: jobsRes,
