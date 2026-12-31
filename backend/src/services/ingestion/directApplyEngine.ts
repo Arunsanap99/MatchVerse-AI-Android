@@ -5,6 +5,7 @@ import {
   resolveApplicationChannel,
 } from '../jobDiscovery/companyContactExtractor.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from './exactJobSearch.js';
+import { isGeminiGroundingAvailable, searchJobUrlWithGeminiGrounding } from './geminiGroundingSearch.js';
 import { resolveZeroCreditFirst } from './localAtsIndex.js';
 import { extractExactLinkedInJob } from './universalResolver.js';
 
@@ -12,6 +13,7 @@ export type ResolutionMethod =
   | 'original_official'
   | 'local_ats_board'
   | 'career_page_jsonld'
+  | 'gemini_grounding'
   | 'authorized_search_official'
   | 'authorized_search_ats'
   | 'linkedin_exact_job'
@@ -145,6 +147,29 @@ export async function resolveDirectApplyUrl(
         cached: false,
         provider: localHit.provider,
         reason: `Resolved via zero-credit ${localHit.method} (${localHit.provider})`,
+      };
+      setCached(key, res);
+      return res;
+    }
+  }
+
+  // Tier 2.5: Gemini Google Search Grounding (grounded chunks ONLY, automatic 429 cooldown)
+  if (!input.zeroCreditOnly && isGeminiGroundingAvailable()) {
+    const gHit = await searchJobUrlWithGeminiGrounding({
+      companyName: input.companyName,
+      title: input.title,
+      location: input.location,
+      requisitionId: input.requisitionId,
+    });
+    if (gHit.status === 'matched' && gHit.url && gHit.priority < 99) {
+      const res: DirectApplyResolutionResult = {
+        url: gHit.url,
+        priority: gHit.priority,
+        method: gHit.priority === 4 ? 'linkedin_exact_job' : 'gemini_grounding',
+        publishable: true,
+        cached: false,
+        provider: 'gemini_grounding',
+        reason: gHit.reason,
       };
       setCached(key, res);
       return res;
