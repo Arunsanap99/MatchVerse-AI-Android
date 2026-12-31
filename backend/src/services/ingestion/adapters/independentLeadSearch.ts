@@ -25,10 +25,10 @@ const SOURCE_QUERIES: Record<IndependentLeadSourceId, string[]> = {
     'site:talentd.in (UI UX OR IT support OR off campus drive) India 2026',
   ],
   freshershunt: [
-    'site:freshershunt.in (software engineer OR developer OR full stack OR java OR python) off campus India 2026',
-    'site:freshershunt.in (internship OR fresher OR graduate trainee) (AI OR data OR cloud OR QA OR android) India 2026',
-    'site:freshershunt.in "apply now" (MERN OR devops OR cybersecurity OR UI UX OR IT support) India 2026',
-    'site:freshershunt.in (careers OR workday OR greenhouse OR lever OR smartrecruiters) software hiring India',
+    'site:freshershunt.in software engineer OR developer OR trainee India',
+    'site:freshershunt.in off campus drive fresher India',
+    'site:freshershunt.in internship intern hiring India',
+    'site:freshershunt.in hiring (greenhouse OR lever OR workday OR smartrecruiters OR careers) India',
   ],
   freshersvoice: [
     'site:freshersvoice.com (software engineer OR full stack OR java OR python) off campus India 2026',

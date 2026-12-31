@@ -389,7 +389,7 @@ function mergeHybridJobItems(
       res.json(hit.value);
       return;
     }
-    if (hit) jobsListCache.delete(cacheKey);
+    // Keep expired entry temporarily for stale-while-revalidate fallback on transient Supabase timeout.
   }
 
   const runQuery = async () => {
@@ -611,8 +611,14 @@ function mergeHybridJobItems(
           new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 1_500)),
         ]);
 
-        // Skip Firestore roundtrip immediately while remote HTTP 429 cooldown is active.
-        const fbPromise = firestoreQuota.isRemoteExhausted()
+        // Skip Firestore roundtrip when remote HTTP 429 cooldown is active OR daily reads >= 80%
+        // so remaining free-tier reads stay reserved for dedup, writes, and spill recovery.
+        const qSnap = firestoreQuota.snapshot();
+        const skipFirestoreReads =
+          firestoreQuota.isRemoteExhausted() ||
+          qSnap.throttled ||
+          (qSnap.readLimit > 0 && qSnap.reads / qSnap.readLimit >= 0.8);
+        const fbPromise = skipFirestoreReads
           ? Promise.resolve({ items: [], total: 0, page, limit, nextCursor: null })
           : listFirestoreJobs({
               q,
@@ -692,6 +698,7 @@ function mergeHybridJobItems(
       };
 
       if (canCache) {
+        const staleEntry = jobsListCache.get(cacheKey);
         let inflight = jobsListInflight.get(cacheKey);
         if (!inflight) {
           inflight = runHybrid()
@@ -708,8 +715,19 @@ function mergeHybridJobItems(
             .finally(() => jobsListInflight.delete(cacheKey));
           jobsListInflight.set(cacheKey, inflight);
         }
-        payload = await inflight;
-        res.setHeader('X-Cache', 'MISS');
+        try {
+          payload = await inflight;
+          res.setHeader('X-Cache', 'MISS');
+        } catch (hybridErr) {
+          if (staleEntry && staleEntry.value && !hasExpiredItem(staleEntry.value, Date.now())) {
+            res.setHeader('X-Cache', 'STALE');
+            res.setHeader('X-Catalog-Provider', 'hybrid');
+            res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=60');
+            res.json(staleEntry.value);
+            return;
+          }
+          throw hybridErr;
+        }
       } else {
         payload = (await runHybrid()).payload;
       }
