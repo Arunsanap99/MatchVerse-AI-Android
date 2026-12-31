@@ -50,8 +50,8 @@ const CARD_COLS =
 
 const JOBS_CACHE_TTL_MS = 15_000;
 const JOBS_CACHE_MAX = 20;
-const jobsCache = new Map<string, { value: { items: LiveJob[]; total: number }; expiresAt: number }>();
-const jobsInflight = new Map<string, Promise<{ items: LiveJob[]; total: number }>>();
+const jobsCache = new Map<string, { value: { items: LiveJob[]; total: number; nextCursor?: string | null }; expiresAt: number }>();
+const jobsInflight = new Map<string, Promise<{ items: LiveJob[]; total: number; nextCursor?: string | null }>>();
 let countsCache: { value: { jobs: number; companies: number }; expiresAt: number } | null = null;
 let countsInflight: Promise<{ jobs: number; companies: number }> | null = null;
 
@@ -327,13 +327,15 @@ export async function fetchPublishedJobs(params?: {
   companyId?: string;
   limit?: number;
   offset?: number;
-}): Promise<{ items: LiveJob[]; total: number }> {
+  page?: number;
+}): Promise<{ items: LiveJob[]; total: number; nextCursor?: string | null }> {
   if (!isSupabaseConfigured) {
     throw new Error('Supabase is not configured.');
   }
   const supabase = getSupabaseClient();
   const limit = Math.min(50, Math.max(1, params?.limit ?? 20));
-  const offset = Math.max(0, params?.offset ?? 0);
+  const page = Math.max(1, params?.page ?? Math.floor(Math.max(0, params?.offset ?? 0) / limit) + 1);
+  const offset = params?.page ? (page - 1) * limit : Math.max(0, params?.offset ?? 0);
   const canCache = offset === 0 && !params?.companyId;
   const cacheKey = canCache
     ? JSON.stringify({
@@ -349,7 +351,7 @@ export async function fetchPublishedJobs(params?: {
         lm: limit,
       })
     : '';
-  let staleHit: { value: { items: LiveJob[]; total: number }; expiresAt: number } | undefined;
+  let staleHit: { value: { items: LiveJob[]; total: number; nextCursor?: string | null }; expiresAt: number } | undefined;
   if (canCache) {
     const hit = jobsCache.get(cacheKey);
     const nowMs = Date.now();
@@ -481,7 +483,7 @@ export async function fetchPublishedJobs(params?: {
         case 'Non-Tech': sp.set('category', 'non-tech'); break;
         case 'Latest Hiring': sp.set('postedWithinDays', '14'); break;
       }
-      const apiData = await fetchCatalogApi<{ items?: Record<string, unknown>[]; total?: number }>(
+      const apiData = await fetchCatalogApi<{ items?: Record<string, unknown>[]; total?: number; nextCursor?: string | null }>(
         `/api/v1/recruitment/jobs?${sp.toString()}`,
       );
       if (apiData && Array.isArray(apiData.items)) {
@@ -490,7 +492,11 @@ export async function fetchPublishedJobs(params?: {
           params?.region === 'international'
             ? mapped
             : mapped.filter((j) => !NON_ENGLISH_RE.test(`${j.title} ${j.location ?? ''}`));
-        const apiResult = { items, total: typeof apiData.total === 'number' ? apiData.total : items.length };
+        const apiResult = {
+          items,
+          total: typeof apiData.total === 'number' ? apiData.total : items.length,
+          nextCursor: apiData.nextCursor ?? null,
+        };
         if (canCache) {
           if (jobsCache.size >= JOBS_CACHE_MAX) {
             const oldest = jobsCache.keys().next().value;
@@ -515,6 +521,7 @@ export async function fetchPublishedJobs(params?: {
     const result = {
       items,
       total: count ?? 0,
+      nextCursor: count && offset + limit < count ? String(page + 1) : null,
     };
     if (canCache) {
       if (jobsCache.size >= JOBS_CACHE_MAX) {

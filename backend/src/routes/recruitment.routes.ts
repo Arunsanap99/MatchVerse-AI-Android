@@ -604,7 +604,10 @@ function mergeHybridJobItems(
     // Keep expired entry temporarily for stale-while-revalidate fallback on transient Supabase timeout.
   }
 
-  const runQuery = async () => {
+  const runQuery = async (overrideOffset?: number, overrideLimit?: number) => {
+    const qFrom = overrideOffset !== undefined ? overrideOffset : from;
+    const qLimit = overrideLimit !== undefined ? overrideLimit : limit;
+    const qTo = qFrom + qLimit - 1;
     const orderCol = sort === 'company' ? 'company_name' : sort === 'title' ? 'title' : sort === 'salary' ? 'salary_text' : 'posted_at';
     const ascending = sort === 'company' || sort === 'title' || sort === 'oldest';
     const nowIso = new Date().toISOString();
@@ -626,7 +629,7 @@ function mergeHybridJobItems(
       .gte('posted_at', freshnessCutoffIso)
       .order(orderCol, { ascending, nullsFirst: false })
       .order('id')
-      .range(from, to);
+      .range(qFrom, qTo);
 
     if (q) query = query.textSearch('fts', q, { type: 'websearch' });
     if (location) query = query.ilike('location', `%${escapeLike(location)}%`);
@@ -689,8 +692,8 @@ function mergeHybridJobItems(
         p_experience: experience || '',
         p_remote: remote ?? null,
         p_sort: sort || 'newest',
-        p_limit: limit,
-        p_offset: from,
+        p_limit: qLimit,
+        p_offset: qFrom,
         p_max_age_days: MAX_JOB_AGE_DAYS,
       });
       if (!rpcRes.error && Array.isArray(rpcRes.data)) {
@@ -701,8 +704,8 @@ function mergeHybridJobItems(
           items,
           total,
           page,
-          limit,
-          nextCursor: to + 1 < total ? String(page + 1) : null,
+          limit: qLimit,
+          nextCursor: qTo + 1 < total ? String(page + 1) : null,
         };
       }
       const rpcMissing =
@@ -751,18 +754,14 @@ function mergeHybridJobItems(
       items,
       total: count ?? 0,
       page,
-      limit,
-      nextCursor: count && to + 1 < count ? String(page + 1) : null,
+      limit: qLimit,
+      nextCursor: count && qTo + 1 < count ? String(page + 1) : null,
     };
   };
 
   try {
     let payload: Record<string, unknown>;
     if (shouldUseHybridCatalog()) {
-      const sbWithTimeout = Promise.race([
-        runQuery(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 10_000)),
-      ]);
       const isDefaultHomeFeed =
         page === 1 &&
         sort === 'newest' &&
@@ -823,6 +822,62 @@ function mergeHybridJobItems(
           new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 1_500)),
         ]);
 
+        // Hydrate & rank persistent Firebase-only jobs deterministically for offset-aware pagination.
+        const hydrateCardFreshness = (card: Record<string, unknown>): Record<string, unknown> => {
+          const postedAt = typeof card.postedAt === 'string' ? card.postedAt : null;
+          const firstDiscoveredAt =
+            typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
+          const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
+          const companyName = normalizeCompanyDisplayName(card.companyName);
+          const title = cleanJobTitle(card.title, companyName) ?? card.title;
+          return {
+            ...card,
+            title,
+            companyName: companyName || card.companyName,
+            location: normalizeLocationDisplay(card.location) ?? card.location,
+            country: normalizeCountryDisplay(card.country) ?? card.country,
+            skills: normalizeSkillsList(card.skills),
+            postedDateSource: resolved.source,
+            freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
+            addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
+          };
+        };
+
+        // For page > 1, paginate the persistent Firebase prefix independently so pages 4+
+        // NEVER repeat the exact same top-25 cached Firebase jobs forever.
+        const allPersistentFb = getPersistentRecentFirebaseJobs({
+          q,
+          location,
+          company,
+          source,
+          companyId,
+          workMode,
+          experience,
+          category,
+          market,
+          remote,
+        })
+          .filter((item) =>
+            market !== 'india'
+              ? true
+              : isIndiaEligibleLocation(String(item.country ?? ''), String(item.location ?? '')),
+          )
+          .map(hydrateCardFreshness);
+        const persistentFbCount = page === 1 ? allPersistentFb.length : allPersistentFb.length;
+        const pagePersistentFb =
+          page === 1
+            ? allPersistentFb
+            : from < persistentFbCount
+              ? allPersistentFb.slice(from, from + limit)
+              : [];
+        const sbOffset = page === 1 ? 0 : Math.max(0, from - persistentFbCount);
+        const persistentFbIdSet = new Set(allPersistentFb.map((x) => String(x.id ?? '')));
+
+        const sbWithTimeout = Promise.race([
+          runQuery(sbOffset, limit),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 10_000)),
+        ]);
+
         // Skip Firestore roundtrip when remote HTTP 429 cooldown is active OR daily reads >= 80%
         // so remaining free-tier reads stay reserved for dedup, writes, and spill recovery.
         const qSnap = firestoreQuota.snapshot();
@@ -865,41 +920,14 @@ function mergeHybridJobItems(
             ? fbRes.value.items.map((r) => mapJobCard(r as unknown as Record<string, unknown>))
             : [];
         if (fbItems.length > 0) recordRecentlySavedFirebaseJobs(fbItems);
-        // Always include recently saved persistent Firebase-only jobs so they are NEVER
-        // silently excluded when Firestore reads >= 80%, quota is exhausted, or Render restarts.
-        const hydrateCardFreshness = (card: Record<string, unknown>): Record<string, unknown> => {
-          const postedAt = typeof card.postedAt === 'string' ? card.postedAt : null;
-          const firstDiscoveredAt =
-            typeof card.firstDiscoveredAt === 'string' ? card.firstDiscoveredAt : null;
-          const resolved = resolveFreshnessTimestamp(postedAt, firstDiscoveredAt);
-          const companyName = normalizeCompanyDisplayName(card.companyName);
-          const title = cleanJobTitle(card.title, companyName) ?? card.title;
-          return {
-            ...card,
-            title,
-            companyName: companyName || card.companyName,
-            location: normalizeLocationDisplay(card.location) ?? card.location,
-            country: normalizeCountryDisplay(card.country) ?? card.country,
-            skills: normalizeSkillsList(card.skills),
-            postedDateSource: resolved.source,
-            freshnessBucket: getFreshnessBucket(postedAt, firstDiscoveredAt),
-            addedLabel: formatAddedLabel(firstDiscoveredAt, postedAt),
-          };
-        };
-        const persistentFbItems = getPersistentRecentFirebaseJobs({
-          q,
-          location,
-          company,
-          source,
-          companyId,
-          workMode,
-          experience,
-          category,
-          market,
-          remote,
-        }).map(hydrateCardFreshness);
-        const sbItems =
+        const rawSbItems =
           sbRes.status === 'fulfilled' ? (sbRes.value.items as Record<string, unknown>[]) : [];
+        // Deduplicate Supabase rows that already appeared in the persistent Firebase prefix
+        // on pages > 1 so scrolling never emits repeated IDs across page boundaries.
+        const sbItems =
+          page > 1
+            ? rawSbItems.filter((it) => !persistentFbIdSet.has(String(it.id ?? '')))
+            : rawSbItems;
         const extraDiscovery = discoveryItems.status === 'fulfilled' ? discoveryItems.value : [];
         if (fbRes.status === 'rejected') logError('recruitment.jobs.hybrid.firestore', fbRes.reason);
         if (sbRes.status === 'rejected') logError('recruitment.jobs.hybrid.supabase', sbRes.reason);
@@ -907,7 +935,7 @@ function mergeHybridJobItems(
           market === 'india' ||
           Boolean(!location && !source && !company && !companyId && market !== 'all');
         const merged = mergeHybridJobItems(
-          [...fbItems, ...persistentFbItems],
+          [...fbItems, ...pagePersistentFb],
           [...sbItems, ...extraDiscovery],
           sort,
           limit,
@@ -923,7 +951,10 @@ function mergeHybridJobItems(
           .map(hydrateCardFreshness);
         const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
         const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
-        const total = Math.max(fbTotal, sbTotal, merged.length);
+        const combinedTotal = Math.max(fbTotal, sbTotal + persistentFbCount, merged.length);
+        const sbHasMore =
+          sbRes.status === 'fulfilled' &&
+          (sbRes.value.nextCursor !== null || sbOffset + rawSbItems.length < sbTotal);
         // Never cache empty/degraded responses caused by upstream timeouts or errors.
         const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
         // Never return incomplete discovery-only counts or truncated Firestore slices
@@ -940,10 +971,10 @@ function mergeHybridJobItems(
         return {
           payload: {
             items: merged,
-            total,
+            total: combinedTotal,
             page,
             limit,
-            nextCursor: merged.length >= limit ? String(page + 1) : null,
+            nextCursor: sbHasMore || from + limit < combinedTotal ? String(page + 1) : null,
           },
           cacheable: !anyFailed && merged.length > 0,
         };

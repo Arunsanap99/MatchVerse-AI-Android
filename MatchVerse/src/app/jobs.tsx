@@ -61,7 +61,11 @@ export default function Jobs() {
   const savedIdSet = useMemo(() => new Set(savedIds), [savedIds]);
   const sequence = useRef(0);
   const loadingMoreRef = useRef(false);
+  const nextPageRef = useRef<number | null>(2);
+  const hasMoreRef = useRef(true);
+  const seenIdsRef = useRef<Set<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   useEffect(() => {
     if (!user) return;
     const uid = user.id;
@@ -108,54 +112,99 @@ export default function Jobs() {
     [user, savedIds],
   );
   const load = useCallback(
-    async (offset = 0) => {
-      if (offset > 0 && loadingMoreRef.current) return;
-      const seq = ++sequence.current;
-      if (offset > 0) {
+    async (requestedPage = 1) => {
+      const isAppend = requestedPage > 1;
+      if (isAppend && loadingMoreRef.current) return;
+      const seq = isAppend ? sequence.current : ++sequence.current;
+      if (isAppend) {
         loadingMoreRef.current = true;
         setLoadingMore(true);
+        setLoadMoreError(null);
       } else {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+        setLoadMoreError(null);
+        nextPageRef.current = 2;
+        hasMoreRef.current = true;
+        seenIdsRef.current = new Set();
         setBusy(true);
       }
       fail('');
       try {
-        const r =
-          category === 'Recently Added'
-            ? await fetchRecentlyAddedJobs({
-                region,
-                page: Math.floor(offset / 25) + 1,
-                limit: 25,
-              })
-            : await fetchPublishedJobs({
-                category,
-                region,
-                q,
-                company,
-                location,
-                sort,
-                pay,
-                kind,
-                offset,
-                limit: 25,
-              });
-        if (seq === sequence.current) {
-          list((old) => {
-            if (!offset) return r.items;
-            // Deduplicate on append so infinite scroll never causes duplicate keys or jumps.
-            const seen = new Set(old.map((x) => x.id));
-            const next = r.items.filter((x) => verifiedJobUrl(x) && !seen.has(x.id));
-            return next.length ? [...old, ...next] : old;
+        const PAGE_LIMIT = 25;
+        const MAX_AUTO_ADVANCE = 3;
+        let currentPage = requestedPage;
+        let appendedBatch: LiveJob[] = [];
+        let latestTotal = 0;
+        let nextCursor: string | null = null;
+
+        for (let hop = 0; hop < (isAppend ? MAX_AUTO_ADVANCE : 1); hop++) {
+          const r =
+            category === 'Recently Added'
+              ? await fetchRecentlyAddedJobs({
+                  region,
+                  page: currentPage,
+                  limit: PAGE_LIMIT,
+                })
+              : await fetchPublishedJobs({
+                  category,
+                  region,
+                  q,
+                  company,
+                  location,
+                  sort,
+                  pay,
+                  kind,
+                  page: currentPage,
+                  limit: PAGE_LIMIT,
+                });
+          if (seq !== sequence.current) return;
+          latestTotal = r.total;
+          nextCursor = r.nextCursor ?? null;
+
+          const unique = r.items.filter((x) => {
+            if (!verifiedJobUrl(x)) return false;
+            if (isAppend && seenIdsRef.current.has(x.id)) return false;
+            return true;
           });
-          count(r.total);
+          for (const x of unique) seenIdsRef.current.add(x.id);
+          appendedBatch = isAppend ? [...appendedBatch, ...unique] : unique;
+
+          // If this page yielded new unique jobs, or there are no more pages, stop advancing.
+          if (unique.length > 0 || !nextCursor) break;
+          const parsedNext = Number.parseInt(nextCursor, 10);
+          currentPage = Number.isFinite(parsedNext) && parsedNext > currentPage ? parsedNext : currentPage + 1;
+        }
+
+        if (seq === sequence.current) {
+          if (nextCursor) {
+            const parsedNext = Number.parseInt(nextCursor, 10);
+            nextPageRef.current = Number.isFinite(parsedNext) && parsedNext > currentPage ? parsedNext : currentPage + 1;
+            hasMoreRef.current = true;
+          } else {
+            nextPageRef.current = null;
+            hasMoreRef.current = false;
+          }
+          list((old) => {
+            if (!isAppend) return appendedBatch;
+            return appendedBatch.length ? [...old, ...appendedBatch] : old;
+          });
+          count(latestTotal);
         }
       } catch {
-        if (seq === sequence.current) fail('Jobs could not load. Check your connection and retry.');
+        if (seq === sequence.current) {
+          if (isAppend) {
+            setLoadMoreError('Could not load more jobs. Tap to retry.');
+          } else {
+            fail('Jobs could not load. Check your connection and retry.');
+          }
+        }
       } finally {
-        if (offset > 0) {
+        if (isAppend) {
           loadingMoreRef.current = false;
           setLoadingMore(false);
         }
-        if (seq === sequence.current) setBusy(false);
+        if (seq === sequence.current && !isAppend) setBusy(false);
       }
     },
     [category, region, q, company, location, sort, pay, kind],
@@ -171,19 +220,19 @@ export default function Jobs() {
       if (Date.now() - lastFocusRefreshRef.current < 20_000) return;
       lastFocusRefreshRef.current = Date.now();
       invalidateJobsListCache();
-      void load(0);
+      void load(1);
     }, [load]),
   );
   useEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       lastFocusRefreshRef.current = Date.now();
-      void load();
+      void load(1);
       return () => {
         invalidate();
       };
     }
-    const timer = setTimeout(() => void load(), 280);
+    const timer = setTimeout(() => void load(1), 280);
     return () => {
       invalidate();
       clearTimeout(timer);
@@ -204,9 +253,9 @@ export default function Jobs() {
   const keyExtractor = useCallback((j: LiveJob) => j.id, []);
   const onOpenJob = useCallback((id: string) => router.push(('/job/' + id) as never), []);
   const handleEndReached = useCallback(() => {
-    if (busy || loadingMoreRef.current || items.length === 0 || items.length >= total) return;
-    void load(items.length);
-  }, [busy, items.length, total, load]);
+    if (busy || loadingMoreRef.current || !hasMoreRef.current || !nextPageRef.current) return;
+    void load(nextPageRef.current);
+  }, [busy, load]);
   const renderItem = useCallback(
     ({ item: j }: { item: LiveJob }) => (
       <JobListCard
@@ -335,11 +384,11 @@ export default function Jobs() {
         windowSize={5}
         removeClippedSubviews={Platform.OS === 'android'}
         onEndReached={handleEndReached}
-        onEndReachedThreshold={0.45}
+        onEndReachedThreshold={0.65}
         contentContainerStyle={{ gap: 12, padding: 16, paddingTop: 4, paddingBottom: 100 }}
         keyboardShouldPersistTaps="handled"
         refreshing={busy && !items.length}
-        onRefresh={() => load()}
+        onRefresh={() => load(1)}
         ListEmptyComponent={
           !busy && !error ? (
             <Text style={ui.muted}>No openings match these filters. Try another location, region or category.</Text>
@@ -351,6 +400,27 @@ export default function Jobs() {
             <View style={{ paddingVertical: 14 }}>
               <ActivityIndicator color={C.blue} />
             </View>
+          ) : loadMoreError ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                if (nextPageRef.current) void load(nextPageRef.current);
+              }}
+              style={{
+                paddingVertical: 12,
+                paddingHorizontal: 16,
+                alignItems: 'center',
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: C.slateBorder,
+                backgroundColor: 'white',
+                marginTop: 4,
+              }}
+            >
+              <Text style={{ color: C.blue, fontWeight: '600', fontSize: 13 }}>
+                {loadMoreError}
+              </Text>
+            </Pressable>
           ) : undefined
         }
       />
