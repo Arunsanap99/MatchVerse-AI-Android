@@ -1,5 +1,6 @@
 import { isFirestoreConfigured } from '../../lib/firestore.js';
 import { listFirestoreJobs } from '../catalog/catalogProvider.js';
+import { getPersistentRecentFirebaseJobs } from '../catalog/persistentCatalogCache.js';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 
 export interface PushDispatchInput {
@@ -420,7 +421,24 @@ export async function discoveryAlerts(now = new Date()) {
     }
   }
 
-  // 2. Supabase fallback when no fresh Firestore job is available
+  // 2. Durable persistent catalog cache fallback (instant, zero Supabase view load)
+  if (!latestJob) {
+    try {
+      const cached = getPersistentRecentFirebaseJobs({ market: 'india' });
+      const top = cached[0];
+      if (top && top.id && top.title) {
+        latestJob = {
+          id: String(top.id),
+          title: String(top.title),
+          company_name: String(top.companyName ?? top.company_name ?? 'Employer'),
+        };
+      }
+    } catch (err) {
+      console.warn('[pushSender.discoveryAlerts] persistent cache read skipped:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // 3. Supabase fallback when neither Firestore nor persistent cache has a recent job
   if (!latestJob) {
     const jobs = await db
       .from('active_listings')
@@ -431,7 +449,7 @@ export async function discoveryAlerts(now = new Date()) {
     if (!jobs.error && jobs.data?.[0]) {
       latestJob = jobs.data[0];
     } else if (jobs.error) {
-      throw jobs.error;
+      console.warn('[pushSender.discoveryAlerts] active_listings fallback skipped:', jobs.error.message);
     }
   }
 

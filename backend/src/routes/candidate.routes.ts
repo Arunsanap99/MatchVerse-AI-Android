@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { getSupabaseAdminClient, getSupabaseUserClient } from '../lib/supabase.js';
 import { isFirestoreConfigured } from '../lib/firestore.js';
 import { getFirestoreJobById, getFirestoreJobsByIds } from '../services/catalog/catalogProvider.js';
+import { getPersistentJobById } from '../services/catalog/persistentCatalogCache.js';
 import { createAuthMiddleware } from '../middleware/auth.js';
 import {
   scoreJobMatch,
@@ -486,19 +487,70 @@ export function createCandidateRouter() {
     res.json({ items: items.slice(offset, offset + limit), total: items.length });
   });
 
+function persistentCardToJobRefRow(p: Record<string, unknown>, fallbackId: string) {
+  const id = String(p.id ?? fallbackId);
+  const nowIso = new Date().toISOString();
+  const companyName = String(p.companyName ?? p.company_name ?? 'Employer').trim() || 'Employer';
+  const title = String(p.title ?? 'Open Role').trim() || 'Open Role';
+  const applyUrl = String(p.applyUrl ?? p.apply_url ?? '').trim() || null;
+  const applyUrlKindRaw = String(p.applyUrlKind ?? p.apply_url_kind ?? 'direct').toLowerCase();
+  const applyUrlKind = applyUrlKindRaw === 'official' || applyUrlKindRaw === 'ats' || applyUrlKindRaw === 'direct' ? applyUrlKindRaw : 'direct';
+  const sourceId = String(p.sourceId ?? p.source_id ?? p.source ?? 'firebase').trim() || 'firebase';
+  const postedAt = (p.postedAt ?? p.posted_at ?? p.firstDiscoveredAt ?? p.first_discovered_at ?? nowIso) as string;
+  const expiresAt = (p.expiresAt ?? p.expires_at ?? new Date(Date.now() + 30 * 86_400_000).toISOString()) as string;
+  const fp = String(p.fingerprint ?? `mv-cache-${id}`).slice(0, 128);
+  const ck = String(p.canonicalKey ?? p.canonical_key ?? `mv-cache-${id}`).slice(0, 128);
+  return {
+    id,
+    fingerprint: fp,
+    canonical_key: ck,
+    company_name: companyName,
+    title,
+    location: (p.location ?? null) as string | null,
+    country: (p.country ?? null) as string | null,
+    remote: Boolean(p.remote),
+    employment_type: (p.employmentType ?? p.employment_type ?? null) as string | null,
+    experience_level: (p.experienceLevel ?? p.experience_level ?? null) as string | null,
+    salary_text: (p.salaryText ?? p.salary_text ?? null) as string | null,
+    apply_url: applyUrl,
+    apply_url_kind: applyUrlKind,
+    source_id: sourceId,
+    skills: Array.isArray(p.skills) ? p.skills : [],
+    status: String(p.status ?? 'published') || 'published',
+    posted_at: postedAt,
+    expires_at: expiresAt,
+    last_seen_at: nowIso,
+  };
+}
+
+function persistentCardToSnapshot(p: Record<string, unknown>, fallbackId: string): Record<string, unknown> {
+  return {
+    id: String(p.id ?? fallbackId),
+    title: p.title ?? null,
+    company_name: p.companyName ?? p.company_name ?? null,
+    location: p.location ?? null,
+    remote: Boolean(p.remote),
+    salary_text: p.salaryText ?? p.salary_text ?? null,
+    apply_url: p.applyUrl ?? p.apply_url ?? null,
+    apply_url_kind: p.applyUrlKind ?? p.apply_url_kind ?? 'direct',
+    source_id: p.sourceId ?? p.source_id ?? p.source ?? 'firebase',
+    posted_at: p.postedAt ?? p.posted_at ?? null,
+    status: p.status ?? 'published',
+    expires_at: p.expiresAt ?? p.expires_at ?? null,
+  };
+}
+
 async function ensureLightweightJobRef(jobId: string): Promise<void> {
   const admin = getSupabaseAdminClient();
-  if (!admin || !isFirestoreConfigured()) return;
+  if (!admin) return;
   const { data: existing } = await admin.from('jobs').select('id').eq('id', jobId).maybeSingle();
   if (existing?.id) return;
-  const fb = await getFirestoreJobById(jobId).catch(() => null);
-  if (!fb) return;
-  // On-demand single-row reference ONLY for explicitly saved/applied Firebase-only jobs.
-  // Keeps existing FK constraints intact for already-installed APK versions without mirroring the catalog.
-  await admin
-    .from('jobs')
-    .upsert(
-      {
+
+  let refRow: Record<string, unknown> | null = null;
+  if (isFirestoreConfigured()) {
+    const fb = await getFirestoreJobById(jobId).catch(() => null);
+    if (fb) {
+      refRow = {
         id: fb.id,
         fingerprint: fb.fingerprint,
         canonical_key: fb.canonical_key,
@@ -518,10 +570,25 @@ async function ensureLightweightJobRef(jobId: string): Promise<void> {
         posted_at: fb.posted_at,
         expires_at: fb.expires_at,
         last_seen_at: fb.last_seen_at || new Date().toISOString(),
-      },
-      { onConflict: 'id', ignoreDuplicates: true },
-    )
-    .then(() => {}, () => {});
+      };
+    }
+  }
+  if (!refRow) {
+    const cached = getPersistentJobById(jobId);
+    if (cached) {
+      refRow = persistentCardToJobRefRow(cached, jobId);
+    }
+  }
+  if (!refRow) return;
+
+  // On-demand single-row reference ONLY for explicitly saved/applied Firebase-only or cached jobs.
+  // Keeps existing FK constraints intact for already-installed APK versions without mirroring the catalog.
+  const { error } = await admin
+    .from('jobs')
+    .upsert(refRow, { onConflict: 'id', ignoreDuplicates: true });
+  if (error) {
+    console.warn('[candidate.ensureLightweightJobRef] upsert failed for', jobId, error.code, error.message);
+  }
 }
 
 async function buildJobSnapshot(sb: ReturnType<typeof getSupabaseUserClient>, jobId: string): Promise<{ source: string; snapshot: Record<string, unknown> } | null> {
@@ -546,6 +613,13 @@ async function buildJobSnapshot(sb: ReturnType<typeof getSupabaseUserClient>, jo
         },
       };
     }
+  }
+  const cached = getPersistentJobById(jobId);
+  if (cached) {
+    return {
+      source: 'firebase',
+      snapshot: persistentCardToSnapshot(cached, jobId),
+    };
   }
   const { data } = await sb
     .from('jobs')
@@ -590,6 +664,13 @@ async function hydrateJobsMap(
         status: fb.status,
         expires_at: fb.expires_at,
       });
+    }
+  }
+  const missingAfterFb = uniqueIds.filter((id) => !map.has(id));
+  for (const id of missingAfterFb) {
+    const cached = getPersistentJobById(id);
+    if (cached) {
+      map.set(id, persistentCardToSnapshot(cached, id));
     }
   }
   return map;
@@ -786,6 +867,10 @@ async function hydrateJobsMap(
     }
     if (error && ['23505', 'PGRST116'].includes(error.code)) {
       res.status(409).json({ error: 'Application changed. Refresh and retry.' });
+      return;
+    }
+    if (error && error.code === '23503') {
+      res.status(409).json({ error: 'Job record is still syncing. Please retry in a moment.' });
       return;
     }
     if (error) {
