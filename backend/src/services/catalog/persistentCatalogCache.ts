@@ -240,9 +240,19 @@ export function mergeCachedJobRecords(
   const website = (b.companyWebsiteUrl || a.companyWebsiteUrl || null) as string | null;
   const careers = (b.companyCareersUrl || a.companyCareersUrl || null) as string | null;
 
+  const ea = Date.parse(String(a.expiresAt ?? ''));
+  const eb = Date.parse(String(b.expiresAt ?? ''));
+  const earliestExpiry =
+    !Number.isNaN(ea) && !Number.isNaN(eb)
+      ? ea <= eb
+        ? a.expiresAt
+        : b.expiresAt
+      : a.expiresAt ?? b.expiresAt ?? null;
+
   return {
     ...a,
     ...b,
+    expiresAt: earliestExpiry,
     applyUrl: bestUrlSource.applyUrl ?? b.applyUrl ?? a.applyUrl,
     applyUrlKind: bestUrlSource.applyUrlKind ?? b.applyUrlKind ?? a.applyUrlKind ?? 'direct',
     applyLabel: bestUrlSource.applyLabel ?? b.applyLabel ?? a.applyLabel ?? null,
