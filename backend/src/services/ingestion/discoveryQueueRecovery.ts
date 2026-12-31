@@ -5,6 +5,8 @@ import {
   setFirestoreDoc,
 } from '../../lib/firestore.js';
 import { persistJobsToFirestorePrimary } from '../catalog/firestoreIngestion.js';
+import { clearFirestoreCatalogCache } from '../catalog/catalogProvider.js';
+import { clearPublicJobsCache } from '../../routes/recruitment.routes.js';
 import { sharedDiscoveryQueue, toFirestoreQueueDocId, type DiscoveryQueueEntry } from './discoveryQueue.js';
 import { discoverExactJobUrl } from './exactJobSearch.js';
 import { emitScanLog } from './logStream.js';
@@ -213,6 +215,10 @@ export async function retryDurableDiscoveryQueue(options?: {
 
         // Acknowledge queue item ONLY after confirmed Firestore persistence
         await sharedDiscoveryQueue.acknowledgeDurable(entry.key, res.url);
+        if (fb.jobs.inserted > 0 || fb.jobs.updated > 0) {
+          clearFirestoreCatalogCache();
+          clearPublicJobsCache();
+        }
         summary.recovered++;
         summary.inserted += fb.jobs.inserted;
         summary.updated += fb.jobs.updated;

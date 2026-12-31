@@ -16,7 +16,7 @@ import { ui, Mark } from '@/components/mv/Guide';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 import { deviceMatches, invalidateJobCache } from '@/lib/deviceMatches';
-import { fetchPublishedJobs, formatAddedLabel, type LiveJob } from '@/lib/jobsData';
+import { fetchPublishedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
 import { getSupabaseClient } from '@/lib/supabase';
 const go = (s: string) => router.push(s as never);
 export default function Home() {
@@ -55,7 +55,10 @@ export default function Home() {
         if (!recent.length || !sameUser) loading(true);
         fail('');
         try {
-          if (refresh) invalidateJobCache();
+          if (refresh) {
+            invalidateJobCache();
+            invalidateJobsListCache();
+          }
           const jobs = await fetchPublishedJobs({ region: 'india', limit: 50 });
           if (!active) return;
           list(jobs.items);
@@ -132,6 +135,23 @@ export default function Home() {
   );
   const companies = new Map<string, number>();
   for (const j of recent) companies.set(j.companyName, (companies.get(j.companyName) || 0) + 1);
+  // Recently Added: prioritizes newly discovered eligible Indian tech jobs by firstDiscoveredAt
+  // without falsifying original employer postedAt dates.
+  const TECH_RE = /\b(software|developer|engineer|sde|full[\s-]?stack|mern|java|python|ai|ml|data|cyber|cloud|devops|qa|sdet|android|kotlin|flutter|ui\/?ux|it support|tech support|intern)\b/i;
+  const recentlyAdded = [...recent]
+    .filter((j) => Boolean(j.firstDiscoveredAt))
+    .sort((a, b) => {
+      const ta = TECH_RE.test(a.title) ? 0 : 1;
+      const tb = TECH_RE.test(b.title) ? 0 : 1;
+      const da = Date.parse(a.firstDiscoveredAt || '') || 0;
+      const db = Date.parse(b.firstDiscoveredAt || '') || 0;
+      // Within the same day, float tech roles first; otherwise strictly newest firstDiscoveredAt first.
+      if (Math.abs(db - da) < 12 * 3_600_000 && ta !== tb) return ta - tb;
+      return db - da;
+    })
+    .slice(0, 3);
+  const recentlyAddedIds = new Set(recentlyAdded.map((j) => j.id));
+  const latestHiring = recent.filter((j) => !recentlyAddedIds.has(j.id)).slice(0, 3);
   const row = (j: LiveJob) => {
     const matchScore = cardMatch(j);
     const target = resolveApplyTarget(j);
@@ -240,8 +260,14 @@ export default function Home() {
           </Pressable>
         )}
         {busy && !recent.length && <ActivityIndicator color={C.blue} />}
+        {!!recentlyAdded.length && (
+          <>
+            {section('Recently Added', '/jobs?category=Latest%20Hiring')}
+            {recentlyAdded.map((j) => row(j))}
+          </>
+        )}
         {section('Latest hiring', '/jobs?category=Latest%20Hiring')}
-        {recent.slice(0, 3).map((j) => row(j))}
+        {(latestHiring.length ? latestHiring : recent.slice(0, 3)).map((j) => row(j))}
         <Pressable style={[ui.box, ui.row]} onPress={() => go(user ? '/upload-resume' : '/auth')}>
           <FileText color={C.blue} />
           <View style={{ flex: 1 }}>

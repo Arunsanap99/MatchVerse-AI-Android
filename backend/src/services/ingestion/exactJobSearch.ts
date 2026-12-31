@@ -665,8 +665,17 @@ export async function discoverExactJobUrl(
 
       // Targeted open-web official employer careers pass (discovers company-owned domains like jobs.company.com / careers.company.com)
       if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
-        const cleanTitle = input.title.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
-        const openQuery = `${input.companyName.trim()} ${cleanTitle || input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} careers apply`.trim();
+        const cleanTitle = input.title
+          .replace(/\(\s*\+?ppo\s*\)/gi, '')
+          .replace(/\([^)]*\)/g, '')
+          .replace(/\b(?:fresh\s+graduates?|202\d\s*batch|hiring|urgent|immediate)\b/gi, '')
+          .replace(/\s+[–—-]\s+[^–—-]{2,40}$/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const locHint = input.location
+          ? input.location.split(/[\/,]/)[0].replace(/\bremote\b/gi, '').trim()
+          : '';
+        const openQuery = `${input.companyName.trim()} ${cleanTitle || input.title.trim()} ${locHint} careers apply`.replace(/\s+/g, ' ').trim();
         const openCandidates = await fetcher(activeProvider, openQuery, []);
         candidates = [...candidates, ...openCandidates];
         result = selectVerifiedSearchDestination(input, candidates, activeProvider, openQuery);
@@ -674,7 +683,15 @@ export async function discoverExactJobUrl(
 
       // Targeted second pass strictly for canonical LinkedIn /jobs/view/ listings (excludes /posts/ & blogs)
       if (result.status === 'not_found' && (activeProvider === 'tavily' || activeProvider === 'exa') && !options?.fetchCandidates) {
-        const liQuery = `${input.companyName.trim()} ${input.title.trim()} ${input.location ? input.location.split(',')[0].trim() : ''} site:linkedin.com/jobs/view`.trim();
+        const relaxedTitle = input.title
+          .replace(/\(\s*\+?ppo\s*\)/gi, '')
+          .replace(/\([^)]*\)/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const locHint = input.location
+          ? input.location.split(/[\/,]/)[0].replace(/\bremote\b/gi, '').trim()
+          : '';
+        const liQuery = `${input.companyName.trim()} ${relaxedTitle || input.title.trim()} ${locHint} site:linkedin.com/jobs/view`.replace(/\s+/g, ' ').trim();
         const liCandidates = await fetcher(activeProvider, liQuery, ['linkedin.com']);
         candidates = [...candidates, ...liCandidates.filter((c) => /\/jobs\/view\/\d+/i.test(c.url))];
         result = selectVerifiedSearchDestination(input, candidates, activeProvider, liQuery);

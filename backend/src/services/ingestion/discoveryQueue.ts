@@ -133,6 +133,10 @@ export class PersistentDiscoveryQueue {
       return existing;
     }
     const nowIso = new Date(opts?.nowMs ?? Date.now()).toISOString();
+    const payloadError =
+      opts?.payload && typeof opts.payload.lastError === 'string' && opts.payload.lastError.trim()
+        ? opts.payload.lastError.trim().slice(0, 200)
+        : null;
     const entry: DiscoveryQueueEntry = {
       key,
       kind,
@@ -141,7 +145,7 @@ export class PersistentDiscoveryQueue {
       attempts: existing?.attempts ?? 0,
       maxAttempts: opts?.maxAttempts ?? 4,
       nextRetryAt: nowIso,
-      lastError: null,
+      lastError: payloadError,
       status: 'pending',
       resolvedValue: null,
       payload: opts?.payload ?? existing?.payload ?? null,

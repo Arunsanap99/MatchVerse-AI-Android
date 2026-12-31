@@ -5,14 +5,14 @@ import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { Bookmark } from 'lucide-react-native';
 import { View, Pressable, ScrollView, FlatList, ActivityIndicator, Linking, Alert, Platform, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { Text, TextInput } from '@/components/mv/Typography';
 import { BottomNav } from '@/components/mv/BottomNav';
 import { BrandHeader } from '@/components/mv/AppHeader';
 import { ui, Mark } from '@/components/mv/Guide';
 import { listSavedJobs, saveJobForUser, unsaveJobForUser } from '@/lib/candidateData';
 import { resolveApplyTarget } from '@/lib/directApply';
-import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatAddedLabel, type LiveJob } from '@/lib/jobsData';
+import { verifiedJobUrl, resolveApplication, fetchPublishedJobs, formatAddedLabel, invalidateJobsListCache, type LiveJob } from '@/lib/jobsData';
 import { COLORS as C } from '@/constants/mockData';
 import { useAuth } from '@/providers/AuthProvider';
 const categories = [
@@ -137,9 +137,20 @@ export default function Jobs() {
     sequence.current++;
   }, []);
   const hasMountedRef = useRef(false);
+  const lastFocusRefreshRef = useRef(0);
+  useFocusEffect(
+    useCallback(() => {
+      if (!hasMountedRef.current) return;
+      if (Date.now() - lastFocusRefreshRef.current < 20_000) return;
+      lastFocusRefreshRef.current = Date.now();
+      invalidateJobsListCache();
+      void load(0);
+    }, [load]),
+  );
   useEffect(() => {
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
+      lastFocusRefreshRef.current = Date.now();
       void load();
       return () => {
         invalidate();

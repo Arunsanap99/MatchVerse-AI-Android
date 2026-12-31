@@ -549,7 +549,7 @@ function mergeHybridJobItems(
     if (shouldUseHybridCatalog()) {
       const sbWithTimeout = Promise.race([
         runQuery(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 8_000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 10_000)),
       ]);
       const isDefaultHomeFeed =
         page === 1 &&
@@ -668,8 +668,11 @@ function mergeHybridJobItems(
         const total = Math.max(fbTotal, sbTotal, merged.length);
         // Never cache empty/degraded responses caused by upstream timeouts or errors.
         const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
-        // Never return incomplete discovery-only counts or fake HTTP 200 { items: [], total: 0 }
+        // Never return incomplete discovery-only counts or truncated Firestore slices
         // when the primary catalog query failed or timed out.
+        if (sbRes.status === 'rejected' && fbTotal < 100 && !companyId && !source && !q) {
+          throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
+        }
         if (sbRes.status === 'rejected' && fbItems.length === 0) {
           throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
         }

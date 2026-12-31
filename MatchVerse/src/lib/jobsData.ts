@@ -53,6 +53,11 @@ const jobsInflight = new Map<string, Promise<{ items: LiveJob[]; total: number }
 let countsCache: { value: { jobs: number; companies: number }; expiresAt: number } | null = null;
 let countsInflight: Promise<{ jobs: number; companies: number }> | null = null;
 
+export function invalidateJobsListCache(): void {
+  jobsCache.clear();
+  countsCache = null;
+}
+
 const API_BASE = (process.env.EXPO_PUBLIC_API_BASE_URL ?? process.env.EXPO_PUBLIC_ADMIN_API ?? '').trim().replace(/\/+$/, '');
 const API_TIMEOUT_MS = 8_000;
 

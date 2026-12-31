@@ -19,7 +19,8 @@ import {
   shouldWriteToFirestoreIngestion,
   shouldWriteToSupabaseTransition,
 } from '../../catalog/firestoreIngestion.js';
-import { recordFirestoreScanRun } from '../../catalog/catalogProvider.js';
+import { clearFirestoreCatalogCache, recordFirestoreScanRun } from '../../catalog/catalogProvider.js';
+import { clearPublicJobsCache } from '../../../routes/recruitment.routes.js';
 import type { NormalizedJob, RawJobCandidate } from '../types.js';
 import { isValidCompanyLogoUrl, validateAndNormalizeJobWithReason } from '../validator.js';
 
@@ -68,6 +69,11 @@ export interface HireDoorScanState {
   officialUrlsCount: number;
   linkedinFallbackCount: number;
   queuedUnresolvedCount: number;
+  pendingRetryCount: number;
+  draftsSavedCount: number;
+  rejectedCount: number;
+  sharedFormSkippedCount: number;
+  globalPendingQueueCount: number;
   errorsCount: number;
   durationMs: number;
   jobsPerMinute: number;
@@ -396,6 +402,11 @@ let state: HireDoorScanState = {
   officialUrlsCount: 0,
   linkedinFallbackCount: 0,
   queuedUnresolvedCount: 0,
+  pendingRetryCount: 0,
+  draftsSavedCount: 0,
+  rejectedCount: 0,
+  sharedFormSkippedCount: 0,
+  globalPendingQueueCount: 0,
   errorsCount: 0,
   durationMs: 0,
   jobsPerMinute: 0,
@@ -897,6 +908,8 @@ async function scrapeListingPages(
       const hasPageLimit = maxPages > 0;
       let catQueued = 0;
       let stoppedAtDup = false;
+      let consecutiveExistingDups = 0;
+      const dupStopThreshold = envInt('HIREDOOR_DUP_STOP_THRESHOLD', 10, 2, 100);
       const seenPageFingerprints = new Set<string>();
       const seenCategoryUrls = new Set<string>();
 
@@ -1001,8 +1014,9 @@ async function scrapeListingPages(
           if (extId && existingIds.has(extId)) {
             pageDup++;
             state.duplicateCount++;
-            if (mode === 'incremental') {
-              log(`[${category}] Reached existing job (${extId}). Stopping incremental crawl.`, 'info', {
+            consecutiveExistingDups++;
+            if (mode === 'incremental' && consecutiveExistingDups >= dupStopThreshold) {
+              log(`[${category}] Reached ${consecutiveExistingDups} consecutive existing jobs (last: ${extId}). Stopping incremental crawl.`, 'info', {
                 stoppedAtDuplicate: true,
               });
               stoppedAtDup = true;
@@ -1010,6 +1024,7 @@ async function scrapeListingPages(
             }
             continue;
           }
+          consecutiveExistingDups = 0;
 
           pageNew++;
           catQueued++;
@@ -1314,6 +1329,10 @@ async function flushBatch(batch: NormalizedJob[], queueKeysToAck: string[] = [])
   state.duplicateCount += skipped;
 
   if (persistedOk) {
+    if (inserted > 0 || updated > 0) {
+      clearFirestoreCatalogCache();
+      clearPublicJobsCache();
+    }
     for (const j of deduped) {
       const isLi = /linkedin\.com\/jobs\/view\/\d+/i.test(j.applyUrl);
       const isContact = /^(mailto:|tel:)/i.test(j.applyUrl);
@@ -1483,6 +1502,10 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
         officialUrlsCount: 0,
         linkedinFallbackCount: 0,
         queuedUnresolvedCount: 0,
+        pendingRetryCount: 0,
+        draftsSavedCount: 0,
+        rejectedCount: 0,
+        sharedFormSkippedCount: 0,
         errorsCount: 0,
         stoppedAtDuplicate: false,
         canResume: false,
@@ -1499,6 +1522,7 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
   );
 
   const workerPages: Array<Page | null> = Array.from({ length: WORKER_POOL_SIZE }, () => null);
+  const seenFormUrlToCompany = new Map<string, string>();
   const batch: NormalizedJob[] = [];
   const batchQueueKeys: string[] = [];
   let flushingPromise: Promise<void> | null = null;
@@ -1630,6 +1654,24 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
 
           let finalApplyUrl: string | null = officialApplyUrl;
           let destinationKind: 'official' | 'linkedin' | 'contact' | null = finalApplyUrl ? 'official' : null;
+          let resolutionError: string | null = null;
+
+          // Reject shared/generic Google Forms reused across unrelated companies in the same scan
+          // so we never publish an incorrect/generic apply link.
+          if (finalApplyUrl && /docs\.google\.com\/forms\/|forms\.gle\//i.test(finalApplyUrl)) {
+            const normForm = finalApplyUrl.split('?')[0].toLowerCase();
+            const prevCo = seenFormUrlToCompany.get(normForm);
+            const currCo = cleanCompany.toLowerCase();
+            if (prevCo && prevCo !== currCo) {
+              state.sharedFormSkippedCount++;
+              resolutionError = `shared_form_reused_across_companies:${prevCo}`;
+              log(`Rejected shared Google Form reused across "${prevCo}" and "${cleanCompany}" (${cleanTitle}).`, 'warn');
+              finalApplyUrl = null;
+              destinationKind = null;
+            } else {
+              seenFormUrlToCompany.set(normForm, currCo);
+            }
+          }
 
           // If HireDoor did not expose a direct employer URL (e.g. free-account gate), resolve independently:
           // official careers / ATS -> Tavily -> Exa -> exact canonical LinkedIn job URL
@@ -1640,13 +1682,15 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
               location: cleanLocation,
               requisitionId: null,
               sourceId: SOURCE_ID,
-            }).catch(() => null);
+            }).catch((e) => ({ status: 'error' as const, url: null, destinationType: null, provider: null, reason: e instanceof Error ? e.message : String(e) }));
             if (searched?.status === 'matched' && searched.url) {
               finalApplyUrl = searched.url;
               destinationKind = searched.destinationType === 'linkedin_exact_job' ? 'linkedin' : 'official';
               log(
                 `Resolved "${cleanTitle}" (${cleanCompany}) via ${searched.provider}: ${finalApplyUrl} [${destinationKind}]`,
               );
+            } else {
+              resolutionError = searched?.reason || searched?.status || 'no_verified_apply_url';
             }
           }
 
@@ -1661,31 +1705,65 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
           if (!channel.shouldPublish || !channel.url || !finalApplyUrl) {
             state.skippedNoApplyCount++;
             state.queuedUnresolvedCount++;
-            // Persist COMPLETE job metadata so background retries never lose anything on restart
+            state.pendingRetryCount++;
+            const draftPayload = {
+              externalId: extId ?? null,
+              jobDetailsUrl: item.url,
+              companyName: cleanCompany,
+              companyLogoUrl: verifiedLogo,
+              title: cleanTitle,
+              location: cleanLocation,
+              country: inferCountry(detail.location),
+              remote: isRemoteFromMode(detail.workMode, detail.location),
+              employmentType: detail.jobType || 'Full-time',
+              experienceLevel: sanitizeText(detail.experience || detail.eligibleBatch) || null,
+              salaryText: sanitizeText(detail.salary) || null,
+              descriptionText: cleanDesc,
+              skills: tags,
+              postedAt,
+              category: item.category,
+              recruitmentEmail: emails[0] ?? null,
+              recruitmentPhone: phones[0] ?? null,
+              lastError: resolutionError ?? 'unresolved_apply_url',
+            };
+            // Persist COMPLETE job metadata + exact failure reason so background retries never lose anything
             await sharedDiscoveryQueue.enqueueDurable(queueKey, 'application_url', {
               sourceId: SOURCE_ID,
               companyName: cleanCompany,
-              payload: {
-                externalId: extId ?? null,
-                jobDetailsUrl: item.url,
-                companyName: cleanCompany,
-                companyLogoUrl: verifiedLogo,
-                title: cleanTitle,
-                location: cleanLocation,
-                country: inferCountry(detail.location),
-                remote: isRemoteFromMode(detail.workMode, detail.location),
-                employmentType: detail.jobType || 'Full-time',
-                experienceLevel: sanitizeText(detail.experience || detail.eligibleBatch) || null,
-                salaryText: sanitizeText(detail.salary) || null,
-                descriptionText: cleanDesc,
-                skills: tags,
-                postedAt,
-                category: item.category,
-                recruitmentEmail: emails[0] ?? null,
-                recruitmentPhone: phones[0] ?? null,
-              },
+              payload: draftPayload,
             });
-            log(`Queued unresolved "${cleanTitle}" (${cleanCompany}) with full metadata for retry.`, 'warn');
+            // Persist unresolved job as a private draft (NEVER published to users) so zero data is lost
+            if (isFirestoreConfigured()) {
+              const draftDocId = `draft_hd_${(extId || randomUUID()).replace(/[^a-z0-9_-]/gi, '_').slice(0, 80)}`;
+              const nowIso = new Date().toISOString();
+              const savedDraft = await setFirestoreDoc('jobs', draftDocId, {
+                id: draftDocId,
+                source_id: SOURCE_ID,
+                status: 'draft',
+                title: cleanTitle,
+                company_name: cleanCompany,
+                company_logo_url: verifiedLogo,
+                location: cleanLocation,
+                country: draftPayload.country,
+                remote: draftPayload.remote,
+                employment_type: draftPayload.employmentType,
+                experience_level: draftPayload.experienceLevel,
+                salary_text: draftPayload.salaryText,
+                description_text: cleanDesc,
+                skills: tags,
+                apply_url: item.url,
+                apply_url_kind: 'unavailable',
+                job_details_url: item.url,
+                posted_at: postedAt,
+                first_discovered_at: nowIso,
+                created_at: nowIso,
+                updated_at: nowIso,
+                unresolved_reason: draftPayload.lastError,
+                sources: [{ sourceId: SOURCE_ID, externalId: extId ?? draftDocId, jobDetailsUrl: item.url }],
+              }).then(() => true).catch(() => false);
+              if (savedDraft) state.draftsSavedCount++;
+            }
+            log(`Queued unresolved "${cleanTitle}" (${cleanCompany}) as private draft & retry [${draftPayload.lastError}].`, 'warn');
             await persistHireDoorCheckpoint();
             continue;
           }
@@ -1718,7 +1796,8 @@ async function runScanInternal(resume: boolean, options: HireDoorScanOptions): P
           const validated = validateAndNormalizeJobWithReason(raw);
           if (!validated.job) {
             state.skippedNoApplyCount++;
-            log(`Skipped "${cleanTitle}" (${cleanCompany}) — validation failed: ${validated.reason}`, 'warn');
+            state.rejectedCount++;
+            log(`Rejected "${cleanTitle}" (${cleanCompany}) — validation failed: ${validated.reason}`, 'warn');
             await persistHireDoorCheckpoint();
             continue;
           }
@@ -1874,7 +1953,8 @@ export async function getHireDoorStatus(): Promise<HireDoorStatusResponse> {
         },
         200,
       ).catch(() => []);
-      state.queuedUnresolvedCount = dqDocs.filter(
+      // Track global pending queue separately so it NEVER overwrites the per-run unresolved counter
+      state.globalPendingQueueCount = dqDocs.filter(
         (d) => (d.data.sourceId ?? d.data.source_id) === SOURCE_ID,
       ).length;
     } catch {
