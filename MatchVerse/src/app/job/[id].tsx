@@ -33,6 +33,37 @@ import { useAuth } from '@/providers/AuthProvider';
 
 type Tab = 'Company' | 'AI Insights' | 'Overview' | 'Skills' | 'Sources';
 
+const SOURCE_DISPLAY_NAMES: Record<string, string> = {
+  pan_india_discovery: 'PAN India Discovery',
+  linkedin_public_search: 'LinkedIn',
+  hiredoor: 'HireDoor',
+  devsunite: 'DevsUnite',
+  oracle_cloud: 'Oracle Cloud',
+  smartrecruiters: 'SmartRecruiters',
+  greenhouse: 'Greenhouse',
+  lever: 'Lever',
+  ashby: 'Ashby',
+  workable: 'Workable',
+  workday: 'Workday',
+  rippling: 'Rippling',
+  successfactors: 'SAP SuccessFactors',
+  bamboohr: 'BambooHR',
+  recruitee: 'Recruitee',
+  arbeitnow: 'Arbeitnow',
+  himalayas: 'Himalayas',
+  talentd: 'Talentd',
+  freshershunt: 'Freshershunt',
+  freshersvoice: 'FreshersVoice',
+  weekday: 'Weekday',
+};
+
+function formatSourceDisplayName(raw?: string | null): string {
+  if (!raw || !raw.trim()) return 'Verified';
+  const key = raw.trim().toLowerCase();
+  if (SOURCE_DISPLAY_NAMES[key]) return SOURCE_DISPLAY_NAMES[key];
+  return raw.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 export default function JobDetailScreen() {
   const { user } = useAuth();
   const params = useLocalSearchParams<{ id?: string }>();
@@ -225,7 +256,7 @@ export default function JobDetailScreen() {
             </View>
           </View>
           <View style={{ alignSelf: 'flex-start', marginTop: 6 }}>
-            <MatchPill label={fit ? fit.score + '% Match' : job.sourceId || 'Verified'} />
+            <MatchPill label={fit ? fit.score + '% Match' : formatSourceDisplayName(job.sourceId)} />
           </View>
 
           <SalaryLabel value={job.salaryText} country={job.country} location={job.location} showDetails />

@@ -138,7 +138,9 @@ export function CompanyOverviewSection({
   }, [job.applyUrl, job.companyId, job.companyName, job.id]);
 
   const company = payload?.company;
-  const displayName = company?.name || job.companyName;
+  const rawCompanyName = company?.name?.trim() ?? '';
+  const isGenericCompanyName = /^(company|employer|unknown|n\/a|none|null|undefined|organization)$/i.test(rawCompanyName);
+  const displayName = (!isGenericCompanyName && rawCompanyName) || job.companyName;
   const logoUrl = company?.logoUrl ?? job.company?.logo_url ?? null;
   const website = company?.website ?? fallbackWebsite ?? job.company?.website ?? null;
   const careersUrl = company?.careersUrl ?? null;
