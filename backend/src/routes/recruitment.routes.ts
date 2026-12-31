@@ -719,7 +719,9 @@ function mergeHybridJobItems(
     }
 
     const { data, count, error } = await query;
-    if (error) throw new Error('JOBS_QUERY_FAILED');
+    if (error) {
+      throw new Error(`JOBS_QUERY_FAILED:${error.code || 'UNKNOWN'}:${error.message || 'query_error'}`);
+    }
     let rawRows = (data ?? []) as Array<Record<string, unknown>>;
     // Include recently discovered valid jobs that lack an employer posted_at timestamp
     // using a separate index-friendly query (preserves 30-day freshness without nested OR timeouts).

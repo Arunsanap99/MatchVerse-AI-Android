@@ -500,7 +500,13 @@ export async function runAlertStages(stages: Record<string, () => Promise<unknow
       await run();
     } catch (err) {
       failed.push(name);
-      console.warn(`[pushSender] stage ${name} failed:`, err instanceof Error ? err.message : String(err));
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? `${'code' in err && err.code ? `${String(err.code)}: ` : ''}${String((err as { message?: unknown }).message)}`
+            : String(err);
+      console.warn(`[pushSender] stage ${name} failed:`, msg);
     }
   }
   return failed;
