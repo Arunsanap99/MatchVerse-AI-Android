@@ -1,12 +1,16 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { isJobWithinFreshnessWindow } from './jobFreshness.js';
 import { isIndiaEligibleLocation } from './catalogProvider.js';
 import { isTechJob } from '../ingestion/discoveryPriority.js';
 
 export const PERSISTENT_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6h bounded staleness for cold-start recovery
-export const PERSISTENT_RECENT_JOBS_MAX = 250;
+export const PERSISTENT_RECENT_JOBS_MAX = 5_000; // High ceiling so fresh eligible jobs are never clipped at 250
+const SUPABASE_CACHE_TABLE = 'mv_catalog_cache';
+const SUPABASE_CACHE_KEY = 'hybrid_catalog_cache:v1';
+const SUPABASE_FLUSH_DEBOUNCE_MS = 2_000;
 
 interface PersistentSnapshotEntry {
   key: string;
@@ -38,9 +42,13 @@ const cacheFilePath = () =>
   process.env.CATALOG_CACHE_PATH?.trim() || join(tmpdir(), 'mv-hybrid-catalog-cache.json');
 
 let loaded = false;
+let supabaseHydrated = false;
+let supabaseTableAvailable = true;
 let recentJobs: Array<Record<string, unknown>> = [];
 let snapshots: Record<string, PersistentSnapshotEntry> = {};
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let supabaseFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let supabaseFlushInflight = false;
 
 function hydrateOnce(): void {
   if (loaded) return;
@@ -58,17 +66,25 @@ function hydrateOnce(): void {
       }
     }
   } catch {
-    // Corrupt cache file is safely ignored and rebuilt on next write.
+    // Corrupt local mirror is safely ignored and rebuilt from Supabase or live writes.
   }
 }
 
 function scheduleFlush(): void {
-  if (flushTimer) return;
-  flushTimer = setTimeout(() => {
-    flushTimer = null;
-    flushPersistentCatalogCacheSync();
-  }, 500);
-  if (typeof flushTimer.unref === 'function') flushTimer.unref();
+  if (!flushTimer) {
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      flushPersistentCatalogCacheSync();
+    }, 500);
+    if (typeof flushTimer.unref === 'function') flushTimer.unref();
+  }
+  if (!supabaseFlushTimer) {
+    supabaseFlushTimer = setTimeout(() => {
+      supabaseFlushTimer = null;
+      void flushPersistentCatalogCacheToSupabase();
+    }, SUPABASE_FLUSH_DEBOUNCE_MS);
+    if (typeof supabaseFlushTimer.unref === 'function') supabaseFlushTimer.unref();
+  }
 }
 
 export function flushPersistentCatalogCacheSync(): void {
@@ -84,7 +100,154 @@ export function flushPersistentCatalogCacheSync(): void {
     writeFileSync(tmp, JSON.stringify(body), 'utf8');
     renameSync(tmp, p);
   } catch {
-    // Non-fatal in read-only or ephemeral sandboxes.
+    // Non-fatal on ephemeral/read-only filesystems; Supabase durable layer is primary.
+  }
+}
+
+function compactCardForStorage(item: Record<string, unknown>): Record<string, unknown> {
+  // Keep every field needed for rendering, exact filtering, deduplication, and freshness
+  // while omitting multi-KB HTML descriptions so thousands of jobs fit comfortably in one JSONB row.
+  return {
+    id: item.id,
+    title: item.title,
+    companyId: item.companyId ?? null,
+    companyName: item.companyName,
+    location: item.location ?? null,
+    country: item.country ?? null,
+    remote: Boolean(item.remote),
+    employmentType: item.employmentType ?? null,
+    experienceLevel: item.experienceLevel ?? null,
+    salaryText: item.salaryText ?? item.salary ?? null,
+    applyUrl: item.applyUrl ?? null,
+    applyUrlKind: item.applyUrlKind ?? 'direct',
+    jobDetailsUrl: item.jobDetailsUrl ?? null,
+    source: item.source ?? item.sourceId ?? null,
+    sourceId: item.sourceId ?? item.source ?? null,
+    skills: Array.isArray(item.skills) ? item.skills.slice(0, 12) : [],
+    postedAt: item.postedAt ?? null,
+    firstDiscoveredAt: item.firstDiscoveredAt ?? null,
+    addedLabel: item.addedLabel ?? null,
+    expiresAt: item.expiresAt ?? item.deadline ?? null,
+  };
+}
+
+/**
+ * Durable cross-restart hydration from dedicated service-role table `public.mv_catalog_cache`
+ * (migration 0039). Zero extra Firestore reads; gracefully falls back to memory/local mirror
+ * if migration 0039 has not yet been applied.
+ */
+export async function hydratePersistentCatalogCacheFromSupabase(force = false): Promise<{
+  hydrated: boolean;
+  recentJobsCount: number;
+  snapshotsCount: number;
+}> {
+  hydrateOnce();
+  if (supabaseHydrated && !force) {
+    return { hydrated: true, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+  }
+  const admin = getSupabaseAdminClient();
+  if (!admin) {
+    return { hydrated: false, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+  }
+  try {
+    const { data, error } = await admin
+      .from(SUPABASE_CACHE_TABLE)
+      .select('payload')
+      .eq('cache_key', SUPABASE_CACHE_KEY)
+      .maybeSingle();
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') {
+        supabaseTableAvailable = false;
+      }
+      supabaseHydrated = true;
+      return { hydrated: false, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+    }
+    supabaseTableAvailable = true;
+    if (!data) {
+      supabaseHydrated = true;
+      return { hydrated: false, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+    }
+    const payload = (data.payload ?? {}) as Partial<PersistentCacheDiskShape>;
+    const nowMs = Date.now();
+    if (Array.isArray(payload.recentJobs)) {
+      const merged = new Map<string, Record<string, unknown>>();
+      for (const j of [...payload.recentJobs, ...recentJobs]) {
+        const id = typeof j?.id === 'string' ? j.id.trim() : '';
+        if (!id || isCardExpired(j, nowMs)) continue;
+        merged.set(id, j);
+      }
+      recentJobs = Array.from(merged.values())
+        .sort((a, b) => (Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0) - (Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0))
+        .slice(0, PERSISTENT_RECENT_JOBS_MAX);
+    }
+    if (payload.snapshots && typeof payload.snapshots === 'object') {
+      for (const [k, v] of Object.entries(payload.snapshots)) {
+        if (!v || typeof v !== 'object' || nowMs - Number(v.savedAt ?? 0) > PERSISTENT_SNAPSHOT_MAX_AGE_MS) continue;
+        if (!snapshots[k] || snapshots[k].savedAt < v.savedAt) {
+          snapshots[k] = v;
+        }
+      }
+    }
+    supabaseHydrated = true;
+    return { hydrated: true, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+  } catch {
+    return { hydrated: false, recentJobsCount: recentJobs.length, snapshotsCount: Object.keys(snapshots).length };
+  }
+}
+
+/**
+ * Persists the compact durable hybrid catalog cache (recent Firebase jobs + last-known-good
+ * list snapshots) to Supabase so it survives Render Free Tier ephemeral restarts.
+ */
+export async function flushPersistentCatalogCacheToSupabase(): Promise<boolean> {
+  if (supabaseFlushInflight || !supabaseTableAvailable) return false;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  supabaseFlushInflight = true;
+  try {
+    const nowMs = Date.now();
+    const freshRecent = recentJobs
+      .filter((j) => !isCardExpired(j, nowMs))
+      .slice(0, PERSISTENT_RECENT_JOBS_MAX)
+      .map(compactCardForStorage);
+    const freshSnapshots: Record<string, PersistentSnapshotEntry> = {};
+    for (const [k, v] of Object.entries(snapshots)) {
+      if (v && nowMs - v.savedAt <= PERSISTENT_SNAPSHOT_MAX_AGE_MS) {
+        freshSnapshots[k] = {
+          key: k,
+          savedAt: v.savedAt,
+          payload: {
+            ...v.payload,
+            items: Array.isArray(v.payload.items)
+              ? (v.payload.items as Array<Record<string, unknown>>).map(compactCardForStorage)
+              : [],
+          },
+        };
+      }
+    }
+    const body: PersistentCacheDiskShape = {
+      version: 1,
+      updatedAt: new Date(nowMs).toISOString(),
+      recentJobs: freshRecent,
+      snapshots: freshSnapshots,
+    };
+    const { error } = await admin
+      .from(SUPABASE_CACHE_TABLE)
+      .upsert(
+        { cache_key: SUPABASE_CACHE_KEY, payload: body, updated_at: body.updatedAt },
+        { onConflict: 'cache_key' },
+      );
+    if (error) {
+      if (error.code === '42P01' || error.code === 'PGRST205') {
+        supabaseTableAvailable = false;
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    supabaseFlushInflight = false;
   }
 }
 
@@ -100,7 +263,7 @@ function isCardExpired(item: Record<string, unknown>, nowMs: number): boolean {
 }
 
 /**
- * Records newly persisted published Firebase jobs into the persistent ring buffer
+ * Records newly persisted published Firebase jobs into the durable shared cache
  * so they remain visible even when Firestore reads hit >= 80%, quota is exhausted,
  * or Render restarts. Zero extra Firestore reads required.
  */
@@ -112,7 +275,7 @@ export function recordRecentlySavedFirebaseJobs(cards: Array<Record<string, unkn
   for (const c of cards) {
     const id = typeof c.id === 'string' ? c.id.trim() : '';
     if (!id || isCardExpired(c, nowMs)) continue;
-    byId.set(id, c);
+    byId.set(id, compactCardForStorage(c));
   }
   for (const existing of recentJobs) {
     const id = typeof existing.id === 'string' ? existing.id.trim() : '';
@@ -204,7 +367,10 @@ export function getPersistentCatalogCacheStats() {
   hydrateOnce();
   return {
     recentJobsCount: recentJobs.length,
+    maxRecentJobs: PERSISTENT_RECENT_JOBS_MAX,
     snapshotsCount: Object.keys(snapshots).length,
+    supabaseHydrated,
+    supabaseTableAvailable,
     filePath: cacheFilePath(),
   };
 }
@@ -212,10 +378,16 @@ export function getPersistentCatalogCacheStats() {
 /** Test-only reset helper. */
 export function _resetPersistentCatalogCacheForTest(): void {
   loaded = true;
+  supabaseHydrated = true;
+  supabaseTableAvailable = true;
   recentJobs = [];
   snapshots = {};
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
+  }
+  if (supabaseFlushTimer) {
+    clearTimeout(supabaseFlushTimer);
+    supabaseFlushTimer = null;
   }
 }

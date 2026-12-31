@@ -12,6 +12,7 @@ import {
   drainSpillQueueOnce,
   hydrateFirestoreQuotaFromLedger,
 } from './services/catalog/spillRecovery.js';
+import { hydratePersistentCatalogCacheFromSupabase } from './services/catalog/persistentCatalogCache.js';
 import { firestoreQuota, isFirestoreConfigured } from './lib/firestore.js';
 
 const app = createApp();
@@ -21,8 +22,9 @@ app.listen(env.PORT, () => {
   if (process.env.RENDER_GIT_COMMIT && process.env.MV_RENDER_BROWSER_PROBE==='true') void checkBrowser();
   void recoverInterruptedHireDoorScan().catch(() => {});
   if (env.hasSupabaseAdmin) {
-    // Hydrate persisted daily Firestore quota across Render restarts.
+    // Hydrate persisted daily Firestore quota & durable hybrid catalog cache across Render restarts.
     void hydrateFirestoreQuotaFromLedger().catch(() => {});
+    void hydratePersistentCatalogCacheFromSupabase().catch(() => {});
     // Adaptive spill-queue recovery: scales batch size & frequency to remaining quota,
     // reserving headroom for automatic discovery (zero calls while remote 429 cooldown is active).
     if (isFirestoreConfigured()) {
