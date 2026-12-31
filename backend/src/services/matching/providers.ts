@@ -8,7 +8,7 @@ const outcomes = new Map<Provider, string>();
 const modelName = (name: Provider) =>
   name === 'gemini'
     ? process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite'
-    : process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+    : process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
 
 export function providers() {
   return [
