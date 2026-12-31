@@ -567,30 +567,41 @@ export async function persistJobsToFirestorePrimary(
   }
   const companies = await upsertCompaniesIncremental(mapped.companies, options?.adapter);
   const jobsRes = await upsertJobsIncremental(mapped.jobs, options?.adapter);
-  if (!options?.adapter && !jobsRes.quotaBlocked && (jobsRes.inserted > 0 || jobsRes.updated > 0)) {
+  const hasDurableWrites =
+    (!jobsRes.quotaBlocked && (jobsRes.inserted > 0 || jobsRes.updated > 0)) ||
+    jobsRes.queuedPending > 0;
+  if (!options?.adapter && hasDurableWrites) {
+    const companyById = new Map(mapped.companies.map((c) => [c.id, c]));
     const publishedCards = mapped.jobs
       .filter((j) => j.status === 'published' && (j.apply_url_kind === 'direct' || !j.apply_url_kind))
-      .map((j) => ({
-        id: j.id,
-        title: j.title,
-        companyId: j.company_id,
-        companyName: j.company_name,
-        location: j.location,
-        country: j.country,
-        remote: j.remote,
-        employmentType: j.employment_type,
-        experienceLevel: j.experience_level,
-        salaryText: j.salary_text,
-        applyUrl: j.apply_url,
-        applyUrlKind: j.apply_url_kind,
-        jobDetailsUrl: j.job_details_url,
-        source: j.source_id,
-        sourceId: j.source_id,
-        skills: j.skills,
-        postedAt: j.posted_at,
-        firstDiscoveredAt: j.first_discovered_at,
-        expiresAt: j.expires_at,
-      }));
+      .map((j) => {
+        const comp = j.company_id ? companyById.get(j.company_id) : undefined;
+        return {
+          id: j.id,
+          title: j.title,
+          companyId: j.company_id,
+          companyName: j.company_name,
+          companyLogoUrl: comp?.logo_url ?? null,
+          companyWebsiteUrl: comp?.website ?? null,
+          companyCareersUrl: comp?.careers_url ?? null,
+          location: j.location,
+          country: j.country,
+          remote: j.remote,
+          employmentType: j.employment_type,
+          experienceLevel: j.experience_level,
+          salaryText: j.salary_text,
+          descriptionText: j.description_text ?? null,
+          applyUrl: j.apply_url,
+          applyUrlKind: j.apply_url_kind,
+          jobDetailsUrl: j.job_details_url,
+          source: j.source_id,
+          sourceId: j.source_id,
+          skills: j.skills,
+          postedAt: j.posted_at,
+          firstDiscoveredAt: j.first_discovered_at,
+          expiresAt: j.expires_at,
+        };
+      });
     recordRecentlySavedFirebaseJobs(publishedCards);
     void flushPersistentCatalogCacheToSupabase().catch(() => {});
   }
