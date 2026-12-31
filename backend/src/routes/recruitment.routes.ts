@@ -79,6 +79,66 @@ let prewarmRunning = false;
  * RPC call (no parallel 8-source fanout), merges persistent Firebase-only jobs with zero
  * extra Firestore reads, and persists the fresh verified snapshot back to `mv_catalog_cache`.
  */
+/**
+ * Batch-enriches job cards with real verified `companies.logo_url`, `website`, and
+ * `careers_url` from Supabase in a single `.in('id', ids)` query. Never guesses logos
+ * from shared ATS domains and never adds extra Firestore reads.
+ */
+async function enrichJobCardsWithCompanyLogos(cards: Array<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> {
+  if (!cards.length || !env.hasSupabasePublic) return cards;
+  const missingIds = Array.from(
+    new Set(
+      cards
+        .filter((c) => {
+          const hasLogo =
+            (typeof c.companyLogoUrl === 'string' && c.companyLogoUrl.trim()) ||
+            (c.company && typeof c.company === 'object' && typeof (c.company as { logo_url?: unknown }).logo_url === 'string' && (c.company as { logo_url: string }).logo_url.trim());
+          return !hasLogo && typeof c.companyId === 'string' && c.companyId.trim();
+        })
+        .map((c) => String(c.companyId).trim()),
+    ),
+  ).slice(0, 80);
+  if (!missingIds.length) return cards;
+  try {
+    const supabase = getSupabasePublicClient();
+    const { data, error } = await Promise.race([
+      supabase.from('companies').select('id, logo_url, website, careers_url').in('id', missingIds),
+      new Promise<{ data: null; error: { message: string } }>((resolve) =>
+        setTimeout(() => resolve({ data: null, error: { message: 'logo_enrich_timeout' } }), 4_000),
+      ),
+    ]);
+    if (error || !Array.isArray(data) || !data.length) return cards;
+    const byId = new Map<string, { logo_url?: string | null; website?: string | null; careers_url?: string | null }>();
+    for (const row of data as Array<{ id: string; logo_url?: string | null; website?: string | null; careers_url?: string | null }>) {
+      if (row?.id) byId.set(String(row.id), row);
+    }
+    return cards.map((c) => {
+      const cid = typeof c.companyId === 'string' ? c.companyId.trim() : '';
+      const co = cid ? byId.get(cid) : undefined;
+      if (!co) return c;
+      const verifiedLogo =
+        (typeof co.logo_url === 'string' && co.logo_url.trim() ? co.logo_url.trim() : null) ||
+        resolveJobCompanyLogoFallback(null, co.website || co.careers_url || null) ||
+        null;
+      const existingLogo = typeof c.companyLogoUrl === 'string' && c.companyLogoUrl.trim() ? c.companyLogoUrl.trim() : null;
+      const finalLogo = existingLogo || verifiedLogo;
+      return {
+        ...c,
+        ...(finalLogo ? { companyLogoUrl: finalLogo } : {}),
+        ...(co.website ? { companyWebsiteUrl: c.companyWebsiteUrl ?? co.website } : {}),
+        ...(co.careers_url ? { companyCareersUrl: c.companyCareersUrl ?? co.careers_url } : {}),
+        company: {
+          logo_url: finalLogo,
+          website: co.website ?? (c.companyWebsiteUrl as string | null) ?? null,
+          careers_url: co.careers_url ?? (c.companyCareersUrl as string | null) ?? null,
+        },
+      };
+    });
+  } catch {
+    return cards;
+  }
+}
+
 export async function prewarmHomeCatalogSnapshot(): Promise<{ warmed: boolean; total: number; itemsCount: number }> {
   if (prewarmRunning || !env.hasSupabasePublic) return { warmed: false, total: 0, itemsCount: 0 };
   prewarmRunning = true;
@@ -112,13 +172,14 @@ export async function prewarmHomeCatalogSnapshot(): Promise<{ warmed: boolean; t
     const sbItems = rows.map((r) => mapJobCard(r));
     const persistentFb = getPersistentRecentFirebaseJobs({ market: 'india' });
     const sbTotal = Number(rows[0].total_count ?? rows.length);
-    const merged50 = mergeAndRankHybridJobs(persistentFb, sbItems, 'newest', 50, {
+    const merged50Raw = mergeAndRankHybridJobs(persistentFb, sbItems, 'newest', 50, {
       indiaFirst: true,
       balanceSources: true,
       applyPriorityMix: true,
       ensureSources: DISCOVERY_FEED_SOURCES,
       ensurePerSource: 2,
     });
+    const merged50 = await enrichJobCardsWithCompanyLogos(merged50Raw);
     const nowMs = Date.now();
     for (const [market, lim] of [['', 50], ['india', 50], ['', 20], ['india', 20]] as const) {
       const items = lim === 50 ? merged50 : merged50.slice(0, lim);
@@ -620,7 +681,7 @@ function mergeHybridJobItems(
       });
       if (!rpcRes.error && Array.isArray(rpcRes.data)) {
         const rows = rpcRes.data as Array<Record<string, unknown>>;
-        const items = rows.map((r) => mapJobCard(r));
+        const items = await enrichJobCardsWithCompanyLogos(rows.map((r) => mapJobCard(r)));
         const total = rows.length > 0 ? Number(rows[0].total_count ?? rows.length) : 0;
         return {
           items,
