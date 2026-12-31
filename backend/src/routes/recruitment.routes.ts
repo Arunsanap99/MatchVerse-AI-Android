@@ -686,16 +686,21 @@ function mergeHybridJobItems(
       !hasSalary && !Number.isFinite(salaryMin) && !Number.isFinite(salaryMax) &&
       (Number.isNaN(postedWithinDays) || postedWithinDays <= 0);
     if (canUseFastRpc) {
-      const rpcRes = await supabase.rpc('list_fresh_jobs_page', {
-        p_market: market === 'all' ? 'all' : 'india',
-        p_category: category || '',
-        p_experience: experience || '',
-        p_remote: remote ?? null,
-        p_sort: sort || 'newest',
-        p_limit: qLimit,
-        p_offset: qFrom,
-        p_max_age_days: MAX_JOB_AGE_DAYS,
-      });
+      const rpcRes = await Promise.race([
+        supabase.rpc('list_fresh_jobs_page', {
+          p_market: market === 'all' ? 'all' : 'india',
+          p_category: category || '',
+          p_experience: experience || '',
+          p_remote: remote ?? null,
+          p_sort: sort || 'newest',
+          p_limit: qLimit,
+          p_offset: qFrom,
+          p_max_age_days: MAX_JOB_AGE_DAYS,
+        }),
+        new Promise<{ data: null; error: { code: string; message: string } }>((resolve) =>
+          setTimeout(() => resolve({ data: null, error: { code: 'RPC_TIMEOUT', message: 'rpc_timeout' } }), 4_500),
+        ),
+      ]);
       if (!rpcRes.error && Array.isArray(rpcRes.data)) {
         const rows = rpcRes.data as Array<Record<string, unknown>>;
         const items = await enrichJobCardsWithCompanyLogos(rows.map((r) => mapJobCard(r)));
@@ -708,13 +713,8 @@ function mergeHybridJobItems(
           nextCursor: qTo + 1 < total ? String(page + 1) : null,
         };
       }
-      const rpcMissing =
-        rpcRes.error?.code === '42883' ||
-        rpcRes.error?.code === 'PGRST202' ||
-        /could not find the function/i.test(rpcRes.error?.message ?? '');
-      if (rpcRes.error && !rpcMissing) {
-        throw new Error('JOBS_RPC_FAILED');
-      }
+      // Always fall through to the direct indexed REST query on RPC timeout (57014 / RPC_TIMEOUT)
+      // or transient RPC error instead of failing pagination with HTTP 503.
     }
 
     const { data, count, error } = await query;
@@ -875,7 +875,7 @@ function mergeHybridJobItems(
 
         const sbWithTimeout = Promise.race([
           runQuery(sbOffset, limit),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 10_000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 12_000)),
         ]);
 
         // Skip Firestore roundtrip when remote HTTP 429 cooldown is active OR daily reads >= 80%
