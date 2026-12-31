@@ -103,7 +103,7 @@ describe('discoveryPriority (80 / 10 / 10)', () => {
       country: 'IN',
       source: `src_${i % 5}`,
       postedAt: nowIso,
-      applyUrl: `https://example.com/tech/${i}`,
+      applyUrl: `https://careers.acme-tech-${i}.in/jobs/${i}`,
     }));
     const nonTech = Array.from({ length: 10 }, (_, i) => ({
       id: `nt-${i}`,
@@ -113,7 +113,7 @@ describe('discoveryPriority (80 / 10 / 10)', () => {
       country: 'IN',
       source: `nt_${i}`,
       postedAt: nowIso,
-      applyUrl: `https://example.com/nt/${i}`,
+      applyUrl: `https://careers.acme-nt-${i}.in/jobs/${i}`,
     }));
     const intl = Array.from({ length: 10 }, (_, i) => ({
       id: `intl-${i}`,
@@ -123,7 +123,7 @@ describe('discoveryPriority (80 / 10 / 10)', () => {
       remote: true,
       source: `intl_${i}`,
       postedAt: nowIso,
-      applyUrl: `https://example.com/intl/${i}`,
+      applyUrl: `https://careers.global-${i}.io/jobs/${i}`,
     }));
     const expired = {
       id: 'old-1',
@@ -133,7 +133,7 @@ describe('discoveryPriority (80 / 10 / 10)', () => {
       country: 'IN',
       source: 'old',
       postedAt: staleIso,
-      applyUrl: 'https://example.com/old/1',
+      applyUrl: 'https://careers.oldco.in/jobs/1',
     };
 
     const out = applyDiscoveryPriorityMix([...tech, ...nonTech, ...intl], 20);
