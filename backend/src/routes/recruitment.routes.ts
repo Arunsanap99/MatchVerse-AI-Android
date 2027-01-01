@@ -189,11 +189,7 @@ export async function prewarmHomeCatalogSnapshot(): Promise<{ warmed: boolean; t
     const persistentFb = getPersistentRecentFirebaseJobs({ market: 'india' });
     const sbTotal = Number(rows[0].total_count ?? rows.length);
     const merged50Raw = mergeAndRankHybridJobs(persistentFb, sbItems, 'newest', 50, {
-      indiaFirst: true,
-      balanceSources: true,
-      applyPriorityMix: true,
-      ensureSources: DISCOVERY_FEED_SOURCES,
-      ensurePerSource: 2,
+      strictFirstAdded: true,
     });
     const merged50 = await enrichJobCardsWithCompanyLogos(merged50Raw);
     const nowMs = Date.now();
@@ -544,9 +540,10 @@ function mergeHybridJobItems(
   applyPriorityMix = false,
 ): Record<string, unknown>[] {
   return mergeAndRankHybridJobs(primary, secondary, sort, limit, {
+    strictFirstAdded: sort === 'newest',
     indiaFirst,
-    balanceSources,
-    applyPriorityMix,
+    balanceSources: sort === 'newest' ? false : balanceSources,
+    applyPriorityMix: sort === 'newest' ? false : applyPriorityMix,
     ensureSources: balanceSources ? DISCOVERY_FEED_SOURCES : undefined,
     ensurePerSource: 2,
   });
@@ -1135,10 +1132,11 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
             .neq('source_id', 'jobtech_sweden')
             .or('country.ilike.%india%,location.ilike.%india%');
         }
+        const sbTimeoutMs = fbItems.length > 0 ? 2_500 : 6_000;
         const sbRes = await Promise.race([
           query,
           new Promise<{ data: null; count: null; error: { message: string } }>((resolve) =>
-            setTimeout(() => resolve({ data: null, count: null, error: { message: 'sb_recent_timeout' } }), 8_000),
+            setTimeout(() => resolve({ data: null, count: null, error: { message: 'sb_recent_timeout' } }), sbTimeoutMs),
           ),
         ]);
         if (!sbRes.error && Array.isArray(sbRes.data)) {

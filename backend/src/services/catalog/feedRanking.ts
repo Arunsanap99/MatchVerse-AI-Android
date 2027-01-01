@@ -269,6 +269,7 @@ export function mergeAndRankHybridJobs(
     indiaFirst?: boolean;
     balanceSources?: boolean;
     applyPriorityMix?: boolean;
+    strictFirstAdded?: boolean;
     maxPerSource?: number;
     ensureSources?: readonly string[];
     ensurePerSource?: number;
@@ -314,6 +315,9 @@ export function mergeAndRankHybridJobs(
     if (sort === 'oldest') {
       return (Date.parse(String(a.postedAt ?? '')) || 0) - (Date.parse(String(b.postedAt ?? '')) || 0);
     }
+    if (options?.strictFirstAdded) {
+      return compareByFirstAddedDesc(a, b);
+    }
     if (options?.indiaFirst) {
       const rankDiff = options.applyPriorityMix
         ? discoveryPriorityRank(a) - discoveryPriorityRank(b)
@@ -335,6 +339,10 @@ export function mergeAndRankHybridJobs(
     if (bucketA !== bucketB) return bucketA - bucketB;
     return compareByFirstAddedDesc(a, b);
   });
+
+  if (options?.strictFirstAdded && sort === 'newest') {
+    return merged.slice(0, limit);
+  }
 
   if (options?.applyPriorityMix && sort === 'newest') {
     const preBalanced = options.balanceSources
