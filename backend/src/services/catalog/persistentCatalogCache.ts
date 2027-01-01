@@ -4,6 +4,12 @@ import { join } from 'node:path';
 import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { isJobWithinFreshnessWindow } from './jobFreshness.js';
 import { isIndiaEligibleLocation } from './catalogProvider.js';
+import {
+  compareByFirstAddedDesc,
+  evaluateJobEligibility,
+  matchesSharedJobFilters,
+  type SharedJobFilterInput,
+} from './jobEligibility.js';
 import { isTechJob } from '../ingestion/discoveryPriority.js';
 
 export const PERSISTENT_SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000; // 6h bounded staleness for cold-start recovery
@@ -25,18 +31,7 @@ interface PersistentCacheDiskShape {
   snapshots: Record<string, PersistentSnapshotEntry>;
 }
 
-export interface PersistentFilterInput {
-  q?: string;
-  location?: string;
-  company?: string;
-  source?: string;
-  companyId?: string;
-  workMode?: string;
-  experience?: string;
-  category?: string;
-  market?: string;
-  remote?: boolean;
-}
+export interface PersistentFilterInput extends SharedJobFilterInput {}
 
 const cacheFilePath = () =>
   process.env.CATALOG_CACHE_PATH?.trim() || join(tmpdir(), 'mv-hybrid-catalog-cache.json');
@@ -430,11 +425,7 @@ export function recordRecentlySavedFirebaseJobs(cards: Array<Record<string, unkn
     byId.set(id, existing);
   }
   recentJobs = Array.from(byId.values())
-    .sort((a, b) => {
-      const da = Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0;
-      const db = Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0;
-      return db - da;
-    })
+    .sort(compareByFirstAddedDesc)
     .slice(0, PERSISTENT_RECENT_JOBS_MAX);
   scheduleFlush();
 }
@@ -444,41 +435,13 @@ export function getPersistentRecentFirebaseJobs(
   nowMs = Date.now(),
 ): Array<Record<string, unknown>> {
   hydrateOnce();
-  const q = (filter.q ?? '').trim().toLowerCase();
-  const location = (filter.location ?? '').trim().toLowerCase();
-  const company = (filter.company ?? '').trim().toLowerCase();
-  const source = (filter.source ?? '').trim().toLowerCase();
-  const companyId = (filter.companyId ?? '').trim();
-  const category = (filter.category ?? '').trim().toLowerCase();
-  const experience = (filter.experience ?? '').trim().toLowerCase();
-  const market = (filter.market ?? '').trim().toLowerCase();
-
-  return recentJobs.filter((item) => {
-    if (isCardExpired(item, nowMs)) return false;
-    if (source && String(item.source ?? item.sourceId ?? '').toLowerCase() !== source) return false;
-    if (companyId && String(item.companyId ?? '') !== companyId) return false;
-    if (company && !String(item.companyName ?? '').toLowerCase().includes(company)) return false;
-    if (location && !String(item.location ?? '').toLowerCase().includes(location)) return false;
-    if (filter.remote !== undefined && Boolean(item.remote) !== filter.remote) return false;
-    if (filter.workMode === 'hybrid' && !String(item.location ?? '').toLowerCase().includes('hybrid')) return false;
-    if (market === 'india' && !isIndiaEligibleLocation(String(item.country ?? ''), String(item.location ?? ''))) return false;
-    if (category === 'tech' && !isTechJob(item)) return false;
-    if ((category === 'non-tech' || category === 'nontech') && isTechJob(item)) return false;
-    if (experience === 'fresher') {
-      const t = `${String(item.title ?? '')} ${String(item.experienceLevel ?? '')}`;
-      if (!/\b(fresher|graduate|entry|junior|trainee)\b/i.test(t)) return false;
-    } else if (experience === 'intern' || experience === 'internship') {
-      const t = `${String(item.title ?? '')} ${String(item.employmentType ?? '')}`;
-      if (!/\bintern/i.test(t)) return false;
-    } else if (experience === 'experienced') {
-      if (!/\b(senior|staff|lead|principal|manager|architect)\b/i.test(String(item.title ?? ''))) return false;
-    }
-    if (q) {
-      const hay = `${String(item.title ?? '')} ${String(item.companyName ?? '')} ${String(item.location ?? '')} ${(Array.isArray(item.skills) ? item.skills.join(' ') : '')}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  return recentJobs
+    .filter((item) => {
+      if (isCardExpired(item, nowMs)) return false;
+      if (!evaluateJobEligibility(item, nowMs).eligible) return false;
+      return matchesSharedJobFilters(item, filter, nowMs);
+    })
+    .sort(compareByFirstAddedDesc);
 }
 
 export function savePersistentListSnapshot(key: string, payload: Record<string, unknown>, nowMs = Date.now()): void {
@@ -505,7 +468,7 @@ export function getPersistentListSnapshot(
     return null;
   }
   const items = Array.isArray(entry.payload.items) ? (entry.payload.items as Array<Record<string, unknown>>) : [];
-  const validItems = items.filter((it) => !isCardExpired(it, nowMs));
+  const validItems = items.filter((it) => !isCardExpired(it, nowMs) && evaluateJobEligibility(it, nowMs).eligible);
   if (!validItems.length) return null;
   return { ...entry.payload, items: validItems };
 }

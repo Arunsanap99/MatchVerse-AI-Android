@@ -45,6 +45,7 @@ export interface QuotaSnapshot {
   remoteQuotaReason?: string | null;
   persistedDayPt?: string | null;
   lastSyncedAt?: string | null;
+  operations?: Record<string, number>;
 }
 
 export class FirestoreQuotaError extends Error {
@@ -108,6 +109,7 @@ export class FirestoreQuotaGuard {
   private persistedDayPt: string | null = null;
   private lastSyncedAt: string | null = null;
   private pendingDelta = { reads: 0, writes: 0, deletes: 0 };
+  private operations: Record<string, number> = {};
 
   constructor(limits?: { readLimit?: number; writeLimit?: number; deleteLimit?: number }) {
     this.readLimit = limits?.readLimit ?? parseIntEnv(process.env.FIRESTORE_DAILY_READ_LIMIT, 45_000, 100, 50_000);
@@ -125,6 +127,7 @@ export class FirestoreQuotaGuard {
       this.remoteBlockedUntilMs = 0;
       this.remoteBlockedReason = null;
       this.pendingDelta = { reads: 0, writes: 0, deletes: 0 };
+      this.operations = {};
     }
   }
 
@@ -192,7 +195,14 @@ export class FirestoreQuotaGuard {
       remoteQuotaReason: remoteQuotaExhausted ? this.remoteBlockedReason : null,
       persistedDayPt: this.persistedDayPt,
       lastSyncedAt: this.lastSyncedAt,
+      operations: { ...this.operations },
     };
+  }
+
+  recordOp(operation: string, count = 1, now = new Date()): void {
+    this.rollIfNeeded(now);
+    if (count <= 0) return;
+    this.operations[operation] = (this.operations[operation] ?? 0) + count;
   }
 
   assertCan(op: 'read' | 'write' | 'delete', count = 1, now = new Date()): void {
@@ -767,37 +777,73 @@ export async function commitFirestoreWrites(ops: FirestoreWriteOp[]): Promise<nu
   return committed;
 }
 
+export function computeQueryPreflightReads(
+  structuredQuery: Record<string, unknown>,
+  estimatedMaxReads = 25,
+): number {
+  const rawLimit = structuredQuery.limit;
+  const limitNum =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.floor(rawLimit)
+      : rawLimit && typeof rawLimit === 'object' && 'value' in rawLimit
+        ? Math.max(0, Number((rawLimit as { value?: unknown }).value) || 0)
+        : 0;
+  return Math.max(1, Math.floor(estimatedMaxReads) || 1, limitNum);
+}
+
+const inflightQueries = new Map<string, Promise<FirestoreDocument<unknown>[]>>();
+
 export async function runFirestoreQuery<T = Record<string, unknown>>(
   structuredQuery: Record<string, unknown>,
   estimatedMaxReads = 25,
 ): Promise<FirestoreDocument<T>[]> {
-  firestoreQuota.assertCan('read', Math.max(1, Math.min(estimatedMaxReads, 100)));
-  const res = await firestoreFetch(`${apiBaseUrl()}:runQuery`, {
-    method: 'POST',
-    body: JSON.stringify({ structuredQuery }),
-  });
-  await assertOk(res);
-  const rows = (await res.json()) as Array<{
-    document?: {
-      name: string;
-      fields?: Record<string, FirestoreValue>;
-      createTime?: string;
-      updateTime?: string;
-    };
-  }>;
-  const docs: FirestoreDocument<T>[] = [];
-  for (const row of rows) {
-    if (!row.document) continue;
-    docs.push({
-      id: docIdFromName(row.document.name),
-      path: row.document.name,
-      data: fromFirestoreFields<T>(row.document.fields),
-      createTime: row.document.createTime,
-      updateTime: row.document.updateTime,
-    });
+  const preflightReads = computeQueryPreflightReads(structuredQuery, estimatedMaxReads);
+  firestoreQuota.assertCan('read', preflightReads);
+
+  const queryKey = JSON.stringify(structuredQuery);
+  const existing = inflightQueries.get(queryKey);
+  if (existing) {
+    firestoreQuota.recordOp('runQuery_dedup_hit', 1);
+    return (await existing) as FirestoreDocument<T>[];
   }
-  firestoreQuota.record('read', Math.max(1, docs.length));
-  return docs;
+
+  const run = (async (): Promise<FirestoreDocument<unknown>[]> => {
+    const res = await firestoreFetch(`${apiBaseUrl()}:runQuery`, {
+      method: 'POST',
+      body: JSON.stringify({ structuredQuery }),
+    });
+    await assertOk(res);
+    const rows = (await res.json()) as Array<{
+      document?: {
+        name: string;
+        fields?: Record<string, FirestoreValue>;
+        createTime?: string;
+        updateTime?: string;
+      };
+    }>;
+    const docs: FirestoreDocument<unknown>[] = [];
+    for (const row of rows) {
+      if (!row.document) continue;
+      docs.push({
+        id: docIdFromName(row.document.name),
+        path: row.document.name,
+        data: fromFirestoreFields<unknown>(row.document.fields),
+        createTime: row.document.createTime,
+        updateTime: row.document.updateTime,
+      });
+    }
+    const billed = Math.max(1, docs.length);
+    firestoreQuota.record('read', billed);
+    firestoreQuota.recordOp('runQuery', billed);
+    return docs;
+  })();
+
+  inflightQueries.set(queryKey, run);
+  try {
+    return (await run) as FirestoreDocument<T>[];
+  } finally {
+    inflightQueries.delete(queryKey);
+  }
 }
 
 export async function countFirestoreQuery(structuredQuery: Record<string, unknown>): Promise<number> {

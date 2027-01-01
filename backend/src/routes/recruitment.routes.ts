@@ -30,6 +30,10 @@ import {
   mergeAndRankHybridJobs,
 } from '../services/catalog/feedRanking.js';
 import {
+  compareByFirstAddedDesc,
+  evaluateJobEligibility,
+} from '../services/catalog/jobEligibility.js';
+import {
   flushPersistentCatalogCacheToSupabase,
   getPersistentJobById,
   getPersistentListSnapshot,
@@ -1155,9 +1159,9 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
     const urlToIdx = new Map<string, number>();
     const combined: Array<Record<string, unknown>> = [];
     const pushUnique = (item: Record<string, unknown>) => {
-      if (!isValidPublicJobTitle(item.title)) return;
-      const prio = getApplicationUrlPriority(item);
-      if (prio >= 99) return;
+      const verdict = evaluateJobEligibility(item);
+      if (!verdict.eligible) return;
+      const prio = verdict.applicationPriority;
       const id = String(item.id ?? '').trim();
       const url = canonicalJobUrlForDedup(typeof item.applyUrl === 'string' ? item.applyUrl : '');
       if (!id) return;
@@ -1180,11 +1184,7 @@ recruitmentRouter.get('/jobs/recently-added', async (req, res) => {
       combined.push(item);
     };
     for (const item of [...fbItems, ...sbItems]) pushUnique(item);
-    combined.sort((a, b) => {
-      const da = Date.parse(String(a.firstDiscoveredAt ?? '')) || 0;
-      const db = Date.parse(String(b.firstDiscoveredAt ?? '')) || 0;
-      return db - da;
-    });
+    combined.sort(compareByFirstAddedDesc);
 
     const pageStart = page === 1 ? 0 : Math.min(combined.length, Math.min(offset, fbItems.length));
     const pageItems = combined.slice(pageStart, pageStart + limit);

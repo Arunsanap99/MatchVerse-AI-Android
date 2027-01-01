@@ -5,6 +5,12 @@ import {
 } from './jobFreshness.js';
 import { isIndiaEligibleLocation } from './catalogProvider.js';
 import {
+  classifyApplicationMethod,
+  compareByFirstAddedDesc,
+  evaluateJobEligibility,
+  isValidTitle,
+} from './jobEligibility.js';
+import {
   allocateDiscoverySlots,
   classifyDiscoverySegment,
   discoveryPriorityRank,
@@ -247,46 +253,11 @@ const JUNK_TITLE_RE =
   /^(page[_\s-]?title|job[_\s-]?title|untitled|null|undefined|n\/a|none|test|loading\.{0,3}|error|404|not found|job description|careers?|apply now|home|index)$/i;
 
 export function isValidPublicJobTitle(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false;
-  const clean = raw.trim();
-  if (clean.length < 2 || clean.length > 180) return false;
-  if (JUNK_TITLE_RE.test(clean)) return false;
-  return /[a-zA-Z]/.test(clean);
+  return isValidTitle(raw);
 }
 
 export function getApplicationUrlPriority(item: Record<string, unknown>): number {
-  const kind = String(item.applyUrlKind ?? item.apply_url_kind ?? '').toLowerCase();
-  if (kind === 'unavailable') return 99;
-  const raw = String(item.applyUrl ?? item.apply_url ?? '').trim();
-  if (!raw) return 99;
-  if (/^(mailto:|tel:)/i.test(raw)) return 6;
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return 99;
-    if (u.username || u.password || u.port) return 99;
-    const host = u.hostname.toLowerCase();
-    if (!host.includes('.') || host === 'localhost' || host === 'example.com' || host === 'www.example.com') {
-      return 99;
-    }
-    if ((host === 'linkedin.com' || host.endsWith('.linkedin.com')) && EXACT_LINKEDIN_RE.test(u.pathname)) {
-      return 4;
-    }
-    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) return 99;
-    if (AGGREGATOR_BLOCK_RE.test(host)) return 99;
-    if (
-      (host === 'docs.google.com' && u.pathname.startsWith('/forms')) ||
-      host === 'forms.gle' ||
-      host === 'tally.so' ||
-      host === 'typeform.com' ||
-      host.endsWith('.typeform.com')
-    ) {
-      return 5;
-    }
-    if (KNOWN_ATS_HOST_RE.test(host)) return 2;
-    return 1;
-  } catch {
-    return 99;
-  }
+  return classifyApplicationMethod(item).priority;
 }
 
 export function mergeAndRankHybridJobs(
@@ -307,17 +278,9 @@ export function mergeAndRankHybridJobs(
   const keyToIndex = new Map<string, number>();
   const merged: Record<string, unknown>[] = [];
   for (const item of [...primary, ...secondary]) {
-    if (
-      !isJobWithinFreshnessWindow(
-        typeof item.postedAt === 'string' ? item.postedAt : null,
-        typeof item.firstDiscoveredAt === 'string' ? item.firstDiscoveredAt : null,
-      )
-    ) {
-      continue;
-    }
-    if (!isValidPublicJobTitle(item.title)) continue;
-    const prio = getApplicationUrlPriority(item);
-    if (prio >= 99) continue; // Strictly exclude jobs with no valid application method
+    const verdict = evaluateJobEligibility(item);
+    if (!verdict.eligible) continue;
+    const prio = verdict.applicationPriority;
 
     const id = typeof item.id === 'string' ? item.id : '';
     const key = dedupKeyForJobCard(item);
@@ -359,21 +322,18 @@ export function mergeAndRankHybridJobs(
     }
     const bucketA = freshnessBucketRank(
       getFreshnessBucket(
-        typeof a.firstDiscoveredAt === 'string' ? a.firstDiscoveredAt : null,
         typeof a.postedAt === 'string' ? a.postedAt : null,
+        typeof a.firstDiscoveredAt === 'string' ? a.firstDiscoveredAt : null,
       ),
     );
     const bucketB = freshnessBucketRank(
       getFreshnessBucket(
-        typeof b.firstDiscoveredAt === 'string' ? b.firstDiscoveredAt : null,
         typeof b.postedAt === 'string' ? b.postedAt : null,
+        typeof b.firstDiscoveredAt === 'string' ? b.firstDiscoveredAt : null,
       ),
     );
     if (bucketA !== bucketB) return bucketA - bucketB;
-    const newestA = Date.parse(String(a.firstDiscoveredAt ?? a.postedAt ?? '')) || 0;
-    const newestB = Date.parse(String(b.firstDiscoveredAt ?? b.postedAt ?? '')) || 0;
-    if (newestA !== newestB) return newestB - newestA;
-    return (Date.parse(String(b.postedAt ?? '')) || 0) - (Date.parse(String(a.postedAt ?? '')) || 0);
+    return compareByFirstAddedDesc(a, b);
   });
 
   if (options?.applyPriorityMix && sort === 'newest') {
