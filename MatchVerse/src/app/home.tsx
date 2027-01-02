@@ -154,7 +154,7 @@ export default function Home() {
   // Never slices from the Home 50 feed.
   const recentlyAdded = recentlyAddedList.filter((j) => verifiedJobUrl(j)).slice(0, 10);
   const recentlyAddedIds = new Set(recentlyAdded.map((j) => j.id));
-  const latestHiring = recent.filter((j) => verifiedJobUrl(j) && !recentlyAddedIds.has(j.id)).slice(0, 3);
+  const latestHiring = recent.filter((j) => verifiedJobUrl(j)).slice(0, 3);
   const row = (j: LiveJob) => {
     const matchScore = cardMatch(j);
     const target = resolveApplyTarget(j);
