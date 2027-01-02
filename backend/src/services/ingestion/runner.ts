@@ -802,7 +802,9 @@ export async function persistJobs(
         employment_type: job.employmentType,
         experience_level: job.experienceLevel,
         ...payColumns(job),
-        description_text: job.descriptionText,
+        // Lightweight hybrid architecture: keep full description_text solely in Firestore
+        // when dual/transition syncing so Supabase stays ~87% smaller within Free Tier limits.
+        description_text: shouldWriteToFirestoreIngestion() ? null : job.descriptionText,
         apply_url: appChannel.url ?? job.applyUrl,
         company_website_url: normUrls.companyWebsiteUrl,
         company_careers_url: normUrls.companyCareersUrl,
