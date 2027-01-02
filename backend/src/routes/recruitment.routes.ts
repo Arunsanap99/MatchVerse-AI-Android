@@ -132,11 +132,24 @@ async function enrichJobCardsWithCompanyLogos(cards: Array<Record<string, unknow
       const cid = typeof c.companyId === 'string' ? c.companyId.trim() : '';
       const co = cid ? byId.get(cid) : undefined;
       if (!co) return c;
+      const rawCoLogo = typeof co.logo_url === 'string' ? co.logo_url.trim() : '';
+      const usableCoLogo =
+        rawCoLogo &&
+        !/\.(svg)(\?|#|$)/i.test(rawCoLogo) &&
+        !/(logos-world\.net|svgbrand\.com|YouTube-Logo)/i.test(rawCoLogo)
+          ? rawCoLogo
+          : null;
       const verifiedLogo =
-        (typeof co.logo_url === 'string' && co.logo_url.trim() ? co.logo_url.trim() : null) ||
+        usableCoLogo ||
         resolveJobCompanyLogoFallback(null, co.website || co.careers_url || null) ||
         null;
-      const existingLogo = typeof c.companyLogoUrl === 'string' && c.companyLogoUrl.trim() ? c.companyLogoUrl.trim() : null;
+      const rawExisting = typeof c.companyLogoUrl === 'string' ? c.companyLogoUrl.trim() : '';
+      const existingLogo =
+        rawExisting &&
+        !/\.(svg)(\?|#|$)/i.test(rawExisting) &&
+        !/(logos-world\.net|svgbrand\.com|YouTube-Logo)/i.test(rawExisting)
+          ? rawExisting
+          : null;
       const finalLogo = existingLogo || verifiedLogo;
       return {
         ...c,
@@ -784,40 +797,10 @@ function mergeHybridJobItems(
         market !== 'all';
 
       const fetchDiscoveryPool = async (): Promise<Record<string, unknown>[]> => {
-        if (!isDefaultHomeFeed) return [];
-        const nowMs = Date.now();
-        if (discoveryPoolCache && discoveryPoolCache.expiresAt > nowMs) {
-          return discoveryPoolCache.value;
-        }
-        if (discoveryPoolInflight) return discoveryPoolInflight;
-        const freshnessCutoffIso = new Date(nowMs - MAX_JOB_AGE_DAYS * DAY_MS).toISOString();
-        discoveryPoolInflight = Promise.allSettled(
-          DISCOVERY_FEED_SOURCES.map((srcId) =>
-            supabase
-              .from('jobs')
-              .select(CARD_COLUMNS)
-              .eq('status', 'published')
-              .eq('source_id', srcId)
-              .gte('posted_at', freshnessCutoffIso)
-              .or('country.ilike.%india%,location.ilike.%india%,remote.eq.true')
-              .order('posted_at', { ascending: false, nullsFirst: false })
-              .limit(4),
-          ),
-        )
-          .then((slices) => {
-            const rows: Record<string, unknown>[] = [];
-            for (const s of slices) {
-              if (s.status === 'fulfilled' && Array.isArray(s.value.data)) {
-                for (const r of s.value.data) rows.push(mapJobCard(r as Record<string, unknown>));
-              }
-            }
-            discoveryPoolCache = { value: rows, expiresAt: Date.now() + DISCOVERY_POOL_TTL_MS };
-            return rows;
-          })
-          .finally(() => {
-            discoveryPoolInflight = null;
-          });
-        return discoveryPoolInflight;
+        // Skip redundant 8-way parallel Supabase fan-out because default feeds now
+        // sort strictly by immutable firstAddedAt DESC across persistentFb + primary query.
+        // This cuts Supabase DB load by ~8x and eliminates cold-start 503 timeouts.
+        return [];
       };
 
       const runHybrid = async (): Promise<{ payload: Record<string, unknown>; cacheable: boolean }> => {
@@ -961,24 +944,23 @@ function mergeHybridJobItems(
           (sbRes.value.nextCursor !== null || sbOffset + rawSbItems.length < sbTotal);
         // Never cache empty/degraded responses caused by upstream timeouts or errors.
         const anyFailed = fbRes.status === 'rejected' || sbRes.status === 'rejected';
-        // Never return incomplete discovery-only counts or truncated Firestore slices
-        // when the primary catalog query failed or timed out.
-        if (sbRes.status === 'rejected' && fbTotal < 100 && !companyId && !source && !q) {
-          throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
-        }
-        if (sbRes.status === 'rejected' && fbItems.length === 0) {
-          throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
-        }
+        // Gracefully serve verified eligible persistent/Firestore jobs when Supabase times out
+        // instead of crashing with HTTP 503; only fail if zero eligible results exist.
         if (merged.length === 0 && anyFailed) {
           throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
         }
+        const effectiveTotal =
+          sbRes.status === 'rejected'
+            ? Math.max(persistentFbCount, merged.length)
+            : combinedTotal;
         return {
           payload: {
             items: merged,
-            total: combinedTotal,
+            total: effectiveTotal,
             page,
             limit,
-            nextCursor: sbHasMore || from + limit < combinedTotal ? String(page + 1) : null,
+            ...(sbRes.status === 'rejected' ? { partial: true } : {}),
+            nextCursor: sbHasMore || from + limit < effectiveTotal ? String(page + 1) : null,
           },
           cacheable: !anyFailed && merged.length > 0,
         };
