@@ -6,6 +6,7 @@ import {
 } from '../jobDiscovery/companyContactExtractor.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from './exactJobSearch.js';
 import { isGeminiGroundingAvailable, searchJobUrlWithGeminiGrounding } from './geminiGroundingSearch.js';
+import { isProviderAvailable, searchJobUrlWithGoogleJobs } from './googleJobsSearchProviders.js';
 import { isGroqAvailable, validateCandidateUrlWithGroq } from './groqJobIntel.js';
 import { resolveZeroCreditFirst } from './localAtsIndex.js';
 import { extractExactLinkedInJob } from './universalResolver.js';
@@ -200,6 +201,51 @@ export async function resolveDirectApplyUrl(
         setCached(key, res);
         return res;
       }
+    }
+  }
+
+  // Tier 2.7: SearchAPI.io -> SerpApi Google Jobs (automatic failover, cached 24h, Groq-validated)
+  if (!input.zeroCreditOnly && (isProviderAvailable('searchapi') || isProviderAvailable('serpapi'))) {
+    try {
+      const gjHit = await searchJobUrlWithGoogleJobs({
+        companyName: input.companyName,
+        title: input.title,
+        location: input.location,
+      });
+      if (gjHit && gjHit.url && gjHit.priority < 99) {
+        let accepted = true;
+        if (isGroqAvailable()) {
+          const gVal = await validateCandidateUrlWithGroq({
+            targetCompany: input.companyName,
+            targetTitle: input.title,
+            targetLocation: input.location,
+            candidateUrl: gjHit.url,
+            candidateTitle: gjHit.title,
+          });
+          if (gVal.confidence >= 60 && !gVal.match) accepted = false;
+        }
+        if (accepted) {
+          const method: ResolutionMethod =
+            gjHit.priority === 4
+              ? 'linkedin_exact_job'
+              : gjHit.priority === 2
+                ? 'authorized_search_ats'
+                : 'authorized_search_official';
+          const res: DirectApplyResolutionResult = {
+            url: gjHit.url,
+            priority: gjHit.priority,
+            method,
+            publishable: true,
+            cached: gjHit.cached,
+            provider: isGroqAvailable() ? `${gjHit.provider}+groq` : gjHit.provider,
+            reason: gjHit.reason,
+          };
+          setCached(key, res);
+          return res;
+        }
+      }
+    } catch {
+      // Non-fatal: continue cleanly to Exa/Tavily & remaining fallback tiers
     }
   }
 

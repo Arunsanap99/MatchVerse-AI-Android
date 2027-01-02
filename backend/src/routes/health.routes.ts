@@ -2,6 +2,7 @@ import {browserCheck} from '../services/ingestion/renderCheck.js';
 import {BOARDS_VERSION} from '../services/ingestion/urlVerifier.js';
 import {EXPANDED_NEW_ATS_IDS} from '../services/ingestion/adapters/expandedAts.js';
 import {getExpiryWorkerStatus} from '../services/ingestion/cronScheduler.js';
+import {getGoogleJobsProviderStatus} from '../services/ingestion/googleJobsSearchProviders.js';
 import { Router } from 'express';
 
 import { env } from '../config/env.js';
@@ -37,6 +38,7 @@ healthRouter.get('/', (_req, res) => {
     groqConfigured: Boolean(process.env.GROQ_API_KEY?.trim()) && process.env.ENABLE_GROQ !== 'false',
     groqModel: (process.env.GROQ_MODEL || 'openai/gpt-oss-20b').trim(),
     geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) && process.env.ENABLE_GEMINI !== 'false',
+    googleJobsProviders: getGoogleJobsProviderStatus(),
     releaseAuthConfigured: isReleaseTokenConfigured(),
     supabaseHost,
     pubKeyFormatOk:
