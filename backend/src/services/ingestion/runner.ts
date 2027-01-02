@@ -1143,11 +1143,18 @@ export async function scanOnceFirestoreOnly(
     if (!options?.skipMetadataWrites && !errors.length && !quotaBlocked && deduped.length && fetched.scanComplete !== false) {
       jobsExpired = await expireDueFirestoreJobs().catch(() => 0);
     }
-    if (jobsInserted > 0 || jobsUpdated > 0 || jobsExpired > 0) {
+    if (jobsInserted > 0 || jobsUpdated > 0 || jobsExpired > 0 || jobsQueuedPending > 0) {
       clearFirestoreCatalogCache();
       clearPublicJobsCache();
     }
-    if (errors.length > 0 || quotaBlocked) status = 'failed';
+    const onlyQuotaErrors = errors.every((e) => /429|RESOURCE_EXHAUSTED|quota/i.test(e));
+    // Do NOT mark a healthy scraping source as `failed` when Firestore enters a temporary
+    // 429 cooldown and all fetched jobs were durably queued in Supabase spill storage.
+    if (errors.length > 0 && !(quotaBlocked && jobsQueuedPending > 0 && onlyQuotaErrors)) {
+      status = 'failed';
+    } else if (quotaBlocked && jobsQueuedPending === 0 && errors.length > 0) {
+      status = 'failed';
+    }
   } catch (err) {
     status = 'failed';
     const msg = err instanceof Error ? err.message : String(err);

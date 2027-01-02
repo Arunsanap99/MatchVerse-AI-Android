@@ -353,8 +353,17 @@ export function parseCanadaAtom(xml:string):RawJobCandidate[] {
   return jobs;
 }
 export async function fetchCanadaAtom(){
-  const res=await fetch('https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?sort=M',{
-    redirect:'error', headers:{Accept:'application/atom+xml','User-Agent':'MatchVerse-Bot/0.1'},signal:AbortSignal.timeout(25000)});
-  if(!res.ok)throw Error('HTTP '+res.status+' fetching Job Bank feed');
-  return parseCanadaAtom(await res.text());
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch('https://www.jobbank.gc.ca/jobsearch/feed/jobSearchRSSfeed?sort=M', {
+      redirect: 'error',
+      headers: { Accept: 'application/atom+xml', 'User-Agent': 'MatchVerse-Bot/0.1' },
+      signal: AbortSignal.timeout(25000),
+    });
+    if (res.ok) return parseCanadaAtom(await res.text());
+    lastStatus = res.status;
+    if (![429, 502, 503, 504].includes(res.status) || attempt === 1) break;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  throw Error('HTTP ' + lastStatus + ' fetching Job Bank feed');
 }
