@@ -8,6 +8,7 @@ import {
   reserveDistributedFirestoreQuota,
 } from './distributedReliability.js';
 import { isJobWithinFreshnessWindow } from './jobFreshness.js';
+import { evaluateJobEligibility } from './jobEligibility.js';
 import {
   clearFirestoreCatalogCache,
   upsertCompaniesIncremental,
@@ -241,6 +242,66 @@ export function computeAdaptiveSpillPlan(input: {
   };
 }
 
+/**
+ * Checks whether a queued job payload is already expired by deadline or 30-day freshness window.
+ * Used to skip wasteful Firestore writes without deleting any historical queue record.
+ */
+export function isSpillJobExpired(candidate: Record<string, unknown>, nowMs = Date.now()): boolean {
+  const expRaw = typeof candidate.expires_at === 'string' ? candidate.expires_at : null;
+  const postedRaw = typeof candidate.posted_at === 'string' ? candidate.posted_at : null;
+  const discRaw =
+    typeof candidate.first_discovered_at === 'string'
+      ? candidate.first_discovered_at
+      : typeof candidate.created_at === 'string'
+        ? candidate.created_at
+        : null;
+  if (!isDeadlineOpen(expRaw)) return true;
+  return !isJobWithinFreshnessWindow(postedRaw, discRaw, nowMs);
+}
+
+/**
+ * Idempotently recovers a fresh, eligible job directly into Supabase `public.jobs`
+ * using `ignoreDuplicates: true` so existing job IDs, foreign keys, and immutable
+ * discovery timestamps are strictly preserved regardless of Firestore quota status.
+ */
+async function recoverFreshJobToSupabase(payload: Record<string, unknown>): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  const eligibility = evaluateJobEligibility(payload);
+  if (!eligibility.eligible) return false;
+  const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+  const fp = typeof payload.fingerprint === 'string' ? payload.fingerprint.trim() : '';
+  const ck = typeof payload.canonical_key === 'string' ? payload.canonical_key.trim() : '';
+  if (!id || !fp || !ck) return false;
+  const nowIso = new Date().toISOString();
+  const { error } = await admin.from('jobs').upsert(
+    {
+      id,
+      fingerprint: fp,
+      canonical_key: ck,
+      company_name: String(payload.company_name ?? '').trim(),
+      title: String(payload.title ?? '').trim(),
+      location: (payload.location ?? null) as string | null,
+      country: (payload.country ?? null) as string | null,
+      remote: Boolean(payload.remote),
+      employment_type: (payload.employment_type ?? null) as string | null,
+      experience_level: (payload.experience_level ?? null) as string | null,
+      salary_text: (payload.salary_text ?? null) as string | null,
+      apply_url: String(payload.apply_url ?? '').trim(),
+      apply_url_kind: String(payload.apply_url_kind ?? 'direct'),
+      source_id: String(payload.source_id ?? 'firebase'),
+      skills: Array.isArray(payload.skills) ? payload.skills : [],
+      status: 'published',
+      posted_at: (payload.posted_at ?? null) as string | null,
+      first_discovered_at: (payload.first_discovered_at ?? payload.created_at ?? nowIso) as string,
+      expires_at: (payload.expires_at ?? new Date(Date.now() + 30 * 86_400_000).toISOString()) as string,
+      last_seen_at: nowIso,
+    },
+    { onConflict: 'id', ignoreDuplicates: true },
+  );
+  return !error;
+}
+
 export async function drainSpillQueueOnce(options?: {
   workerId?: string;
   limit?: number;
@@ -250,9 +311,7 @@ export async function drainSpillQueueOnce(options?: {
     return { claimed: 0, replayed: 0, quotaBlocked: false, failed: 0, skipped: true };
   }
   await hydrateFirestoreQuotaFromLedger();
-  if (firestoreQuota.snapshot().throttled) {
-    return { claimed: 0, replayed: 0, quotaBlocked: true, failed: 0, skipped: true };
-  }
+  const firestoreThrottled = firestoreQuota.snapshot().throttled;
 
   drainRunning = true;
   try {
@@ -266,18 +325,20 @@ export async function drainSpillQueueOnce(options?: {
 
     let replayed = 0;
     let failed = 0;
-    let quotaBlocked = false;
+    let quotaBlocked = firestoreThrottled;
 
-    // Prioritize freshest jobs first and deduplicate duplicate (kind, id) entries within the batch.
+    // Prioritize freshest verified jobs FIRST (ahead of company_intelligence records)
+    // and deduplicate duplicate (kind, id) entries within the batch.
     const seenBatchKeys = new Set<string>();
     const dedupedClaimed: typeof claimed = [];
     const sortedClaimed = [...claimed].sort((a, b) => {
       const ts = (item: (typeof claimed)[number]) => {
-        if (item.kind !== 'job') return Number.MAX_SAFE_INTEGER; // Replay companies/boards first
+        if (item.kind === 'company') return 0; // Process company intelligence after fresh jobs
+        if (item.kind === 'source') return -1;
         const p = item.payload as Record<string, unknown>;
         const raw =
-          (typeof p.posted_at === 'string' && p.posted_at) ||
           (typeof p.first_discovered_at === 'string' && p.first_discovered_at) ||
+          (typeof p.posted_at === 'string' && p.posted_at) ||
           (typeof p.created_at === 'string' && p.created_at) ||
           '';
         return Date.parse(raw) || 0;
@@ -297,27 +358,24 @@ export async function drainSpillQueueOnce(options?: {
 
     for (let i = 0; i < dedupedClaimed.length; i++) {
       const row = dedupedClaimed[i];
-      if (quotaBlocked || Date.now() >= deadline) {
-        await releaseSpillItemForQuotaReset(row.id, row.attempts, quotaBlocked ? 'firestore_quota_429' : 'drain_deadline');
-        continue;
-      }
 
-      // Skip expired or >30-day stale queued jobs BEFORE reserving any Firestore write quota.
+      // Always skip expired or >30-day stale queued jobs BEFORE reserving any Firestore write quota,
+      // even when Firestore is currently throttled (zero deletions — marks done with skipped reason).
       if (row.kind === 'job') {
         const candidate = row.payload as Record<string, unknown>;
-        const expRaw = typeof candidate.expires_at === 'string' ? candidate.expires_at : null;
-        const postedRaw = typeof candidate.posted_at === 'string' ? candidate.posted_at : null;
-        const discRaw =
-          typeof candidate.first_discovered_at === 'string'
-            ? candidate.first_discovered_at
-            : typeof candidate.created_at === 'string'
-              ? candidate.created_at
-              : null;
-        if (!isDeadlineOpen(expRaw) || !isJobWithinFreshnessWindow(postedRaw, discRaw)) {
+        if (isSpillJobExpired(candidate)) {
           await markSpillItemDone(row.id);
           replayed++;
           continue;
         }
+        // Supabase-first recovery: ensure fresh eligible jobs enter public.jobs immediately
+        // without waiting for Firestore quota resets.
+        await recoverFreshJobToSupabase(candidate).catch(() => false);
+      }
+
+      if (quotaBlocked || Date.now() >= deadline) {
+        await releaseSpillItemForQuotaReset(row.id, row.attempts, quotaBlocked ? 'firestore_quota_429' : 'drain_deadline');
+        continue;
       }
 
       const sub = row.kind === 'source' ? 'discovery' : 'ingestion';

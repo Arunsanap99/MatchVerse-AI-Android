@@ -68,7 +68,7 @@ services:
       - key: JOB_INGESTION_PROVIDER
         value: firebase
       - key: SUPABASE_TRANSITION_SYNC
-        value: "false"
+        value: "true"
       - key: FIRESTORE_INGESTION_RESERVED_WRITES
         value: "1500"
       - key: FIREBASE_PROJECT_ID
