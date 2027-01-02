@@ -814,7 +814,7 @@ function mergeHybridJobItems(
         return [];
       };
 
-      const runHybrid = async (): Promise<{ payload: Record<string, unknown>; cacheable: boolean }> => {
+      const runHybrid = async (): Promise<{ payload: Record<string, unknown>; cacheable: boolean; partialCacheable?: boolean }> => {
         const discoveryWithTimeout = Promise.race([
           fetchDiscoveryPool(),
           new Promise<Record<string, unknown>[]>((resolve) => setTimeout(() => resolve([]), 1_500)),
@@ -871,9 +871,10 @@ function mergeHybridJobItems(
         const sbOffset = page === 1 ? 0 : Math.max(0, from - persistentFbCount);
         const persistentFbIdSet = new Set(allPersistentFb.map((x) => String(x.id ?? '')));
 
+        const sbTimeoutMs = pagePersistentFb.length > 0 ? 4_500 : 7_500;
         const sbWithTimeout = Promise.race([
           runQuery(sbOffset, limit),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), 12_000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('supabase_timeout')), sbTimeoutMs)),
         ]);
 
         // Skip Firestore roundtrip when remote HTTP 429 cooldown is active OR daily reads >= 80%
@@ -986,6 +987,7 @@ function mergeHybridJobItems(
             nextCursor: sbHasMore || from + limit < effectiveTotal ? String(page + 1) : null,
           },
           cacheable: !anyFailed && merged.length > 0,
+          partialCacheable: anyFailed && merged.length > 0,
         };
       };
 
@@ -1002,6 +1004,10 @@ function mergeHybridJobItems(
                 }
                 jobsListCache.set(cacheKey, { value: r.payload, expiresAt: Date.now() + JOBS_LIST_TTL_MS });
                 savePersistentListSnapshot(cacheKey, r.payload);
+              } else if (r.partialCacheable) {
+                // Short 15s circuit-breaker cache prevents repeated 12s timeout storms
+                // without overwriting durable persistent snapshots.
+                jobsListCache.set(cacheKey, { value: r.payload, expiresAt: Date.now() + 15_000 });
               }
               return r.payload;
             })
