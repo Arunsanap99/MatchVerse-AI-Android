@@ -32,7 +32,15 @@ healthRouter.get('/', (_req, res) => {
     catalogProvider: getCatalogProviderMode(),
     ingestionProvider: getIngestionProviderMode(),
     firestoreConfigured: isFirestoreConfigured(),
-    firestoreQuota: firestoreQuota.snapshot(),
+    firestoreQuota: (() => {
+      const q = firestoreQuota.snapshot();
+      const blockSource = q.remoteQuotaExhausted
+        ? 'remote_429'
+        : q.throttled
+          ? 'global_limit'
+          : 'none';
+      return { ...q, blockSource };
+    })(),
     supabasePublicConfigured: env.hasSupabasePublic,
     supabaseAdminConfigured: env.hasSupabaseAdmin,
     groqConfigured: Boolean(process.env.GROQ_API_KEY?.trim()) && process.env.ENABLE_GROQ !== 'false',

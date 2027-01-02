@@ -402,11 +402,17 @@ export async function drainSpillQueueOnce(options?: {
       }
 
       const sub = row.kind === 'source' ? 'discovery' : 'ingestion';
-      const cap = getEffectiveSubsystemWriteCap(sub);
+      const todayLedger = await getDistributedQuotaToday().catch(() => null);
+      const cap = getEffectiveSubsystemWriteCap(sub, {
+        bySubsystem: todayLedger?.by_subsystem ?? {},
+      });
       const quota = await reserveDistributedFirestoreQuota('write', sub, 1, { subsystemWriteCap: cap });
       if (!quota.allowed) {
         quotaBlocked = true;
-        await releaseSpillItemForQuotaReset(row.id, row.attempts, quota.reason ?? 'distributed_quota_limit');
+        const blockReason = quota.reason?.includes('subsystem')
+          ? `internal_subsystem_reserve:${sub}`
+          : quota.reason ?? 'global_daily_write_limit';
+        await releaseSpillItemForQuotaReset(row.id, row.attempts, blockReason);
         continue;
       }
 

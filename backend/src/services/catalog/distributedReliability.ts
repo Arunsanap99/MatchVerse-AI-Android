@@ -30,11 +30,54 @@ export const DISTRIBUTED_SUBSYSTEM_WRITE_CAPS_MIGRATION_PAUSED: Record<QuotaSubs
   url_resolution: 2925,
 };
 
-export function getEffectiveSubsystemWriteCap(
+// Minimum protected daily write reserves per subsystem when migration is paused.
+// Any subsystem may dynamically borrow unused headroom beyond these reserves while
+// strictly obeying the global 19,500 daily write soft limit.
+export const MINIMUM_SUBSYSTEM_WRITE_RESERVES: Record<QuotaSubsystem, number> = {
+  migration: 0,
+  ingestion: 2000,
+  enrichment: 1500,
+  discovery: 1500,
+  url_resolution: 1000,
+};
+
+/**
+ * Computes a dynamic write cap for `subsystem` that allows borrowing unused capacity
+ * from idle subsystems while keeping minimum protected reserves for every other
+ * subsystem and strictly enforcing the global daily write limit (19,500).
+ */
+export function computeDynamicSubsystemWriteCap(
   subsystem: QuotaSubsystem,
+  bySubsystem: Record<string, { writes?: number }> = {},
   options?: { migrationActive?: boolean; writeLimit?: number },
 ): number {
+  const writeLimit = options?.writeLimit ?? 19_500;
+  if (options?.migrationActive ?? isFirestoreMigrationActive()) {
+    return getEffectiveSubsystemWriteCap(subsystem, { migrationActive: true, writeLimit });
+  }
+  const scale = writeLimit / 19_500;
+  let otherProtectedUnused = 0;
+  let totalUsed = 0;
+  for (const key of Object.keys(MINIMUM_SUBSYSTEM_WRITE_RESERVES) as QuotaSubsystem[]) {
+    const used = Math.max(0, Number(bySubsystem[key]?.writes ?? 0));
+    totalUsed += used;
+    if (key === subsystem) continue;
+    const minReserve = Math.floor(MINIMUM_SUBSYSTEM_WRITE_RESERVES[key] * scale);
+    otherProtectedUnused += Math.max(0, minReserve - used);
+  }
+  const thisUsed = Math.max(0, Number(bySubsystem[subsystem]?.writes ?? 0));
+  const borrowable = Math.max(0, writeLimit - totalUsed - otherProtectedUnused);
+  return Math.min(writeLimit, thisUsed + borrowable);
+}
+
+export function getEffectiveSubsystemWriteCap(
+  subsystem: QuotaSubsystem,
+  options?: { migrationActive?: boolean; writeLimit?: number; bySubsystem?: Record<string, { writes?: number }> },
+): number {
   const migrationActive = options?.migrationActive ?? isFirestoreMigrationActive();
+  if (!migrationActive && options?.bySubsystem) {
+    return computeDynamicSubsystemWriteCap(subsystem, options.bySubsystem, options);
+  }
   const baseCaps = migrationActive
     ? DISTRIBUTED_SUBSYSTEM_WRITE_CAPS
     : DISTRIBUTED_SUBSYSTEM_WRITE_CAPS_MIGRATION_PAUSED;
