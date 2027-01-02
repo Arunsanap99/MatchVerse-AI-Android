@@ -503,15 +503,24 @@ export function isFirestoreConfigured(): boolean {
   return Boolean(getFirebaseProjectId() && loadServiceAccount());
 }
 
+let quotaFlushHook: (() => Promise<void>) | null = null;
+
+export function registerFirestoreQuotaFlushHook(hook: (() => Promise<void>) | null): void {
+  quotaFlushHook = hook;
+}
+
 export function resetFirestoreAuthCache(): void {
   cachedServiceAccount = undefined;
   cachedJwt = null;
   cachedToken = null;
 }
 
-async function getAccessToken(): Promise<string> {
-  if (cachedToken && cachedToken.expiresAtMs > Date.now() + 60_000) {
+async function getAccessToken(forceRefresh = false): Promise<string> {
+  if (!forceRefresh && cachedToken && cachedToken.expiresAtMs > Date.now() + 60_000) {
     return cachedToken.token;
+  }
+  if (forceRefresh) {
+    cachedToken = null;
   }
   const key = loadServiceAccount();
   if (!key?.client_email || !key?.private_key) {
@@ -561,9 +570,10 @@ async function firestoreFetch(
   retries = 3,
 ): Promise<Response> {
   let lastErr: unknown;
+  let refreshedOn401 = false;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const token = await getAccessToken();
+      const token = await getAccessToken(refreshedOn401);
       const res = await fetch(url, {
         ...init,
         headers: {
@@ -573,6 +583,11 @@ async function firestoreFetch(
         },
         signal: init.signal ?? AbortSignal.timeout(15_000),
       });
+      if (res.status === 401 && !refreshedOn401) {
+        refreshedOn401 = true;
+        cachedToken = null;
+        continue;
+      }
       if ((res.status === 503 || res.status === 504) && attempt < retries) {
         const delay = 350 * 2 ** attempt + Math.floor(Math.random() * 250);
         await sleep(delay);
@@ -772,6 +787,9 @@ export async function commitFirestoreWrites(ops: FirestoreWriteOp[]): Promise<nu
     await assertOk(res);
     firestoreQuota.record('write', writeCount);
     firestoreQuota.record('delete', deleteCount);
+    if (quotaFlushHook && (writeCount > 0 || deleteCount > 0)) {
+      await quotaFlushHook().catch(() => {});
+    }
     committed += chunk.length;
   }
   return committed;

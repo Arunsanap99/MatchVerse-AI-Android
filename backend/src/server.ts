@@ -10,6 +10,7 @@ import { recoverInterruptedHireDoorScan } from './services/ingestion/adapters/hi
 import {
   computeAdaptiveSpillPlan,
   drainSpillQueueOnce,
+  flushFirestoreQuotaToLedger,
   hydrateFirestoreQuotaFromLedger,
 } from './services/catalog/spillRecovery.js';
 import {
@@ -17,7 +18,7 @@ import {
 } from './services/catalog/persistentCatalogCache.js';
 import { prewarmHomeCatalogSnapshot } from './routes/recruitment.routes.js';
 import { sharedDiscoveryQueue } from './services/ingestion/discoveryQueue.js';
-import { firestoreQuota, isFirestoreConfigured } from './lib/firestore.js';
+import { firestoreQuota, isFirestoreConfigured, registerFirestoreQuotaFlushHook } from './lib/firestore.js';
 
 const app = createApp();
 
@@ -27,7 +28,8 @@ app.listen(env.PORT, () => {
   void recoverInterruptedHireDoorScan().catch(() => {});
   if (env.hasSupabaseAdmin) {
     // Hydrate persisted daily Firestore quota & durable hybrid catalog cache across Render restarts,
-    // then immediately prewarm the default Home snapshots without waiting for a user request.
+    // and register immediate per-batch write flush so Firestore commits are never under-counted.
+    registerFirestoreQuotaFlushHook(() => flushFirestoreQuotaToLedger('ingestion'));
     void hydrateFirestoreQuotaFromLedger().catch(() => {});
     void hydratePersistentCatalogCacheFromSupabase()
       .then(() => prewarmHomeCatalogSnapshot())
