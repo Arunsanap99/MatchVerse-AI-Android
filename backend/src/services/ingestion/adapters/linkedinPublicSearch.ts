@@ -1,5 +1,6 @@
 import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { discoverExactJobUrl, getConfiguredSearchProviders } from '../exactJobSearch.js';
+import { discoverGoogleJobs, isProviderAvailable as isGoogleJobsProviderAvailable } from '../googleJobsSearchProviders.js';
 import { extractExactLinkedInJob } from '../universalResolver.js';
 import { INDIA_STATES_AND_UTS } from './panIndiaDiscovery.js';
 import { buildWeightedRotation, INDIAN_TECH_ROLE_TRACKS } from '../discoveryPriority.js';
@@ -376,6 +377,50 @@ export async function fetchLinkedInPublicJobs(options?: {
 
       // Fall back to Exa Lite if Tavily yielded 0 canonical LinkedIn jobs for this query
       if (jobs.length > beforeCount) break;
+    }
+
+    // Credit-safe SearchAPI.io -> SerpApi Google Jobs fallback when Tavily/Exa yield 0
+    if (
+      jobs.length < maxJobs &&
+      stats.discovered === 0 &&
+      (isGoogleJobsProviderAvailable('searchapi') || isGoogleJobsProviderAvailable('serpapi'))
+    ) {
+      try {
+        const gj = await discoverGoogleJobs({
+          query: item.query.replace(/site:linkedin\.com\/jobs\/view/i, '').trim(),
+          location: item.regionLabel,
+          maxResults: Math.min(10, maxJobs - jobs.length),
+        });
+        for (const row of gj.items) {
+          if (jobs.length >= maxJobs) break;
+          const li = extractExactLinkedInJob(row.applyUrl);
+          const extId = li ? `li-${li.jobId}` : `gj-${row.provider}-${Buffer.from(row.applyUrl).toString('base64url').slice(0, 18)}`;
+          if (seenIds.has(extId)) {
+            stats.duplicatesSkipped += 1;
+            continue;
+          }
+          seenIds.add(extId);
+          if (li) stats.linkedinOnly += 1;
+          else stats.upgradedToOfficial += 1;
+          jobs.push({
+            sourceId: 'linkedin_public_search',
+            externalId: extId,
+            title: row.title,
+            companyName: row.companyName,
+            location: row.location || item.regionLabel,
+            country: 'IN',
+            remote: /\bremote\b/i.test(`${row.title} ${row.location ?? ''} ${row.description ?? ''}`),
+            applyUrl: row.applyUrl,
+            jobDetailsUrl: row.applyUrl,
+            descriptionText: row.description || `${row.title} at ${row.companyName}`,
+            companyLogoUrl: row.logoUrl ?? undefined,
+          });
+          stats.discovered += 1;
+        }
+      } catch (err) {
+        stats.errors += 1;
+        state.lastError = err instanceof Error ? err.message : String(err);
+      }
     }
   }
 

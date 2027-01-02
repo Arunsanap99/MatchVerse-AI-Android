@@ -69,6 +69,8 @@ services:
         value: firebase
       - key: SUPABASE_TRANSITION_SYNC
         value: "true"
+      - key: HIREDOOR_DAILY_SCAN_ENABLED
+        value: "true"
       - key: FIRESTORE_INGESTION_RESERVED_WRITES
         value: "1500"
       - key: FIREBASE_PROJECT_ID
