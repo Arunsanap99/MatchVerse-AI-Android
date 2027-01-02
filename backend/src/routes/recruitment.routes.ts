@@ -35,11 +35,14 @@ import {
 } from '../services/catalog/jobEligibility.js';
 import {
   flushPersistentCatalogCacheToSupabase,
+  getPersistentFilterTotal,
   getPersistentJobById,
   getPersistentListSnapshot,
   getPersistentRecentFirebaseJobs,
   hydratePersistentCatalogCacheFromSupabase,
+  hydratePersistentFilterTotals,
   recordRecentlySavedFirebaseJobs,
+  savePersistentFilterTotal,
   savePersistentListSnapshot,
 } from '../services/catalog/persistentCatalogCache.js';
 import {
@@ -951,11 +954,15 @@ function mergeHybridJobItems(
           throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
         }
         const filterTotalKey = JSON.stringify({ q, location, company, source, companyId, workMode, experience, employmentType, category, driveType, skill, market, remote });
+        await hydratePersistentFilterTotals();
         if (sbRes.status === 'fulfilled' && combinedTotal > 0) {
           lastKnownCatalogTotals.set(filterTotalKey, { total: combinedTotal, updatedAt: Date.now() });
+          savePersistentFilterTotal(filterTotalKey, combinedTotal);
         }
         const rememberedTotal = lastKnownCatalogTotals.get(filterTotalKey);
-        const rememberedFresh = rememberedTotal && Date.now() - rememberedTotal.updatedAt < 10 * 60_000 ? rememberedTotal.total : 0;
+        const rememberedFresh =
+          (rememberedTotal && Date.now() - rememberedTotal.updatedAt < 10 * 60_000 ? rememberedTotal.total : 0) ||
+          getPersistentFilterTotal(filterTotalKey);
         const effectiveTotal =
           sbRes.status === 'rejected'
             ? Math.max(rememberedFresh, persistentFbCount, merged.length)

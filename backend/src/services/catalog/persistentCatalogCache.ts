@@ -499,6 +499,75 @@ export function getPersistentCatalogCacheStats() {
   };
 }
 
+const FILTER_TOTALS_CACHE_KEY = 'catalog_filter_totals:v1';
+const FILTER_TOTALS_TTL_MS = 6 * 60 * 60 * 1000;
+let filterTotals: Record<string, { total: number; updatedAt: number }> = {};
+let filterTotalsHydrated = false;
+let filterTotalsTimer: ReturnType<typeof setTimeout> | null = null;
+
+export async function hydratePersistentFilterTotals(): Promise<void> {
+  if (filterTotalsHydrated) return;
+  filterTotalsHydrated = true;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return;
+  try {
+    const { data, error } = await admin
+      .from(SUPABASE_CACHE_TABLE)
+      .select('payload')
+      .eq('cache_key', FILTER_TOTALS_CACHE_KEY)
+      .maybeSingle();
+    if (!error && data?.payload && typeof data.payload === 'object') {
+      const nowMs = Date.now();
+      for (const [k, v] of Object.entries(data.payload as Record<string, { total?: number; updatedAt?: number }>)) {
+        if (v && typeof v.total === 'number' && v.total > 0 && nowMs - (Number(v.updatedAt) || 0) < FILTER_TOTALS_TTL_MS) {
+          filterTotals[k] = { total: v.total, updatedAt: Number(v.updatedAt) || nowMs };
+        }
+      }
+    }
+  } catch {
+    // Non-fatal; falls back cleanly to in-memory totals.
+  }
+}
+
+export function getPersistentFilterTotal(filterKey: string, nowMs = Date.now()): number {
+  const entry = filterTotals[filterKey];
+  if (!entry) return 0;
+  if (nowMs - entry.updatedAt > FILTER_TOTALS_TTL_MS) {
+    delete filterTotals[filterKey];
+    return 0;
+  }
+  return entry.total;
+}
+
+export function savePersistentFilterTotal(filterKey: string, total: number, nowMs = Date.now()): void {
+  if (!filterKey || !Number.isFinite(total) || total <= 0) return;
+  const keys = Object.keys(filterTotals);
+  if (keys.length >= 60 && !filterTotals[filterKey]) {
+    const oldest = keys.sort((a, b) => filterTotals[a].updatedAt - filterTotals[b].updatedAt)[0];
+    if (oldest) delete filterTotals[oldest];
+  }
+  filterTotals[filterKey] = { total: Math.floor(total), updatedAt: nowMs };
+  if (!filterTotalsTimer) {
+    filterTotalsTimer = setTimeout(() => {
+      filterTotalsTimer = null;
+      const admin = getSupabaseAdminClient();
+      if (!admin) return;
+      void admin
+        .from(SUPABASE_CACHE_TABLE)
+        .upsert(
+          {
+            cache_key: FILTER_TOTALS_CACHE_KEY,
+            payload: filterTotals,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'cache_key' },
+        )
+        .then(() => {}, () => {});
+    }, 1_500);
+    if (typeof filterTotalsTimer.unref === 'function') filterTotalsTimer.unref();
+  }
+}
+
 /** Test-only reset helper. */
 export function _resetPersistentCatalogCacheForTest(): void {
   loaded = true;
@@ -506,6 +575,8 @@ export function _resetPersistentCatalogCacheForTest(): void {
   supabaseTableAvailable = true;
   recentJobs = [];
   snapshots = {};
+  filterTotals = {};
+  filterTotalsHydrated = true;
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
@@ -513,5 +584,9 @@ export function _resetPersistentCatalogCacheForTest(): void {
   if (supabaseFlushTimer) {
     clearTimeout(supabaseFlushTimer);
     supabaseFlushTimer = null;
+  }
+  if (filterTotalsTimer) {
+    clearTimeout(filterTotalsTimer);
+    filterTotalsTimer = null;
   }
 }
