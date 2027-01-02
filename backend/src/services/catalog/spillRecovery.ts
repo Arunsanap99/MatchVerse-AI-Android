@@ -299,7 +299,21 @@ async function recoverFreshJobToSupabase(payload: Record<string, unknown>): Prom
     },
     { onConflict: 'id', ignoreDuplicates: true },
   );
-  return !error;
+  if (error) return false;
+
+  // Timestamp-safe metadata refresh: explicitly OMIT first_discovered_at and posted_at
+  // so existing job records receive updated apply URLs, skills, and last_seen_at
+  // without ever resetting original discovery or posting timestamps.
+  const patch: Record<string, unknown> = {
+    last_seen_at: nowIso,
+    apply_url: String(payload.apply_url ?? '').trim(),
+    apply_url_kind: String(payload.apply_url_kind ?? 'direct'),
+  };
+  if (Array.isArray(payload.skills) && payload.skills.length > 0) patch.skills = payload.skills;
+  if (typeof payload.salary_text === 'string' && payload.salary_text.trim()) patch.salary_text = payload.salary_text.trim();
+  if (typeof payload.location === 'string' && payload.location.trim()) patch.location = payload.location.trim();
+  await admin.from('jobs').update(patch).eq('id', id).then(() => {}, () => {});
+  return true;
 }
 
 export async function drainSpillQueueOnce(options?: {

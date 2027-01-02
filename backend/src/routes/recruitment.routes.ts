@@ -221,6 +221,13 @@ export async function prewarmHomeCatalogSnapshot(): Promise<{ warmed: boolean; t
       const key = buildJobsListCacheKey({ sort: 'newest', market, page: 1, limit: lim });
       jobsListCache.set(key, { value: payload, expiresAt: nowMs + JOBS_LIST_TTL_MS });
       savePersistentListSnapshot(key, payload, nowMs);
+      if (lim === 50 && payload.total > 0) {
+        savePersistentFilterTotal(
+          JSON.stringify({ q: '', location: '', company: '', source: '', companyId: undefined, workMode: '', experience: '', employmentType: '', category: '', driveType: '', skill: '', market, remote: undefined }),
+          payload.total,
+          nowMs,
+        );
+      }
     }
     await flushPersistentCatalogCacheToSupabase().catch(() => false);
     return { warmed: true, total: sbTotal, itemsCount: merged50.length };
