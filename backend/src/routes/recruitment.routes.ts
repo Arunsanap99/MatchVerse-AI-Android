@@ -949,7 +949,9 @@ function mergeHybridJobItems(
           .map(hydrateCardFreshness);
         const fbTotal = fbRes.status === 'fulfilled' ? fbRes.value.total : 0;
         const sbTotal = sbRes.status === 'fulfilled' ? sbRes.value.total : 0;
-        const combinedTotal = Math.max(fbTotal, sbTotal + persistentFbCount, merged.length);
+        // Avoid double-counting jobs that are synced to BOTH Supabase public.jobs and persistentFb cache.
+        // Page 1, page 2, and subsequent pages now derive total consistently from the unified catalog count.
+        const combinedTotal = Math.max(fbTotal, sbTotal, persistentFbCount, merged.length);
         const sbHasMore =
           sbRes.status === 'fulfilled' &&
           (sbRes.value.nextCursor !== null || sbOffset + rawSbItems.length < sbTotal);

@@ -47,8 +47,11 @@ app.listen(env.PORT, () => {
             remoteQuotaExhausted: snap.remoteQuotaExhausted,
             throttled: snap.throttled,
           });
+          // Always run a bounded batch so expired rows are skipped and fresh eligible jobs
+          // recover directly to Supabase public.jobs even while Firestore is in 429 cooldown.
+          const drainBatch = plan.shouldRun && plan.batchSize > 0 ? plan.batchSize : 50;
+          await drainSpillQueueOnce({ limit: drainBatch }).catch(() => {});
           if (plan.shouldRun && plan.batchSize > 0) {
-            await drainSpillQueueOnce({ limit: plan.batchSize }).catch(() => {});
             await sharedDiscoveryQueue.drainSharedOverflowToFirestore(Math.min(25, plan.batchSize)).catch(() => {});
           }
           scheduleNextSpill(plan.nextIntervalMs);
