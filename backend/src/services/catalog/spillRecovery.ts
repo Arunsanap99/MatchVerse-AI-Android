@@ -9,7 +9,10 @@ import {
 } from './distributedReliability.js';
 import { isJobWithinFreshnessWindow } from './jobFreshness.js';
 import { evaluateJobEligibility } from './jobEligibility.js';
-import { compactJobDescription } from './descriptionSanitizer.js';
+import {
+  buildLightweightSupabaseJobPatch,
+  buildLightweightSupabaseJobRow,
+} from './lightweightJobRow.js';
 import {
   clearFirestoreCatalogCache,
   upsertCompaniesIncremental,
@@ -271,56 +274,16 @@ async function recoverFreshJobToSupabase(payload: Record<string, unknown>): Prom
   const eligibility = evaluateJobEligibility(payload);
   if (!eligibility.eligible) return false;
   const id = typeof payload.id === 'string' ? payload.id.trim() : '';
-  const fp = typeof payload.fingerprint === 'string' ? payload.fingerprint.trim() : '';
-  const ck = typeof payload.canonical_key === 'string' ? payload.canonical_key.trim() : '';
-  if (!id || !fp || !ck) return false;
   const nowIso = new Date().toISOString();
-  const { error } = await admin.from('jobs').upsert(
-    {
-      id,
-      fingerprint: fp,
-      canonical_key: ck,
-      company_name: String(payload.company_name ?? '').trim(),
-      title: String(payload.title ?? '').trim(),
-      location: (payload.location ?? null) as string | null,
-      country: (payload.country ?? null) as string | null,
-      remote: Boolean(payload.remote),
-      employment_type: (payload.employment_type ?? null) as string | null,
-      experience_level: (payload.experience_level ?? null) as string | null,
-      salary_text: (payload.salary_text ?? null) as string | null,
-      apply_url: String(payload.apply_url ?? '').trim(),
-      apply_url_kind: String(payload.apply_url_kind ?? 'direct'),
-      source_id: String(payload.source_id ?? 'firebase'),
-      skills: Array.isArray(payload.skills) ? payload.skills : [],
-      status: 'published',
-      posted_at: (payload.posted_at ?? null) as string | null,
-      first_discovered_at: (payload.first_discovered_at ?? payload.created_at ?? nowIso) as string,
-      expires_at: (payload.expires_at ?? new Date(Date.now() + 30 * 86_400_000).toISOString()) as string,
-      last_seen_at: nowIso,
-    },
-    { onConflict: 'id', ignoreDuplicates: true },
-  );
+  const row = buildLightweightSupabaseJobRow(payload, nowIso);
+  if (!row) return false;
+  const { error } = await admin.from('jobs').upsert(row, { onConflict: 'id', ignoreDuplicates: true });
   if (error) return false;
 
-  // Timestamp-safe metadata refresh: explicitly OMIT first_discovered_at and posted_at
-  // so existing job records receive updated apply URLs, skills, and last_seen_at
-  // without ever resetting original discovery or posting timestamps.
-  const compactDesc = compactJobDescription(
-    typeof payload.description_text === 'string'
-      ? payload.description_text
-      : typeof payload.description === 'string'
-        ? payload.description
-        : null,
-  );
-  const patch: Record<string, unknown> = {
-    last_seen_at: nowIso,
-    apply_url: String(payload.apply_url ?? '').trim(),
-    apply_url_kind: String(payload.apply_url_kind ?? 'direct'),
-  };
-  if (compactDesc) patch.description_text = compactDesc;
-  if (Array.isArray(payload.skills) && payload.skills.length > 0) patch.skills = payload.skills;
-  if (typeof payload.salary_text === 'string' && payload.salary_text.trim()) patch.salary_text = payload.salary_text.trim();
-  if (typeof payload.location === 'string' && payload.location.trim()) patch.location = payload.location.trim();
+  // Lightweight timestamp-safe metadata refresh: explicitly OMIT description_text,
+  // first_discovered_at, and posted_at so full descriptions stay solely in Firestore
+  // and immutable discovery/posting timestamps are never reset.
+  const patch = buildLightweightSupabaseJobPatch(payload, nowIso);
   await admin.from('jobs').update(patch).eq('id', id).then(() => {}, () => {});
   return true;
 }
