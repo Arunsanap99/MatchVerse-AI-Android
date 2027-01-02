@@ -359,6 +359,7 @@ const DISCOVERY_POOL_TTL_MS = 120_000;
 
 const companiesListCache = new Map<string, { value: Record<string, unknown>; expiresAt: number }>();
 const COMPANIES_LIST_TTL_MS = 120_000;
+const lastKnownCatalogTotals = new Map<string, { total: number; updatedAt: number }>();
 const COMPANIES_LIST_MAX_ENTRIES = 60;
 
 const UUID_SCHEMA = z.string().uuid();
@@ -949,9 +950,15 @@ function mergeHybridJobItems(
         if (merged.length === 0 && anyFailed) {
           throw new Error('HYBRID_UPSTREAM_UNAVAILABLE');
         }
+        const filterTotalKey = JSON.stringify({ q, location, company, source, companyId, workMode, experience, employmentType, category, driveType, skill, market, remote });
+        if (sbRes.status === 'fulfilled' && combinedTotal > 0) {
+          lastKnownCatalogTotals.set(filterTotalKey, { total: combinedTotal, updatedAt: Date.now() });
+        }
+        const rememberedTotal = lastKnownCatalogTotals.get(filterTotalKey);
+        const rememberedFresh = rememberedTotal && Date.now() - rememberedTotal.updatedAt < 10 * 60_000 ? rememberedTotal.total : 0;
         const effectiveTotal =
           sbRes.status === 'rejected'
-            ? Math.max(persistentFbCount, merged.length)
+            ? Math.max(rememberedFresh, persistentFbCount, merged.length)
             : combinedTotal;
         return {
           payload: {
