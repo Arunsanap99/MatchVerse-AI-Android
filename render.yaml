@@ -66,7 +66,7 @@ services:
       - key: JOB_CATALOG_PROVIDER
         value: hybrid
       - key: JOB_INGESTION_PROVIDER
-        value: firebase
+        value: supabase
       - key: SUPABASE_TRANSITION_SYNC
         value: "true"
       - key: HIREDOOR_DAILY_SCAN_ENABLED
