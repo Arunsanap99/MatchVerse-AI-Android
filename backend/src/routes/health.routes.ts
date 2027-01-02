@@ -8,7 +8,7 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { firestoreQuota, isFirestoreConfigured } from '../lib/firestore.js';
 import { getCatalogProviderMode } from '../services/catalog/catalogProvider.js';
-import { getIngestionProviderMode } from '../services/catalog/firestoreIngestion.js';
+import { getIngestionProviderMode, shouldWriteToSupabaseTransition } from '../services/catalog/firestoreIngestion.js';
 import { isReleaseTokenConfigured } from './admin.routes.js';
 
 export const healthRouter = Router();
@@ -31,6 +31,7 @@ healthRouter.get('/', (_req, res) => {
     expiryWorker: getExpiryWorkerStatus(),
     catalogProvider: getCatalogProviderMode(),
     ingestionProvider: getIngestionProviderMode(),
+    supabaseTransitionSync: shouldWriteToSupabaseTransition(),
     firestoreConfigured: isFirestoreConfigured(),
     firestoreQuota: (() => {
       const q = firestoreQuota.snapshot();
