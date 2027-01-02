@@ -290,9 +290,8 @@ export function shouldWriteToFirestoreIngestion(): boolean {
 
 export function shouldWriteToSupabaseTransition(): boolean {
   const mode = getIngestionProviderMode();
-  // Strict Firebase-only ingestion: NEVER fall back to Supabase for new catalog writes in firebase mode.
-  // Historical Supabase catalog remains preserved read-only; explicit supabase/dual mode is required to write.
-  return mode === 'supabase' || mode === 'dual';
+  if (mode === 'supabase' || mode === 'dual') return true;
+  return String(process.env.SUPABASE_TRANSITION_SYNC ?? '').trim().toLowerCase() === 'true';
 }
 
 function slugifyCompany(name: string): string {
