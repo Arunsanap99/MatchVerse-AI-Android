@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto';
+import { getSupabaseAdminClient } from '../../lib/supabase.js';
 import { classifyApplicationMethod } from '../catalog/jobEligibility.js';
 import { canonicalJobUrlForDedup } from '../catalog/feedRanking.js';
 import { extractRecruitmentEmails } from '../jobDiscovery/companyContactExtractor.js';
+
+const STATE_CACHE_TABLE = 'mv_catalog_cache';
+const STATE_CACHE_KEY = 'google_jobs_provider_state:v1';
+let stateHydrated = false;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
 
 export type GoogleJobsProviderId = 'searchapi' | 'serpapi';
 
@@ -123,6 +129,83 @@ export function _resetGoogleJobsProvidersForTest(): void {
   cache.clear();
   states.searchapi = makeState();
   states.serpapi = makeState();
+  stateHydrated = false;
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+}
+
+/**
+ * Hydrates persisted credit counters & cooldown timestamps from Supabase `mv_catalog_cache`
+ * so Render restarts never lose provider quota tracking. Zero API keys are ever stored.
+ */
+export async function hydrateGoogleJobsProviderState(force = false): Promise<boolean> {
+  if (stateHydrated && !force) return true;
+  stateHydrated = true;
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  try {
+    const { data, error } = await admin
+      .from(STATE_CACHE_TABLE)
+      .select('payload')
+      .eq('cache_key', STATE_CACHE_KEY)
+      .maybeSingle();
+    if (error || !data?.payload || typeof data.payload !== 'object') return false;
+    const saved = data.payload as Partial<Record<GoogleJobsProviderId, Partial<ProviderState>>>;
+    const tk = todayKey();
+    for (const id of ['searchapi', 'serpapi'] as const) {
+      const s = saved[id];
+      if (!s || s.dayKey !== tk) continue;
+      states[id] = {
+        dayKey: tk,
+        callsToday: Math.max(states[id].callsToday, Number(s.callsToday) || 0),
+        hitsToday: Math.max(states[id].hitsToday, Number(s.hitsToday) || 0),
+        cacheHits: Math.max(states[id].cacheHits, Number(s.cacheHits) || 0),
+        errorsToday: Math.max(states[id].errorsToday, Number(s.errorsToday) || 0),
+        lastStatus: typeof s.lastStatus === 'number' ? s.lastStatus : states[id].lastStatus,
+        lastError: typeof s.lastError === 'string' ? s.lastError : states[id].lastError,
+        cooldownUntilMs: Math.max(states[id].cooldownUntilMs, Number(s.cooldownUntilMs) || 0),
+      };
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function persistGoogleJobsProviderStateNow(): Promise<boolean> {
+  const admin = getSupabaseAdminClient();
+  if (!admin) return false;
+  try {
+    const payload = {
+      searchapi: { ...states.searchapi },
+      serpapi: { ...states.serpapi },
+      updatedAt: new Date().toISOString(),
+    };
+    const { error } = await admin
+      .from(STATE_CACHE_TABLE)
+      .upsert(
+        {
+          cache_key: STATE_CACHE_KEY,
+          payload,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'cache_key' },
+      );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleStatePersist(): void {
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void persistGoogleJobsProviderStateNow();
+  }, 1_500);
+  if (typeof persistTimer.unref === 'function') persistTimer.unref();
 }
 
 function cacheKey(query: string, location: string): string {
@@ -278,6 +361,7 @@ async function callSingleProvider(
       } else {
         s.cooldownUntilMs = Date.now() + COOLDOWN_ERROR_MS;
       }
+      scheduleStatePersist();
       return null;
     }
 
@@ -285,12 +369,14 @@ async function callSingleProvider(
     const items = normalizeProviderJobs(provider, rawJobs);
     if (items.length > 0) s.hitsToday += items.length;
     s.lastError = null;
+    scheduleStatePersist();
     return items;
   } catch (err) {
     s.errorsToday += 1;
     s.lastStatus = null;
     s.lastError = err instanceof Error ? err.message.slice(0, 140) : 'network_error';
     s.cooldownUntilMs = Date.now() + COOLDOWN_ERROR_MS;
+    scheduleStatePersist();
     return null;
   }
 }
@@ -309,6 +395,7 @@ export async function discoverGoogleJobs(input: {
   const location = (input.location ?? 'India').trim() || 'India';
   const maxResults = Math.max(1, Math.min(20, input.maxResults ?? 10));
   if (!query) return { items: [], cached: false, provider: null };
+  await hydrateGoogleJobsProviderState();
 
   const ck = cacheKey(query, location);
   const hit = cache.get(ck);

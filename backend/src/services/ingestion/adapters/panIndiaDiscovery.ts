@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { getFirestoreDoc, setFirestoreDoc } from '../../../lib/firestore.js';
 import { isAggregatorListingHost, sanitizeHttpUrl } from '../directApply.js';
 import { getConfiguredSearchProviders } from '../exactJobSearch.js';
+import { discoverGoogleJobs, isProviderAvailable as isGoogleJobsProviderAvailable } from '../googleJobsSearchProviders.js';
 import { extractExactLinkedInJob, resolveUniversalDestination } from '../universalResolver.js';
 import {
   buildWeightedRotation,
@@ -409,7 +410,8 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
     rejected: 0,
     errors: 0,
   };
-  if (!providers.length) return out;
+  if (!providers.length && !isGoogleJobsProviderAvailable('searchapi') && !isGoogleJobsProviderAvailable('serpapi')) return out;
+  let googleJobsCallsThisRun = 0;
 
   const targetedRegion = options?.state
     ? INDIA_STATES_AND_UTS.find((r) => r.name.toLowerCase() === options.state!.toLowerCase() || r.code.toLowerCase() === options.state!.toLowerCase())
@@ -566,6 +568,54 @@ export async function fetchPanIndiaJobs(options?: PanIndiaDiscoveryOptions): Pro
         atsHits += hits;
         if (hits > 0) {
           state.providerStats[provider].hits += hits;
+        }
+      } catch (err) {
+        out.errors += 1;
+        state.lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    // Pass 1b: Credit-safe SearchAPI.io -> SerpApi Google Jobs fallback when Tavily/Exa return 0
+    // (capped to 1 query per scan run to protect monthly free-tier credits while discovering new companies & ATS boards).
+    if (
+      atsHits === 0 &&
+      googleJobsCallsThisRun < 1 &&
+      (isGoogleJobsProviderAvailable('searchapi') || isGoogleJobsProviderAvailable('serpapi'))
+    ) {
+      googleJobsCallsThisRun += 1;
+      try {
+        const gj = await discoverGoogleJobs({ query: baseQuery, location: `${cityLabel}, India`, maxResults: 10 });
+        for (const item of gj.items) {
+          if (seenUrls.has(item.applyUrl)) {
+            out.rejected += 1;
+            continue;
+          }
+          seenUrls.add(item.applyUrl);
+          const board = detectAtsBoardFromUrl(item.applyUrl);
+          if (board && registerBoards) {
+            const bKey = `${board.type}:${board.slug.toLowerCase()}`;
+            if (!seenBoards.has(bKey)) {
+              seenBoards.add(bKey);
+              out.atsBoardsDiscovered.push({ ...board, slug: board.slug.toLowerCase() });
+            }
+          }
+          if (item.applyPriority === 4) out.linkedinFallbackCount += 1;
+          else out.officialJobsCount += 1;
+
+          out.jobs.push({
+            sourceId: 'pan_india_discovery',
+            externalId: extractCanonicalExternalId(item.applyUrl),
+            title: item.title,
+            companyName: item.companyName,
+            location: item.location ?? undefined,
+            country: item.location && /\bindia\b/i.test(item.location) ? 'IN' : undefined,
+            remote: /\bremote\b/i.test(`${item.title} ${item.location ?? ''} ${item.description ?? ''}`),
+            applyUrl: item.applyUrl,
+            jobDetailsUrl: item.applyUrl,
+            descriptionText: item.description ?? `${item.title} at ${item.companyName}`,
+            companyLogoUrl: item.logoUrl ?? undefined,
+          });
+          atsHits += 1;
         }
       } catch (err) {
         out.errors += 1;
