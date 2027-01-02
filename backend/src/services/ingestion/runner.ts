@@ -87,10 +87,13 @@ export interface ScanSummary {
   sourceId: string;
   status: 'completed' | 'failed';
   jobsFetched: number;
+  jobsVerified?: number;
+  jobsPublished?: number;
   jobsInserted: number;
   jobsUpdated: number;
   jobsExpired: number;
   jobsQueuedPending?: number;
+  jobsFailed?: number;
   quotaBlocked?: boolean;
   errorCount: number;
   errors: string[];
@@ -1021,6 +1024,7 @@ export async function scanOnceFirestoreOnly(
   const started = Date.now();
   const errors: string[] = [];
   let jobsFetched = 0;
+  let jobsVerified = 0;
   let jobsInserted = 0;
   let jobsUpdated = 0;
   let jobsExpired = 0;
@@ -1133,6 +1137,7 @@ export async function scanOnceFirestoreOnly(
     const deduped = deduplicateJobs(normalized);
     if (deduped.length > 0) {
       const persisted = await persistJobsToFirestorePrimary(deduped, { adapter: options?.adapter });
+      jobsVerified = deduped.length;
       jobsInserted = persisted.jobs.inserted;
       jobsUpdated = persisted.jobs.updated;
       jobsQueuedPending = persisted.jobs.queuedPending;
@@ -1168,10 +1173,15 @@ export async function scanOnceFirestoreOnly(
 
   for (let i = 0; i < errors.length; i++) errors[i] = scanMessage(errors[i]);
   const finishedAt = new Date().toISOString();
+  const jobsPublished = jobsInserted + jobsUpdated;
+  const jobsFailed = errors.length;
   const meta = {
     durationMs: Date.now() - started,
     provider: 'firebase_only',
+    verified: jobsVerified,
+    published: jobsPublished,
     queuedPending: jobsQueuedPending,
+    failed: jobsFailed,
     quotaBlocked,
   };
 
@@ -1229,8 +1239,8 @@ export async function scanOnceFirestoreOnly(
     sourceName: MASTER_SOURCE_CATALOG.find((s) => s.id === sourceId)?.name || sourceId,
     scanRunId,
     level: status === 'failed' ? 'error' : 'info',
-    message: `Fetched: ${jobsFetched} | Saved (Firebase): ${jobsInserted} | Updated: ${jobsUpdated} | Queued (spill): ${jobsQueuedPending}${quotaBlocked ? ' | QUOTA BLOCKED (HTTP 429)' : ''}`,
-    meta: { ...meta, status, jobsFetched, jobsInserted, jobsUpdated, jobsExpired },
+    message: `Fetched: ${jobsFetched} | Verified: ${jobsVerified} | Published: ${jobsPublished} (Inserted: ${jobsInserted}, Updated: ${jobsUpdated}) | Queued: ${jobsQueuedPending} | Failed: ${jobsFailed}${quotaBlocked ? ' | QUOTA BLOCKED (HTTP 429)' : ''}`,
+    meta: { ...meta, status, jobsFetched, jobsVerified, jobsPublished, jobsInserted, jobsUpdated, jobsExpired, jobsQueuedPending, jobsFailed },
   });
 
   return {
@@ -1238,10 +1248,13 @@ export async function scanOnceFirestoreOnly(
     sourceId,
     status,
     jobsFetched,
+    jobsVerified,
+    jobsPublished,
     jobsInserted,
     jobsUpdated,
     jobsExpired,
     jobsQueuedPending,
+    jobsFailed,
     quotaBlocked,
     errorCount: errors.length,
     errors: errors.slice(0, 10),

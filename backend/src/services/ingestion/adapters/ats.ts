@@ -31,13 +31,26 @@ const DEFAULT_HEADERS = {
 };
 
 async function fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 15_000): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${url}`);
-  return (await res.json()) as T;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        ...init,
+        headers: { ...DEFAULT_HEADERS, ...(init?.headers ?? {}) },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.ok) return (await res.json()) as T;
+      lastErr = new Error(`HTTP ${res.status} fetching ${url}`);
+      if (![429, 502, 503, 504].includes(res.status) || attempt === 1) throw lastErr;
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      const retryable = /timeout|abort|ECONNRESET|ETIMEDOUT|HTTP (?:429|502|503|504)/i.test(msg);
+      if (!retryable || attempt === 1) throw err;
+    }
+    await new Promise((r) => setTimeout(r, 1_200));
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
 async function fetchText(url: string, timeoutMs = 15_000): Promise<string> {
